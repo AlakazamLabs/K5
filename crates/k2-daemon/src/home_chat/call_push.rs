@@ -292,6 +292,13 @@ impl CallPushes {
                         out.push(Action { call_id: it.call_id.clone(), channel_id, started_by: it.started_by.clone(), state: CallPushState::Ringing });
                     }
                 }
+                // Its end came first: who called is known only now.
+                ("call_ring", Some(k)) if k.channel_id.is_empty() => {
+                    if let Some(s) = self.calls.get_mut(&it.call_id) {
+                        s.channel_id = it.channel_id.clone().unwrap_or_default();
+                        s.started_by = it.started_by.clone();
+                    }
+                }
                 ("call_missed", known) if !known.as_ref().is_some_and(|k| k.done) => {
                     let channel_id = known.as_ref().map(|k| k.channel_id.clone()).filter(|c| !c.is_empty()).or_else(|| it.channel_id.clone()).unwrap_or_default();
                     let started_by = known.as_ref().and_then(|k| k.started_by.clone()).or_else(|| it.started_by.clone());
@@ -323,7 +330,13 @@ impl CallPushes {
 
     /// The held session heard `call_ring {ringing: false, reason}`: a ring K2
     /// pushed is replaced at once.
+    /// One the feed hasn't told of yet is remembered, so its ring never rings a
+    /// phone afterwards; its `call_missed` still gives "Missed call".
     pub fn on_ring_stopped(&mut self, call_id: &str, reason: &str) -> Option<Action> {
+        if !self.calls.contains_key(call_id) {
+            self.remember(call_id, Seen { channel_id: String::new(), started_by: None, ringing_since: None, done: false });
+            return None;
+        }
         let state = match reason {
             "accepted" => CallPushState::Answered,
             "timeout" => CallPushState::Missed,
@@ -512,7 +525,7 @@ pub fn ring_seen(ext: &str, d: &Value) {
     }
     let Some(call) = id_of(&d["call_id"]) else { return };
     let reason = d["reason"].as_str().unwrap_or("");
-    let a = pushers().lock().unwrap_or_else(|p| p.into_inner()).get_mut(ext).and_then(|p| p.on_ring_stopped(&call, reason));
+    let a = pushers().lock().unwrap_or_else(|p| p.into_inner()).entry(ext.to_string()).or_default().on_ring_stopped(&call, reason);
     if let Some(a) = a {
         send(ext, &a);
     }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::StreamExt;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
 
 use super::events_ws::{self, End, PongWatch, MAX_PER_LOGIN, MISSED_PONGS_DROP};
@@ -20,6 +20,8 @@ use k2_core::tool_hook::features::HomeChatFeatures;
 
 const OWNER: &str = "owner-token-for-the-socket-health-tests";
 const PING: Duration = Duration::from_millis(150);
+/// Instead of ten seconds.
+const OLD_ENOUGH: Duration = Duration::from_millis(1_500);
 
 type ClientWs = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -65,7 +67,7 @@ async fn open(ext: &str, token: &str, slot: events_ws::Slot) -> (ClientWs, tokio
     let (ext, token) = (ext.to_string(), token.to_string());
     let server = tokio::spawn(async move {
         let (mut s, _) = l.accept().await.unwrap();
-        let end = events_ws::serve_every(&mut s, ext, token, OWNER.to_string(), PING).await;
+        let end = events_ws::serve_every(&mut s, ext, token, OWNER.to_string(), PING, OLD_ENOUGH).await;
         drop(slot);
         end
     });
@@ -206,4 +208,54 @@ fn the_sockets_read_takes_the_admin_floor() {
     if let Some(r) = role_gate("GET", routes::SOCKETS, &admin, OWNER) {
         panic!("an Admin is refused: {} {}", r.status, r.body);
     }
+}
+
+/// A line that lost frames is closed so that its client dials again and reads
+/// what it missed, but not before the line is some seconds old, and never with a
+/// code that signs it out. The next line shows no call that ended meanwhile.
+#[tokio::test(flavor = "current_thread")]
+#[allow(clippy::await_holding_lock)]
+async fn a_line_that_fell_behind_is_closed_to_be_dialled_again() {
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let _home = k2_core::test_env::TempHome::new();
+    let api = Arc::new(FakeApi::default());
+    set_deps(Some(deps_with(api, "127.0.0.1:1".into(), HomeChatFeatures::default())));
+    let (tok, c) = login("hcbehind");
+    let since = tokio::time::Instant::now();
+    let (mut ws, srv) = open(&c.ext, &tok, events_ws::take_slot(&c.login).expect("a slot")).await;
+    hello(&mut ws).await;
+    let h = follower::get(&c.ext).expect("held");
+    let ring = |on: bool| json!({"call_id": "77", "channel_id": "900", "started_by": "42", "ringing": on, "reason": if on { Value::Null } else { json!("cancelled") }});
+    // All in one go, on one thread: the socket's task reads none of it meanwhile.
+    let frames = h.state.lock().unwrap().apply_call_event("call_ring", &ring(true));
+    h.publish(&frames);
+    for n in 0..600 {
+        h.publish(&[json!({"type": "message", "conv": "900", "message": {"id": n.to_string()}})]);
+    }
+    let frames = h.state.lock().unwrap().apply_call_event("call_ring", &ring(false));
+    h.publish(&frames);
+    let mut got = Vec::new();
+    // For all of it: the pings alone would put off an end counted from the last
+    // thing that came.
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    let code = loop {
+        match tokio::time::timeout_at(until, ws.next()).await {
+            Ok(Some(Ok(Message::Close(Some(c))))) => break u16::from(c.code),
+            Ok(Some(Ok(Message::Text(t)))) => got.push(serde_json::from_str::<Value>(&t).expect("json")),
+            Ok(Some(Ok(_))) => {}
+            other => panic!("no close: {other:?}"),
+        }
+    };
+    assert_eq!(code, crate::session_events_ws::LAGGED_CLOSE_CODE);
+    assert!(since.elapsed() >= OLD_ENOUGH, "not every moment: {:?}", since.elapsed());
+    assert!(got.iter().any(|f| *f == json!({"type": "summary_changed"})), "meanwhile what it always got");
+    assert_eq!(srv.await.expect("join"), End::Behind);
+    let (mut ws, srv) = open(&c.ext, &tok, events_ws::take_slot(&c.login).expect("its slot is free")).await;
+    let Ok(Some(Ok(Message::Text(first)))) = tokio::time::timeout(Duration::from_secs(5), ws.next()).await else { panic!("no hello") };
+    let first: Value = serde_json::from_str(&first).expect("json");
+    assert_eq!((&first["type"], &first["calls"]), (&json!("hello"), &json!([])), "{first}");
+    drop(ws);
+    let _ = srv.await;
+    follower::release_all();
+    set_deps(None);
 }

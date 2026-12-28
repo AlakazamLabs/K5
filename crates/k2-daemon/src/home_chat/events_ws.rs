@@ -105,6 +105,8 @@ pub enum End {
     Handshake,
     /// [`MISSED_PONGS_DROP`] pings went unanswered: K2 dropped it.
     MissedPongs,
+    /// It lost frames: closed to be dialled again (4008).
+    Behind,
     /// The login was removed, disabled or signed out (4003).
     Revoked,
     /// The client closed it, or a read or write failed.
@@ -116,6 +118,7 @@ impl End {
         match self {
             End::Handshake => "handshake_failed",
             End::MissedPongs => "missed_pongs",
+            End::Behind => "behind",
             End::Revoked => "revoked",
             End::Closed => "closed",
         }
@@ -167,14 +170,17 @@ pub fn take_slot(login: &str) -> Option<Slot> {
     Some(Slot(login.to_string()))
 }
 
+/// A line is that old at least before it is closed for having fallen behind.
+pub const BEHIND_CLOSE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Serve one upgraded connection for person `ext` (the dispatcher already
 /// checked the login and took the slot), pinging every [`PING_EVERY`].
 pub async fn serve(stream: &mut TcpStream, ext: String, token: String, owner_token: String) -> End {
-    serve_every(stream, ext, token, owner_token, PING_EVERY).await
+    serve_every(stream, ext, token, owner_token, PING_EVERY, BEHIND_CLOSE_AFTER).await
 }
 
 /// [`serve`] with its ping interval (tests use a short one).
-pub(crate) async fn serve_every(stream: &mut TcpStream, ext: String, token: String, owner_token: String, ping_every: std::time::Duration) -> End {
+pub(crate) async fn serve_every(stream: &mut TcpStream, ext: String, token: String, owner_token: String, ping_every: std::time::Duration, behind_close_after: std::time::Duration) -> End {
     let ws = match tokio_tungstenite::accept_async(stream).await {
         Ok(ws) => ws,
         Err(e) => {
@@ -183,7 +189,7 @@ pub(crate) async fn serve_every(stream: &mut TcpStream, ext: String, token: Stri
         }
     };
     let socket = crate::thread_viewers::next_socket_id();
-    let end = serve_ws(ws, &ext, &token, &owner_token, socket, ping_every).await;
+    let end = serve_ws(ws, &ext, &token, &owner_token, socket, ping_every, behind_close_after).await;
     // HC-15: a closed (or crashed) client's leases go with its socket.
     super::chat_push::close_socket(socket);
     end
@@ -196,6 +202,7 @@ async fn serve_ws(
     owner_token: &str,
     socket: u64,
     ping_every: std::time::Duration,
+    behind_close_after: std::time::Duration,
 ) -> End {
     let (ext, token, owner_token) = (ext.to_string(), token.to_string(), owner_token.to_string());
     let (mut write, mut read) = ws.split();
@@ -217,7 +224,7 @@ async fn serve_ws(
         },
         None => None,
     };
-    let calls = held.state.lock().unwrap_or_else(|p| p.into_inner()).calls_view();
+    let calls = held.state.lock().unwrap_or_else(|p| p.into_inner()).calls_view(super::now_secs());
     let hello = serde_json::json!({"type": "hello", "chat": held.status(), "flags": (super::deps().flags)(), "calls": calls});
     if write.send(Message::Text(hello.to_string())).await.is_err() {
         return End::Closed;
@@ -228,8 +235,15 @@ async fn serve_ws(
     ping.tick().await;
     let mut watch = PongWatch::default();
     let who = login.clone().unwrap_or_else(|| "-".to_string());
+    let old_enough = tokio::time::Instant::now() + behind_close_after;
+    let mut behind = false;
     loop {
         tokio::select! {
+            _ = tokio::time::sleep_until(old_enough), if behind => {
+                k2_core::log_debug!("[home-chat/events] login={who} socket={socket} fell behind; closed to be dialled again");
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(1), write.send(crate::session_events_ws::lagged_close_message())).await;
+                return End::Behind;
+            }
             _ = tick.tick() => {
                 if !still(&token, &owner_token) {
                     let _ = write.send(crate::presence::session_revoked_close_message()).await;
@@ -272,7 +286,10 @@ async fn serve_ws(
                         }
                     }
                     Err(RecvError::Lagged(_)) => {
-                        // Fell behind: one summary frame is enough to re-read.
+                        // Fell behind: what is lost isn't known. The summary is
+                        // read again now, and the line closed, so that the client
+                        // dials again and reads the rest, but no line every moment.
+                        behind = true;
                         let f = serde_json::json!({"type": "summary_changed"}).to_string();
                         if write.send(Message::Text(f)).await.is_err() {
                             break;

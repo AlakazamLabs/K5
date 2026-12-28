@@ -81,11 +81,17 @@ pub struct CallSeen {
 }
 
 impl CallSeen {
-    /// What `hello` and the routes show of it.
-    pub fn view(&self) -> Value {
+    /// Does it ring for this person at `now`? Never past its time, by its own
+    /// word: the end of a ring can be missed.
+    fn rings(&self, now: i64) -> bool {
+        self.ringing_me && self.expires_at.as_ref().and_then(|t| super::call_push::at_of(&json!(t))).is_none_or(|t| t > now)
+    }
+
+    /// What `hello` and the routes show of it at `now`.
+    fn view(&self, now: i64) -> Value {
         json!({
             "callId": self.call_id, "conv": self.channel_id, "startedBy": self.started_by,
-            "ringing": self.ringing_me, "silent": self.silent, "expiresAt": self.expires_at, "call": self.call,
+            "ringing": self.rings(now), "silent": self.silent, "expiresAt": self.expires_at, "call": self.call,
         })
     }
 }
@@ -361,24 +367,23 @@ impl PersonState {
         vec![json!({"type": t, "conv": conv, "d": d})]
     }
 
-    /// The call ringing for this person in `conv`, if one does.
-    pub fn incoming_ring(&self, conv: &str) -> Option<&CallSeen> {
-        self.calls.values().find(|c| c.channel_id == conv && c.ringing_me)
+    /// The call ringing for this person in `conv` at `now`, if one does.
+    pub fn incoming_ring(&self, conv: &str, now: i64) -> Option<&CallSeen> {
+        self.calls.values().find(|c| c.channel_id == conv && c.rings(now))
     }
 
-    /// Every DM call the person can see now (the `hello` frame's `calls`).
-    pub fn calls_view(&self) -> Vec<Value> {
-        let mut v: Vec<&CallSeen> = self.calls.values().collect();
+    /// Every DM call the person can see at `now` (the `hello` frame's `calls`).
+    /// One known by its ring alone shows only while it rings.
+    pub fn calls_view(&self, now: i64) -> Vec<Value> {
+        let mut v: Vec<&CallSeen> = self.calls.values().filter(|c| c.rings(now) || !c.ringing_me || !c.call.is_null()).collect();
         v.sort_by(|a, b| a.call_id.cmp(&b.call_id));
-        v.into_iter().map(CallSeen::view).collect()
+        v.into_iter().map(|c| c.view(now)).collect()
     }
 
-    /// The DM calls ringing for this person now (`GET /cli/home-chat/calls`),
+    /// The DM calls ringing for this person at `now` (`GET /cli/home-chat/calls`),
     /// each as `hello` shows it, by call id. Empty when nothing rings.
-    pub fn ringing_view(&self) -> Vec<Value> {
-        let mut v: Vec<&CallSeen> = self.calls.values().filter(|c| c.ringing_me).collect();
-        v.sort_by(|a, b| a.call_id.cmp(&b.call_id));
-        v.into_iter().map(CallSeen::view).collect()
+    pub fn ringing_view(&self, now: i64) -> Vec<Value> {
+        self.calls_view(now).into_iter().filter(|c| c["ringing"] == true).collect()
     }
 
     /// `GET /api/v1/me/sync` after `410 resync_required`: every read state

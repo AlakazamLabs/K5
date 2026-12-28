@@ -464,28 +464,28 @@ fn rings_fan_out_and_stop_on_every_reason() {
         let mut st = ringing_state();
         let f = st.apply_call_event("call_ring", &json!({"call_id": "88", "channel_id": "900", "started_by": "42", "ringing": true, "silent": true, "expires_at": "2026-11-14T12:00:45Z"}));
         assert_eq!(f, vec![json!({"type": "call_ring", "conv": "900", "d": {"call_id": "88", "channel_id": "900", "started_by": "42", "ringing": true, "silent": true, "expires_at": "2026-11-14T12:00:45Z"}})]);
-        let r = st.incoming_ring("900").expect("rings");
+        let r = st.incoming_ring("900", 0).expect("rings");
         assert!(r.silent, "a silent ring stays silent");
-        assert_eq!(st.calls_view()[0]["ringing"], json!(true));
+        assert_eq!(st.calls_view(0)[0]["ringing"], json!(true));
         let f = st.apply_call_event("call_ring", &json!({"call_id": "88", "channel_id": "900", "ringing": false, "reason": reason}));
         assert_eq!(f[0]["type"], "call_ring");
         assert_eq!(f[0]["d"]["ringing"], json!(false));
-        assert!(st.incoming_ring("900").is_none(), "{reason}: the ring stopped");
+        assert!(st.incoming_ring("900", 0).is_none(), "{reason}: the ring stopped");
     }
     // The caller's view: call_updated carries the rings; ended drops it.
     let mut st = ringing_state();
     let call = json!({"id": "90", "channel_id": "900", "started_by": "41", "state": "active", "rings": [{"member_id": "42", "state": "ringing"}]});
     let f = st.apply_call_event("call_updated", &json!({"call": call}));
     assert_eq!((f[0]["type"].clone(), f[0]["conv"].clone()), (json!("call_updated"), json!("900")));
-    assert!(st.incoming_ring("900").is_none(), "the caller's own call never rings for them");
-    assert_eq!(st.calls_view().len(), 1);
+    assert!(st.incoming_ring("900", 0).is_none(), "the caller's own call never rings for them");
+    assert_eq!(st.calls_view(0).len(), 1);
     st.apply_call_event("call_updated", &json!({"call": {"id": "90", "channel_id": "900", "state": "ended", "end_reason": "cancelled"}}));
-    assert!(st.calls_view().is_empty());
+    assert!(st.calls_view(0).is_empty());
     // READY with a call ringing for this member.
     let mut st = PersonState::default();
     st.apply_ready(&json!({"member": {"id": "41"}, "channels": [{"id": "900", "kind": "dm"}],
         "calls": [{"id": "91", "channel_id": "900", "started_by": "42", "state": "active", "rings": [{"member_id": "41", "state": "busy"}]}]}));
-    let r = st.incoming_ring("900").expect("READY's ring");
+    let r = st.incoming_ring("900", 0).expect("READY's ring");
     assert!(r.silent, "busy is a silent ring");
 
     // Every window of the person gets the frames (one broadcast per person).

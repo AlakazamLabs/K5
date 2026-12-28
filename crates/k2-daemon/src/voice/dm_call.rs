@@ -213,7 +213,7 @@ pub fn join(p: &Person, b: &Value, ctx: &Ctx) -> R<Value> {
         Some(_) => return Err(usage("callAnswer is true or false")),
     };
     let ringing_here = crate::home_chat::follower::get(&p.ext.to_string())
-        .is_some_and(|h| h.state.lock().unwrap_or_else(|e| e.into_inner()).incoming_ring(&dm).is_some());
+        .is_some_and(|h| h.state.lock().unwrap_or_else(|e| e.into_inner()).incoming_ring(&dm, crate::home_chat::now_secs()).is_some());
     if body.get("ring").is_none() {
         body["ring"] = json!(!ringing_here);
     }

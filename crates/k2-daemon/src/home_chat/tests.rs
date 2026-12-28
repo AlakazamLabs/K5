@@ -1135,7 +1135,7 @@ async fn a_voice_chat_only_callee_gets_the_ring_on_its_socket_and_may_answer() {
         let f = next_of(w, "call_ring").await;
         assert_eq!((f["d"]["ringing"].clone(), f["d"]["reason"].clone()), (json!(false), json!("accepted")), "{f}");
     }
-    assert!(h.state.lock().unwrap().incoming_ring("900").is_none(), "no ring left");
+    assert!(h.state.lock().unwrap().incoming_ring("900", crate::home_chat::now_secs()).is_none(), "no ring left");
     let rings = routes::route(routes::CALLS, &c, &HashMap::new(), b"").expect("calls");
     assert_eq!((rings["chat"].clone(), rings["calls"].clone()), (json!("live"), json!([])), "{rings}");
 
@@ -1323,7 +1323,7 @@ fn recordings_list_a_dms_recordings_as_the_member() {
 
 /// A ring for this person on DM 900 (Sew's `call_ring`).
 fn ring_77() -> Value {
-    json!({"call_id": "77", "channel_id": "900", "started_by": "42", "ringing": true, "silent": false, "expires_at": "2026-11-20T12:00:45Z"})
+    json!({"call_id": "77", "channel_id": "900", "started_by": "42", "ringing": true, "silent": false, "expires_at": "2099-11-20T12:00:45Z"})
 }
 
 /// `[]` when nothing rings, and `chat: connecting` right after a restart
@@ -1345,7 +1345,7 @@ fn the_calls_route_lists_only_the_callers_own_rings() {
     // The caller's own outgoing call (it rings member 42, not them).
     let mine = json!({"id": "90", "channel_id": "900", "started_by": "41", "state": "active", "rings": [{"member_id": "42", "state": "ringing"}]});
     h.state.lock().unwrap().apply_call_event("call_updated", &json!({"call": mine}));
-    assert_eq!(h.state.lock().unwrap().calls_view().len(), 1, "hello shows it");
+    assert_eq!(h.state.lock().unwrap().calls_view(crate::home_chat::now_secs()).len(), 1, "hello shows it");
     assert_eq!(calls()["calls"], json!([]), "it doesn't ring for the caller");
 
     // Another person's ring stays theirs.
@@ -1358,10 +1358,10 @@ fn the_calls_route_lists_only_the_callers_own_rings() {
     let v = calls();
     assert_eq!(
         v["calls"],
-        json!([{"callId": "77", "conv": "900", "startedBy": "42", "ringing": true, "silent": false, "expiresAt": "2026-11-20T12:00:45Z", "call": null}]),
+        json!([{"callId": "77", "conv": "900", "startedBy": "42", "ringing": true, "silent": false, "expiresAt": "2099-11-20T12:00:45Z", "call": null}]),
         "{v}"
     );
-    let hello: Vec<Value> = h.state.lock().unwrap().calls_view().into_iter().filter(|c| c["ringing"] == true).collect();
+    let hello: Vec<Value> = h.state.lock().unwrap().calls_view(crate::home_chat::now_secs()).into_iter().filter(|c| c["ringing"] == true).collect();
     assert_eq!(v["calls"], json!(hello));
 
     // The stop (answered elsewhere) clears it.
@@ -1439,4 +1439,48 @@ async fn the_calls_route_is_dark_while_home_chat_is_off() {
     }
     assert!(got.starts_with("HTTP/1.1 404"), "{got}");
     server.await.expect("serve ends");
+}
+
+/// A ring whose end was missed rings nowhere past its time.
+#[test]
+fn a_ring_past_its_time_rings_nowhere() {
+    let ring = |id: &str, at: &str| json!({"call_id": id, "channel_id": "900", "started_by": "42", "ringing": true, "expires_at": at});
+    let mut st = PersonState::default();
+    st.apply_ready(&ready_body());
+    st.apply_call_event("call_ring", &ring("1", "2026-01-01T00:00:10Z"));
+    st.apply_call_event("call_ring", &ring("2", "2026-01-01T00:01:00Z"));
+    let at = |t: &str| chrono::DateTime::parse_from_rfc3339(t).unwrap().timestamp();
+    let ids = |v: Vec<Value>| v.iter().map(|c| c["callId"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let now = at("2026-01-01T00:00:30Z");
+    assert_eq!((ids(st.calls_view(now)), ids(st.ringing_view(now))), (vec!["2".to_string()], vec!["2".to_string()]));
+    let over = at("2026-01-01T00:01:00Z");
+    assert!(st.ringing_view(over).is_empty());
+    assert!(st.incoming_ring("900", now).is_some());
+    assert!(st.incoming_ring("900", over).is_none(), "who calls now answers nobody: it rings the other");
+}
+
+/// The end of a ring comes before the feed's first page was read, or before the
+/// ring itself: the phone never rings, and the missed call names who called.
+#[test]
+fn a_ring_that_ended_before_the_first_look_never_rings_the_phone() {
+    use crate::home_chat::call_push;
+    let _g = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
+    let (_home, _api) = chat_box();
+    call_push::reset_for_tests();
+    let at = chrono::Utc::now().to_rfc3339();
+    let page = json!({"items": [{"seq": 1, "kind": "call_ring", "at": at, "call_id": "70", "channel_id": "900", "from_member_id": "42"}], "next": 1});
+    let mut d = Arc::into_inner(deps_with(Arc::new(FakeApi::default()), "127.0.0.1:1".into(), HomeChatFeatures::default())).expect("nobody else has it");
+    d.feed = Arc::new(move |_: &str, _: u64, _: u64| Ok((200, page.clone())));
+    set_deps(Some(Arc::new(d)));
+    call_push::ring_seen(ALEX, &json!({"call_id": "70", "channel_id": "900", "ringing": false, "reason": "cancelled"}));
+    let mut cursor = 0;
+    assert_eq!(call_push::poll_once(ALEX, &mut cursor), Ok(call_push::Poll::Again(0)), "over already");
+    let mut p = call_push::CallPushes::default();
+    p.on_ring_stopped("71", "timeout");
+    let feed = |kind: &str, by: Option<&str>| call_push::FeedItem::call(kind, "71", Some("900"), by, Some(1_000));
+    assert!(p.on_feed(&[feed("call_ring", Some("42"))], 1_001).is_empty());
+    let missed = p.on_feed(&[feed("call_missed", None)], 1_002);
+    assert_eq!(missed.iter().map(|a| (a.channel_id.as_str(), a.started_by.as_deref())).collect::<Vec<_>>(), [("900", Some("42"))]);
+    call_push::reset_for_tests();
+    done();
 }

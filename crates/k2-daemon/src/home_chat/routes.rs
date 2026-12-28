@@ -386,7 +386,7 @@ fn channels(c: &Caller, p: &HashMap<String, String>) -> R<Value> {
 /// after a restart the follower is `connecting` and knows no ring yet.
 fn calls(c: &Caller) -> R<Value> {
     let h = follower::hold(&c.ext);
-    let calls = h.state.lock().unwrap_or_else(|e| e.into_inner()).ringing_view();
+    let calls = h.state.lock().unwrap_or_else(|e| e.into_inner()).ringing_view(super::now_secs());
     let chat = match h.status() {
         "live" => "live",
         "connecting" => "connecting",
