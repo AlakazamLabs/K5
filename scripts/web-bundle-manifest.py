@@ -14,6 +14,10 @@ Run with python3 -I. Stdlib only.
   web-bundle-manifest.py make <tree> --brand B --serial N --release R
       print the manifest bytes for <tree>, in the relay's make-manifest form
       (json.dumps(indent=1, sort_keys=True) + newline). Sign them as they are.
+      The tree must hold app/R/current.json ({version: R, protocol: n}, which
+      the web build writes): the relays point /app/current.json at the
+      release's own. No app/current.json here: the signer takes only files of
+      a version's folder and the loader's.
   web-bundle-manifest.py serial <x.y.z>
       the serial a release's manifest carries: major*10^10 + minor*10^5 + patch,
       so it only goes up with the version (k2sign refuses one at or below the
@@ -85,6 +89,19 @@ def loader(repo, branded, tree):
             die("missing web/loader/favicon.ico")
 
 
+def check_current(tree, release):
+    """app/<release>/current.json: what the relays point /app/current.json at."""
+    rel = "app/%s/current.json" % release
+    try:
+        with open(os.path.join(tree, rel), encoding="utf-8") as f:
+            cur = json.load(f)
+    except (OSError, ValueError) as e:
+        die("%s: %s" % (rel, e))
+    p = cur.get("protocol") if isinstance(cur, dict) else None
+    if not isinstance(p, int) or isinstance(p, bool) or p < 1 or cur != {"version": release, "protocol": p}:
+        die('%s must be {"version": "%s", "protocol": <n>} (it is %s)' % (rel, release, json.dumps(cur)[:200]))
+
+
 def make(tree, brand, serial, release):
     if brand not in BRANDS:
         die("brand %r is not one we build (%s)" % (brand, ", ".join(BRANDS)))
@@ -127,6 +144,7 @@ def make(tree, brand, serial, release):
         die("no loader/index.html in %s" % tree)
     if not any(e["path"].startswith("app/") for e in entries):
         die("no app/<version>/ files in %s" % tree)
+    check_current(tree, release)
     if len(entries) > MAX_FILES or total > MAX_TOTAL_BYTES:
         die("%d files, %d bytes: over the relays' limits" % (len(entries), total))
     m = {"schema": SCHEMA, "brand": brand, "serial": serial, "release": release, "files": entries}
