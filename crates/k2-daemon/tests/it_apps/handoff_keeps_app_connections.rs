@@ -513,6 +513,8 @@ async fn handoff_keeps_200_websockets_and_a_stream_and_adopts_frpc() {
             .env_remove("NOTIFY_SOCKET")
             .env_remove("XPC_SERVICE_NAME")
             .env_remove("K2_AIRGAP")
+            // It would win over XDG_RUNTIME_DIR, where this test looks for frpc.pid.
+            .env_remove("K2_RUNTIME_DIR")
             .stdin(Stdio::null())
             .stdout(log.try_clone().unwrap())
             .stderr(log)
