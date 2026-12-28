@@ -172,7 +172,6 @@ cli/src/cli-tools-policy.sh	11333233517fab7e7341e8c3894c7181519cac0ec82070916e6f
 # release path: config or text the release reads; changing it needs K2's OK
 .github/workflows/arch-package.yml	070213f2b4e3f861981cbb6408c37504140bbfddefcc1bdfa2c687a59db4c742	release path: config or text the release reads; changing it needs K2's OK
 .github/workflows/arch-package.yml	243c8cd900f09af208ad637fc4a92ec8cb8c37de2fbf9208d287b2eeea2023f8	release path: config or text the release reads; changing it needs K2's OK
-.github/workflows/arch-package.yml	7cd7266addaacd0503d7e076e9dc9ca085bdde9ad65a6d7f696c53833c634314	release path: config or text the release reads; changing it needs K2's OK
 .github/workflows/arch-package.yml	a05d596f5df7785f4d63e0276bed05aab44e98a320906199abd327959daf9495	release path: config or text the release reads; changing it needs K2's OK
 .github/workflows/checks.yml	1a8aaf453fb8ddc597de1e0408ee507db9cea01ffe3fdce7a90b2e97175ba351	release path: config or text the release reads; changing it needs K2's OK
 .github/workflows/checks.yml	dae76cd60703015bebfe7703cf397259e131fea60e42d2b14f7367c5f1001cc6	release path: config or text the release reads; changing it needs K2's OK

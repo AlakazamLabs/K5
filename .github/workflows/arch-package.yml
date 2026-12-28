@@ -5,6 +5,13 @@
 # packaging/arch/build-release-pkg.sh and uploads
 # k2-<version>-x86_64.pkg.tar.zst onto that GitHub release.
 #
+# It builds right away, keeps the package as this run's artifact, and
+# uploads it only once the release is PUBLISHED: release.sh publishes its
+# draft only when it holds exactly the files it sent. A release that isn't
+# public within 5 hours of the build ends the run with one sentence and an
+# untouched draft. `gh run rerun <run id> --failed` then does the waiting and
+# the upload again, with the package already built (kept for 7 days).
+#
 # This is the only Arch build in a release: it runs alongside the other
 # tag workflows and release.sh does not wait for it before the tag. A failed
 # run shows up at release.sh Step 10.6, after the release is live. Re-run it,
@@ -16,9 +23,9 @@
 # makepkg off that box and apt jobs off this one.
 #
 # After the upload, the `sums` job adds the package's line to the
-# release's SHA256SUMS-linux-x86_64.txt (scripts/linux-sums.sh). The build
-# job first waits for app-linux.yml to create that file and fails if it
-# never does. The desktop updater refuses a package with no line.
+# release's SHA256SUMS-linux-x86_64.txt (scripts/linux-sums.sh). The
+# `published` job first waits for that file too and fails if it never comes.
+# The desktop updater refuses a package with no line.
 #
 # No .sig. Do not pacman -U. Do not add a Linux GUI key to latest.json.
 
@@ -51,8 +58,13 @@ on:
 permissions:
   contents: write
 
+# One run per tag, never cancelled: an upload cut off in its middle leaves a
+# broken file, and a merge cut off in its middle leaves the release without
+# its sums. A tag pushed again waits for the older run, which ends by itself
+# when the tag points at other code; with the same code its package is the
+# release's, and the later run finds nothing to do (`needed`).
 concurrency:
-  group: k2-arch-ship
+  group: arch-package-${{ github.event.inputs.tag || github.event.inputs.ref || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -63,10 +75,43 @@ jobs:
   legs:
     uses: ./.github/workflows/release-legs.yml
 
-  build-arch-pkg:
-    name: Build Arch package (x86_64)
+  needed:
+    name: Is there something to build
     needs: legs
     if: needs.legs.outputs.linux != 'deferred'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.look.outputs.build }}
+    steps:
+      - name: Checkout (for the release tools)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts
+
+      # Only for a tag push: somebody who starts it by hand wants a build.
+      - name: Look at the release
+        id: look
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          K2_RELEASE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = push ] && scripts/release-tag-files.sh has-arch-package "$IN_TAG"; then
+            echo "build=no" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=yes" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-arch-pkg:
+    name: Build Arch package (x86_64)
+    needs: needed
+    if: needs.needed.outputs.build == 'yes'
     runs-on: [self-hosted, linux, k2-arch]
     timeout-minutes: 180
     outputs:
@@ -169,21 +214,8 @@ jobs:
           bash scripts/notices/third-party-notices.sh check-tree "$x"
           rm -rf "$x"
 
-      - name: Upload to release
-        if: github.event_name != 'workflow_dispatch' || inputs.upload
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          K2_RELEASE_REPO: ${{ github.repository }}
-        # Never --clobber: a published package keeps its bytes. Recipes pin its
-        # sha256 (an Omarchy recipe does). Same bytes: nothing to do. Different
-        # bytes: the job fails and says so.
-        run: |
-          set -euo pipefail
-          scripts/arch-upload-pkg.sh "$IN_TAG" "$PKG_PATH"
-
-      # The SUMS line for exactly the file just uploaded. The `sums` job
-      # writes it into the release's SHA256SUMS-linux-x86_64.txt.
+      # The SUMS line for exactly this file: `upload` checks what it got
+      # against it, `sums` writes it into SHA256SUMS-linux-x86_64.txt.
       - name: SHA256SUMS line for the package
         id: sums_line
         if: github.event_name != 'workflow_dispatch' || inputs.upload
@@ -193,28 +225,125 @@ jobs:
           echo "$line"
           echo "line=$line" >> "$GITHUB_OUTPUT"
 
-      # app-linux.yml creates SHA256SUMS-linux-x86_64.txt. Wait for it here,
-      # OUTSIDE the k2-linux-sums concurrency group, so the `sums` job never
-      # holds that group while app-linux's merge needs it. Fails loudly when
-      # the file never appears.
-      - name: Wait for the app-linux SHA256SUMS file
-        if: github.event_name != 'workflow_dispatch' || inputs.upload
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-          K2_RELEASE_REPO: ${{ github.repository }}
-        run: scripts/linux-sums.sh wait "$IN_TAG" 150
-
-      # Build only: keep the package for a day so a human can pull it with
-      # `gh run download`. Never a release asset.
-      - name: Keep as a workflow artifact (build only, no release)
-        if: github.event_name == 'workflow_dispatch' && !inputs.upload
+      # The package, for the upload job and for a person. A build only
+      # (upload=false) keeps it a day, to pull with `gh run download`.
+      - name: Keep the package with this run
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: arch-package-build
           path: ${{ env.PKG_PATH }}
-          retention-days: 1
+          retention-days: ${{ (github.event_name != 'workflow_dispatch' || inputs.upload) && 7 || 1 }}
+          compression-level: 0
+          overwrite: true
           if-no-files-found: error
+
+  # On a GitHub machine, so ours is free meanwhile. The tools come from this
+  # workflow's own commit in every job below: a tag built by hand may
+  # predate them.
+  published:
+    name: Wait until the release is published
+    needs: build-arch-pkg
+    if: github.event_name != 'workflow_dispatch' || inputs.upload
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    permissions:
+      contents: read
+    outputs:
+      # `upload` needs this job alone, so the line passes through.
+      sums_line: ${{ needs.build-arch-pkg.outputs.sums_line }}
+    steps:
+      - name: Checkout (for the release tools)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts
+
+      - name: Wait until the release is published
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          K2_RELEASE_REPO: ${{ github.repository }}
+          # A push: this tag's commit; the wait ends when the tag moves on.
+          COMMIT: ${{ github.event_name == 'push' && github.sha || '' }}
+        run: scripts/release-tag-files.sh wait-published "$IN_TAG" 300 ${COMMIT:+"$COMMIT"}
+
+      # On a published release from K2 Compute it is there already.
+      # Otherwise app-linux.yml creates it. Before the upload, so a package
+      # never stands there without its line.
+      - name: Wait for the Linux SHA256SUMS file
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          K2_RELEASE_REPO: ${{ github.repository }}
+        run: scripts/linux-sums.sh wait "$IN_TAG" 45
+
+  upload:
+    name: Put the package on the release
+    needs: published
+    if: github.event_name != 'workflow_dispatch' || inputs.upload
+    runs-on: [self-hosted, linux, k2-arch]
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      actions: read # this run's own artifact
+    outputs:
+      sums_line: ${{ steps.pkg.outputs.line }}
+    steps:
+      - name: Checkout (for the release tools)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts
+
+      - name: The package this run built
+        id: pkg
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          SUMS_LINE: ${{ needs.published.outputs.sums_line }}
+        run: |
+          set -euo pipefail
+          test -n "$SUMS_LINE"
+          DIR="$(mktemp -d "$RUNNER_TEMP/arch-pkg.XXXXXX")"
+          gh run download "$RUN_ID" --repo "$REPO" --name arch-package-build --dir "$DIR"
+          pkg="$DIR/${SUMS_LINE##* }"
+          line="$(scripts/linux-sums.sh line "$pkg")"
+          [ "$line" = "$SUMS_LINE" ] || { echo "::error::the kept package is not the one the build job made: $line" >&2; exit 1; }
+          echo "PKG_PATH=$pkg" >> "$GITHUB_ENV"
+          echo "line=$line" >> "$GITHUB_OUTPUT"
+
+      # The package made its own list of third-party notices (generate) or
+      # took the release's (feed): it must be the published one, byte for
+      # byte, as release.sh Step 8.57 asks of everything else it ships.
+      - name: The package holds the release's third-party notices
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          DIR="$(mktemp -d "$RUNNER_TEMP/arch-notices.XXXXXX")"
+          gh release download "$IN_TAG" --repo "$REPO" --pattern THIRD-PARTY-NOTICES.txt --dir "$DIR"
+          tar -xOf "$PKG_PATH" --wildcards 'usr/share/licenses/*/THIRD-PARTY-NOTICES.txt' > "$DIR/package.txt"
+          test -s "$DIR/package.txt"
+          cmp "$DIR/THIRD-PARTY-NOTICES.txt" "$DIR/package.txt" \
+            || { echo "::error::the package's third-party notices are not $IN_TAG's; it was not uploaded" >&2; exit 1; }
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          K2_RELEASE_REPO: ${{ github.repository }}
+          COMMIT: ${{ github.event_name == 'push' && github.sha || '' }}
+        # Never --clobber: a published package keeps its bytes. Recipes pin its
+        # sha256 (an Omarchy recipe does). Same bytes: nothing to do. Different
+        # bytes: the job fails and says so.
+        run: |
+          set -euo pipefail
+          # Once more, right before: still published, still this code.
+          scripts/release-tag-files.sh wait-published "$IN_TAG" 5 ${COMMIT:+"$COMMIT"}
+          scripts/arch-upload-pkg.sh "$IN_TAG" "$PKG_PATH"
 
   # Add the package's line to the release's SHA256SUMS-linux-x86_64.txt:
   # download, replace or append, re-upload with --clobber, read back.
@@ -222,7 +351,7 @@ jobs:
   # read-modify-writes never overlap. Idempotent: a re-run replaces the line.
   sums:
     name: Add the package to SHA256SUMS-linux-x86_64.txt
-    needs: build-arch-pkg
+    needs: upload
     if: github.event_name != 'workflow_dispatch' || inputs.upload
     runs-on: [self-hosted, linux, k2-arch]
     timeout-minutes: 15
@@ -233,14 +362,15 @@ jobs:
       - name: Checkout (for scripts/linux-sums.sh)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          ref: ${{ github.event.inputs.ref || github.event.inputs.tag || github.ref }}
+          ref: ${{ github.workflow_sha }}
+          sparse-checkout: scripts
 
       - name: Merge the line into the release SHA256SUMS
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
           K2_RELEASE_REPO: ${{ github.repository }}
-          SUMS_LINE: ${{ needs.build-arch-pkg.outputs.sums_line }}
+          SUMS_LINE: ${{ needs.upload.outputs.sums_line }}
         run: |
           set -euo pipefail
           test -n "$SUMS_LINE"

@@ -23,9 +23,14 @@ printf '%s\n' "$*" >> "$STUB_LOG"
 case "$1 $2" in
     "release view")
         [ -d "$STUB_REL/$3" ] || { echo "release not found" >&2; exit 1; }
-        ls "$STUB_REL/$3"
+        # The script asks for whole files, then for broken-off ones.
+        case "$*" in
+            *'!= "uploaded"'*) [ -z "${STUB_BROKEN:-}" ] || ls "$STUB_REL/$3" ;;
+            *) [ -n "${STUB_BROKEN:-}" ] || ls "$STUB_REL/$3" ;;
+        esac
         ;;
     "release upload")
+        if [ -n "${STUB_BROKEN:-}" ]; then case " $* " in *" --clobber "*) cp "$4" "$STUB_REL/$3/"; exit 0 ;; esac; fi
         case " $* " in *" --clobber "*) echo "stub: --clobber must never be used" >&2; exit 99 ;; esac
         [ ! -e "$STUB_REL/$3/$(basename "$4")" ] || { echo "stub: asset exists" >&2; exit 1; }
         cp "$4" "$STUB_REL/$3/"
@@ -95,13 +100,16 @@ pub="$(shasum -a 256 "$tmp/$NAME" | awk '{print $1}')"
 new="$(shasum -a 256 "$tmp/other/$NAME" | awk '{print $1}')"
 if grep -qF "Published: $pub" "$tmp/out" && grep -qF "This build: $new" "$tmp/out"; then pass "the refusal names both sha256s"; else fail "shas missing" "$(cat "$tmp/out")"; fi
 
+mkdir -p "$tmp/rel/v9.9.8"; printf 'fir' > "$tmp/rel/v9.9.8/$NAME"
+STUB_BROKEN=1 check "an upload that broke off is sent again" 0 "over an upload that had broken off" v9.9.8 "$tmp/$NAME"
+if cmp -s "$tmp/$NAME" "$tmp/rel/v9.9.8/$NAME"; then pass "and is whole now"; else fail "still broken"; fi
 check "a release that does not exist: exit 1" 1 "release not found" v0.0.0 "$tmp/$NAME"
 
 echo "== the workflow uses it =="
 if python3 -I - "$WF" <<'PY'
 import sys
 s = open(sys.argv[1]).read()
-step = s[s.index("- name: Upload to release"):s.index("- name: SHA256SUMS line for the package")]
+step = s[s.index("- name: Upload to release"):s.index("\n  # Add the package's line to the release")]
 assert 'scripts/arch-upload-pkg.sh "$IN_TAG" "$PKG_PATH"' in step, step
 assert "--clobber" not in step.replace("Never --clobber", ""), step
 assert "gh release upload" not in step, step

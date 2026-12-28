@@ -44,6 +44,7 @@ EXCLUDED_EXACT = {
     "scripts/k2-feed.sh",
     "scripts/k5-feed.sh",
     "scripts/linux-sums.sh",
+    "scripts/release-tag-files.sh",
     "scripts/vm-newuser-pair-smoke.sh",
     "scripts/lib/brand-mark-gate.sh",
     "scripts/brand/check-brand-mark.py",

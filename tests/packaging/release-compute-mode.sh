@@ -407,11 +407,13 @@ for x in both:
                  "cross": a == "aarch64"}, x
 assert compute[0] == both[1]
 job = s[s.index("  build-linux-daemon:"):s.index("    strategy:")]
-assert "    needs: legs\n    if: needs.legs.outputs.linux != 'deferred' && (github.event_name != 'push' || vars.LINUX_BUILDS != 'compute-all')\n" in job, job
+assert "    needs: published\n    if: github.event_name != 'push' || vars.LINUX_BUILDS != 'compute-all'\n" in job, job
 inst = s[s.index("  upload-mail-helper-installer:"):]
 head = inst[:inst.index("    steps:")]
 assert "LINUX_BUILDS" not in head, "the installer job runs in every compute mode"
-assert "    needs: legs\n    if: needs.legs.outputs.linux != 'deferred'\n" in head, "but not for a deferred version"
+assert "    needs: published\n" in head and "    if:" not in head, "after the publish"
+pub = s[s.index("\n  published:\n"):s.index("  build-linux-daemon:")]
+assert "LINUX_BUILDS" not in pub and "    needs: legs\n    if: needs.legs.outputs.linux != 'deferred'\n" in pub, "but not for a deferred version"
 PY
 grep -q "^    if: needs.legs.outputs.linux != 'deferred' && (github.event_name != 'push' || (vars.LINUX_BUILDS != 'compute' && vars.LINUX_BUILDS != 'compute-all'))$" "$ROOT/.github/workflows/app-linux.yml" \
     && pass "app-linux: skips a compute or compute-all tag push (and a deferred version), builds on dispatch" || fail "app-linux if" "missing"
@@ -440,7 +442,11 @@ for wf in ("daemon-binaries.yml", "app-linux.yml", "arch-package.yml"):
         if m.group(1) == "legs":
             assert gate in head, (wf, name, "needs legs but doesn't skip on deferred")
         else:
-            assert gate in names[m.group(1)], (wf, name, "its needed job isn't gated")
+            up = m.group(1)
+            while gate not in names[up]:
+                m = re.search(r"^    needs: ([a-z0-9-]+)$", names[up], re.M)
+                assert m and m.group(1) != "legs", (wf, name, "no job it needs is gated", up)
+                up = m.group(1)
             assert "always()" not in head and "failure()" not in head, (wf, name, "would run after a skip")
 g = open(d + "/release-legs.yml").read()
 assert 'python3 -I "$1/scripts/release-exceptions.py" gha' in g, "the gate reads the committed file"

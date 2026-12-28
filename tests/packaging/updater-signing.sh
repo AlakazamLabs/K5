@@ -1317,9 +1317,9 @@ assert re.search(r"uses: actions/attest-build-provenance@[0-9a-f]{40} # v", t), 
 assert "subject-path: ${{ matrix.asset }}" in t
 assert re.search(r"permissions:\n\s+contents: write\n\s+id-token: write\n\s+attestations: write", t)
 up = t[t.index("- name: Upload to release"):]
-first = up[up.index('gh release upload "$TAG"'):]
-first = first[:first.index("\n          gh release upload", 1)]
-assert "${{ matrix.asset }}" in first and "--clobber" not in first, first
+up = up[:up.index("\n  # The root installer")]
+assert 'release-tag-files.sh add "$TAG"' in up and "${{ matrix.asset }}" in up, up
+assert "gh release upload" not in up and "--clobber" not in up, up
 PY
 python3 -I - "$ROOT/.github/workflows" <<'PY' && pass "no workflow splices a \${{ }} value (other than matrix) into a run: script, and no secret is used outside env:" || fail "workflow injection" "see above"
 import glob, os, re, sys

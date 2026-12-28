@@ -103,7 +103,7 @@ scripts/release.sh	k2_k5_cli_verify_tarball \"target/release/bundle/macos/\${K2R
 scripts/ci/build-linux-bins.sh	cargo build --release --target \"\$TRIPLE\" -p k5-cli --bin k5-cli
 scripts/ci/build-linux-bins.sh	K2_BI_FILES=\"\$DAEMON \$NODE \$HELPER \$ENGINE \$K5CLI\" \\
 scripts/lib/compute-release.sh	K2CR_LINUX_BINS=\"k2-daemon k2-node k2-root-helper k2-app-engine k5-cli\"
-.github/workflows/daemon-binaries.yml	\"\${{ matrix.cli_asset }}.sha256\" \\
+.github/workflows/daemon-binaries.yml	test -s \"\${{ matrix.cli_asset }}.sha256\"
 scripts/package-daemon-deb.sh	install -D -m 0755 \"\$K5_BIN\" \"\$PKGROOT/usr/bin/k5-cli\"
 packaging/arch/PKGBUILD	install -Dm755 \"\${target}/release/k5-cli\" \"\${pkgdir}/usr/bin/k5-cli\"
 scripts/install-daemon.sh	K5_PATH=\"\$K2_BIN_DIR/k5-cli\"

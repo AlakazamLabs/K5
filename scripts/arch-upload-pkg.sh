@@ -11,6 +11,7 @@
 # same tag gives different bytes. --clobber would swap them in silently.
 #
 #   no such asset yet      upload it
+#   a broken-off upload    (GitHub lists it, not "uploaded") upload it again
 #   same bytes already up  say so, upload nothing, exit 0 (a re-run)
 #   different bytes up     exit 1, and say what to do; nothing changes
 #
@@ -41,8 +42,15 @@ NAME="$(basename "$PKG")"
 HAVE="$(sha256_of "$PKG")"
 # A failure here is a failure: without the list we can't tell whether an upload
 # would replace anything.
-ASSETS="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[].name')"
+ASSETS="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | select((.state // "uploaded") == "uploaded") | .name')"
+BROKEN="$(gh release view "$TAG" --repo "$REPO" --json assets --jq '.assets[] | select((.state // "uploaded") != "uploaded") | .name')"
 
+if ! grep -qxF "$NAME" <<<"$ASSETS" && grep -qxF "$NAME" <<<"$BROKEN"; then
+    # An upload that was cut off: nobody can have pinned it.
+    gh release upload "$TAG" "$PKG" --repo "$REPO" --clobber
+    echo "Uploaded $NAME to $TAG over an upload that had broken off (sha256 $HAVE)."
+    exit 0
+fi
 if ! grep -qxF "$NAME" <<<"$ASSETS"; then
     gh release upload "$TAG" "$PKG" --repo "$REPO"
     echo "Uploaded $NAME to $TAG (sha256 $HAVE)."

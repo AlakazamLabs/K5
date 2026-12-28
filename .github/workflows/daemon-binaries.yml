@@ -104,9 +104,12 @@ on:
 permissions:
   contents: write # needed to upload assets to the GitHub release
 
-# One AX41 runner — do not stack x86 + aarch64 + app-linux on the DEV daemon.
+# One run per tag. This workflow waits for the publish, for hours if need be: a
+# release that is given up must never keep another tag's run (or app-linux.yml's,
+# group k2-linux-ship) waiting, or push it out of GitHub's one waiting place.
+# The jobs don't stack on our machine: it has one runner, which takes one at a time.
 concurrency:
-  group: k2-linux-ship
+  group: daemon-binaries-${{ github.event.inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 env:
@@ -119,6 +122,35 @@ jobs:
   legs:
     uses: ./.github/workflows/release-legs.yml
 
+  # release.sh publishes the release only when its draft holds exactly the
+  # files it sent, so nothing goes up before that. This waits on a GitHub
+  # machine; the jobs below need ours only once there is something to do.
+  published:
+    name: Wait until the release is published
+    # Not for a version whose Linux builds are deferred: nothing uploaded.
+    needs: legs
+    if: needs.legs.outputs.linux != 'deferred'
+    runs-on: ubuntu-latest
+    timeout-minutes: 310
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the release tools (this workflow's own commit)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          sparse-checkout: scripts
+
+      - name: Wait
+        env:
+          IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          K2_RELEASE_REPO: ${{ github.repository }}
+          # A push: this tag's commit; the wait ends when the tag moves on.
+          COMMIT: ${{ github.event_name == 'push' && github.sha || '' }}
+        run: release-tools/scripts/release-tag-files.sh wait-published "$IN_TAG" 300 ${COMMIT:+"$COMMIT"}
+
   build-linux-daemon:
     name: Build k2-daemon (${{ matrix.target }})
     # LINUX_BUILDS=compute-all: release.sh built, signed and published BOTH
@@ -127,8 +159,9 @@ jobs:
     # builds (the fallback). A deferred version builds nothing: the legs gate
     # skips it on a tag push and REFUSES a manual run (red) unless
     # release-add-deferred.sh committed "adding" on the default branch.
-    needs: legs
-    if: needs.legs.outputs.linux != 'deferred' && (github.event_name != 'push' || vars.LINUX_BUILDS != 'compute-all')
+    # After the publish, so our machine never waits for it.
+    needs: published
+    if: github.event_name != 'push' || vars.LINUX_BUILDS != 'compute-all'
     runs-on: [self-hosted, linux, k2-linux]
     # id-token + attestations: the build-provenance attestation that
     # sign-daemon.sh requires before mac-b signs a daemon (security review
@@ -399,36 +432,44 @@ jobs:
         with:
           subject-path: ${{ matrix.cli_asset }}
 
-      # The daemon and k5-cli assets (the update key signs them) are
-      # uploaded WITHOUT --clobber: one already on the release is never
-      # silently replaced. What sign-daemon.sh really relies on is the
-      # attestations above plus the local tag commit. To redo a build:
-      # delete the four assets, then
-      # `gh workflow run daemon-binaries.yml --ref v<x> -f tag=v<x>`. The
-      # other assets are signed with the root-helper key and keep --clobber.
+      # The tools come from this workflow's own commit: a tag built by hand may
+      # predate them.
+      - name: Checkout the release tools (this workflow's own commit)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          sparse-checkout: scripts
+
+      # A file already on the release is never replaced: K2 Compute's
+      # builds may be up, and signed. What is there stays, with its .sig.
+      # What sign-daemon.sh relies on is the attestations above plus the
+      # local tag commit. To redo a build: delete the file, its .sha256 and
+      # its .sig files from the release, then
+      # `gh workflow run daemon-binaries.yml --ref v<x> -f tag=v<x>`.
       - name: Upload to release
         env:
           IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          K2_RELEASE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TAG="$IN_TAG"
           # A dispatch input is user text: env only, never spliced into the
           # script (security review), and it must look like a release tag.
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[1-9][0-9]*)?$ ]] || { echo "not a release tag: $TAG" >&2; exit 1; }
-          gh release upload "$TAG" \
+          # Each with its .sha256.
+          test -s "${{ matrix.cli_asset }}.sha256"
+          test -s "${{ matrix.asset }}.sha256"
+          test -s "${{ matrix.node_asset }}.sha256"
+          test -s "${{ matrix.root_asset }}.sha256"
+          test -s "${{ matrix.engine_asset }}.sha256"
+          release-tools/scripts/release-tag-files.sh add "$TAG" \
             "${{ matrix.cli_asset }}" \
-            "${{ matrix.cli_asset }}.sha256" \
             "${{ matrix.asset }}" \
-            "${{ matrix.asset }}.sha256"
-          gh release upload "$TAG" \
             "${{ matrix.node_asset }}" \
-            "${{ matrix.node_asset }}.sha256" \
             "${{ matrix.root_asset }}" \
-            "${{ matrix.root_asset }}.sha256" \
-            "${{ matrix.engine_asset }}" \
-            "${{ matrix.engine_asset }}.sha256" \
-            --clobber
+            "${{ matrix.engine_asset }}"
 
   # The root installer the daemon's "mail helper not installed" hint points
   # at: <release>/download/<tag>/install-mail-helper.sh. Same tag as the
@@ -436,9 +477,7 @@ jobs:
   # (the installer then reports the missing asset by name).
   upload-mail-helper-installer:
     name: Attach install-mail-helper.sh
-    # Not for a version whose Linux builds are deferred: nothing uploaded.
-    needs: legs
-    if: needs.legs.outputs.linux != 'deferred'
+    needs: published
     runs-on: [self-hosted, linux, k2-linux]
     steps:
       - name: Checkout (at the release tag)
@@ -446,10 +485,20 @@ jobs:
         with:
           ref: ${{ github.event.inputs.tag || github.ref }}
 
+      - name: Checkout the release tools (this workflow's own commit)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: release-tools
+          sparse-checkout: scripts
+
+      # release.sh attached the same bytes at Step 9 (K5): then nothing is
+      # sent. Other bytes under the name fail the job; nothing is replaced.
       - name: Upload installer
         env:
           IN_TAG: ${{ github.event.inputs.tag || github.ref_name }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          K2_RELEASE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           bash -n scripts/install-mail-helper.sh
@@ -473,10 +522,10 @@ jobs:
             K5_MH="$RUNNER_TEMP/k5-root-helper/install-mail-helper.sh"
             K2_BRAND_DIR=brand/k5 bash scripts/brand/mail-helper-copy.sh "$K5_MH"
             bash -n "$K5_MH"
-            gh release upload "$TAG" "$K5_MH" "$K5_RH" --clobber
+            release-tools/scripts/release-tag-files.sh add --same-bytes "$TAG" "$K5_MH" "$K5_RH"
             exit 0
           fi
-          gh release upload "$TAG" scripts/install-mail-helper.sh scripts/install-root-helper.sh --clobber
+          release-tools/scripts/release-tag-files.sh add --same-bytes "$TAG" scripts/install-mail-helper.sh scripts/install-root-helper.sh
 
   # No manifest merge here any more (SS1): mac-b signs the Linux daemons
   # and merges them into daemon-latest.json itself (scripts/sign-daemon.sh,
