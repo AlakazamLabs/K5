@@ -58,7 +58,7 @@ vi.mock('@/lib/reread-features', async (actual) => ({ ...(await actual<object>()
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { ADMIN_AGENT_SWITCH_HINT, AdminAgentPicker, parseAdminAgentChoices } from './AdminAgentPicker'
-import { ADMIN_AGENT_QUESTIONS_FEATURE, QUESTIONS_FIRST, QUESTIONS_LABEL, adminAgentQuestionsShown, questionsHint } from './AdminAgentQuestionsRow'
+import { ADMIN_AGENT_QUESTIONS_FEATURE, ADMIN_AGENT_QUESTIONS_MANIFEST, QUESTIONS_FIRST, QUESTIONS_LABEL, adminAgentQuestionsShown, questionsHint } from './AdminAgentQuestionsRow'
 import { ADMIN_AGENT_CALLER_TRUSTED, ADMIN_AGENT_LABEL, ADMIN_AGENT_LOCKED_LINE, ADMIN_AGENT_REFRESH, ADMIN_AGENT_SETUP_FEATURE } from './AgentAdminAgentToggle'
 import { noteServerVersion, type ServerScope } from '@/kessel/server-scope'
 import { useConnectHostStore } from '@/stores/connect-host'
@@ -330,5 +330,10 @@ describe('the second switch: answer other agents\u2019 questions', () => {
   it('names the agent it is about, and never a terminal', () => {
     for (const text of [questionsHint('Harbor'), QUESTIONS_LABEL, QUESTIONS_FIRST]) expect(text).not.toMatch(/terminal/i)
     expect(questionsHint('Harbor')).toContain('Harbor may answer it. You still see every question and can answer first')
+  })
+
+  it('says what it is told to leave to you, in both places', () => {
+    const told = 'It is told to leave password, key and sign-in prompts to you.'
+    for (const text of [questionsHint('Harbor'), ADMIN_AGENT_QUESTIONS_MANIFEST[0].description]) expect(text).toContain(told)
   })
 })

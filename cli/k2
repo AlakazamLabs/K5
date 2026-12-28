@@ -135335,8 +135335,7 @@ THE SECOND SWITCH: QUESTIONS
   terminal needs somebody, and may read and type in that terminal. Its
   person sees "Needs you" all the same. What it typed: k2 admin-agent
   history.
-  Signing in, passwords, codes, payments, secrets, licences and terms
-  always stay with the person.
+  It is told to leave password, key and sign-in prompts to its person.
 EOF
 }
 

@@ -934,6 +934,8 @@ fn every_command_on_the_admin_agent_pages_is_given_this_builds_name() {
 /// What the guidance has to say, and that its numbers are the daemon's.
 #[test]
 fn the_answering_page_says_what_it_must() {
+    let switch = crate::skills::content::K2_ADMIN_AGENT_QUESTIONS_BODY.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(switch.ends_with("It is told to leave password, key and sign-in prompts to its person."), "{switch}");
     let page = crate::skills::content::K2_ADMIN_AGENT_ANSWERING_BODY;
     let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
     for line in [
