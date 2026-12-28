@@ -359,6 +359,12 @@ jobs:
       - name: Vitest
         run: bash scripts/ci/vitest.sh
 
+      # The page the relays serve at / (web/loader), and the tree they get.
+      - name: Web loader
+        run: |
+          node --test web/loader/loader.test.js
+          bash tests/packaging/web-manifest-tree.sh
+
       # Runtime S23: the App server SDK (sdk/server) and the must-not-break
       # contract suite typecheck on their own (Node, not the renderer).
       - name: Typecheck the App server SDK

@@ -332,46 +332,9 @@ prepare_loader() {
   local branded="$LOADER_OUT_DIR/.branded"
   rm -rf "$branded"
   node "$ROOT/scripts/brand-values.mjs" web-loader --out "$branded"
-  ROOT="$ROOT" LOADER_OUT_HTML="$LOADER_OUT_HTML" LOADER_OUT_DIR="$LOADER_OUT_DIR" LOADER_BRANDED="$branded" python3 - <<'PY'
-import os, pathlib, re, shutil
-root = pathlib.Path(os.environ["ROOT"])
-out_path = pathlib.Path(os.environ["LOADER_OUT_HTML"])
-out_dir = pathlib.Path(os.environ["LOADER_OUT_DIR"])
-branded = pathlib.Path(os.environ["LOADER_BRANDED"])
-html = (branded / "index.html").read_text(encoding="utf-8")
-js = (branded / "loader.js").read_text(encoding="utf-8")
-# Avoid </script> in JS breaking the HTML parse (loader source has none today).
-if "</script>" in js.lower():
-    raise SystemExit("ERROR: loader.js contains </script> — cannot inline safely")
-replacement = f"<script>\n{js}\n</script>"
-tag = '<script src="/loader.js" defer></script>'
-if tag in html:
-    html = html.replace(tag, replacement, 1)
-else:
-    m = re.search(r'<script\s+src=["\']/loader\.js["\'][^>]*>\s*</script>', html)
-    if not m:
-        raise SystemExit('ERROR: could not find <script src="/loader.js"> in web/loader/index.html')
-    html = html[: m.start()] + replacement + html[m.end() :]
-out_path.parent.mkdir(parents=True, exist_ok=True)
-out_path.write_text(html, encoding="utf-8")
-print(f"  prepared {out_path} ({out_path.stat().st_size} bytes, JS inlined)")
-# Edge statics: a brand's tab icons ([look] favicons), which web-loader
-# wrote beside the loader and its links name; else ours: favicon (real ICO
-# from app icon) + optional PNG.
-brand_icons = sorted(p for p in branded.iterdir() if p.name not in ("index.html", "loader.js"))
-for src in brand_icons:
-    shutil.copy2(src, out_dir / src.name)
-    print(f"  prepared {out_dir / src.name} ({(out_dir / src.name).stat().st_size} bytes, the brand's)")
-src_loader = root / "web/loader"
-for name in () if brand_icons else ("favicon.ico", "favicon-32.png"):
-    src = src_loader / name
-    if src.is_file():
-        shutil.copy2(src, out_dir / name)
-        print(f"  prepared {out_dir / name} ({(out_dir / name).stat().st_size} bytes)")
-    elif name == "favicon.ico":
-        raise SystemExit("ERROR: missing web/loader/favicon.ico (copy from src-tauri/icons/icon.ico)")
-shutil.rmtree(branded)
-PY
+  python3 -I "$ROOT/scripts/web-bundle-manifest.py" loader "$ROOT" "$branded" "$OUT_DIR"
+  rm -rf "$branded"
+  echo "  prepared ${LOADER_OUT_DIR} (JS inlined): $(ls "$LOADER_OUT_DIR" | tr '\n' ' ')"
 }
 
 # Content-type map for loader/ static keys uploaded beside index.html

@@ -819,6 +819,15 @@ describe('the web loader and the bundle page take the brand product name', () =>
     }
   })
 
+  it('finds a line that still says K2 as a word for another brand, and nothing for brand k2', async () => {
+    const mod = await import(/* @vite-ignore */ SCRIPT)
+    const k5 = { product: 'K5' }
+    expect(mod.leftSourceName(mod.brandWebText("a('K2 is up')\n  b(\"K2 is up\")", k5), k5)).toBe('b("K2 is up")')
+    expect(mod.leftSourceName("root.K2Loader = 1 // K2_WEB, .k2", k5)).toBe('')
+    expect(mod.leftSourceName("'K2 Desk is up'", { product: 'K2 Desk' })).toBe('')
+    expect(mod.leftSourceName("'K2 is up'", { product: 'K2' })).toBe('')
+  })
+
   it('brands the bundle page the same way (viteBrandValues transformIndexHtml)', async () => {
     const mod = await import(/* @vite-ignore */ SCRIPT)
     const page = readFileSync(join(ROOT, 'src/renderer/index.html'), 'utf8')

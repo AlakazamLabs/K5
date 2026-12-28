@@ -54,7 +54,8 @@
 //       (brandWebText; the web bundle's index.html gets the same through
 //       viteBrandValues). A brand with [look] favicons: their files beside
 //       it and its icon links naming them (brandFavicons). For brand/k2 the
-//       files as they are.
+//       files as they are; for any other brand a file that still holds our
+//       name as a word stops the run.
 //   node scripts/brand-values.mjs shell
 //       print the values as shell assignments (BRAND_ID, BRAND_PRODUCT,
 //       BRAND_CLI, BRAND_CLI_ALIASES, BRAND_COMPANY, BRAND_LOCKUP,
@@ -1244,6 +1245,15 @@ export function brandWebText(text, brand) {
     .replace(/<title>([^<]*)<\/title>/g, (_, t) => `<title>${t.replace(word, () => inHtml)}</title>`)
 }
 
+/** The first line of a branded text that still holds the default product's
+ *  name as a word (a comment, a double-quoted or a template string:
+ *  brandWebText changes none of them), else ''. */
+export function leftSourceName(text, brand) {
+  if (brand.product === SOURCE_PRODUCT) return ''
+  const word = /(?<![A-Za-z0-9_.$/@-])K2(?![A-Za-z0-9_])/
+  return (text.split(brand.product).join('').split('\n').find((l) => word.test(l)) ?? '').trim()
+}
+
 /** Where a build puts the brand's tab icons, under the bundle's base. */
 export const BRAND_ICONS_DIR = 'brand-icons'
 
@@ -1533,6 +1543,8 @@ function main(argv) {
     for (const name of WEB_LOADER_FILES) {
       const text = readFileSync(join(ROOT, 'web/loader', name), 'utf8')
       const branded = brandWebText(text, brand)
+      const left = leftSourceName(branded, brand)
+      if (left) throw new Error(`brand-values: web/loader/${name} still says ${SOURCE_PRODUCT} for ${brand.id}: ${left}`)
       // A brand's tab icons sit beside the loader at the origin's root,
       // where the edge serves the loader's files.
       writeFileSync(join(dir, name), name.endsWith('.html') ? brandFavicons(branded, brand, '/') : branded)

@@ -28,7 +28,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 R="$tmp/repo"
 mkdir -p "$R/scripts" "$R/web/loader" "$R/src/renderer/lib" "$R/brand/k5" "$tmp/bin"
-cp "$ROOT/scripts/publish-web-bundles.sh" "$ROOT/scripts/require-served-zones-build-env.sh" "$R/scripts/"
+cp "$ROOT/scripts/publish-web-bundles.sh" "$ROOT/scripts/require-served-zones-build-env.sh" "$ROOT/scripts/web-bundle-manifest.py" "$R/scripts/"
 printf '{"version": "9.9.9"}\n' > "$R/package.json"
 # The notices check on the built client is its own test (tests/packaging/third-party-notices*.sh): here it passes.
 printf '#!/usr/bin/env bash\nexit 0\n' > "$R/scripts/check-third-party-notices.sh"

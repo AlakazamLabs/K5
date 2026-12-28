@@ -172,6 +172,7 @@ if sys.argv[1] == "serial":
 elif sys.argv[1] == "make":
     print(json.dumps({"files": []}))
 EOF
+printf 'process.exit(0)\n' > "$C/scripts/brand-values.mjs"
 cat > "$C/scripts/check-third-party-notices.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "check $* list=${K2_NOTICES_LIST:-unset}" >> "$T_LOG"

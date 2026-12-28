@@ -279,6 +279,8 @@ part_web() {
         "bash tests/packaging/linux-sums-step.sh" \
         "bash tests/packaging/release-line.sh" \
         "bash tests/packaging/publish-web-bundles-reuse.sh" \
+        "bash tests/packaging/web-manifest-tree.sh" \
+        "node --test web/loader/loader.test.js" \
         "bash tests/packaging/release-lock.sh" \
         "bash tests/packaging/release-timer.sh" \
         "bash tests/packaging/release-ptyd-checks.sh" \

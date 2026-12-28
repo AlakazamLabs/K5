@@ -6,10 +6,11 @@ client from a tree laid out as loader/<name> + app/<version>/..., listed in a
 manifest the release signer (k2sign, U2) signs as web-bundle-manifest-<brand>.json.
 Run with python3 -I. Stdlib only.
 
-  web-bundle-manifest.py loader <repo> <tree>
-      write <tree>/loader/: web/loader/index.html with loader.js inlined (the
-      edge serves loader/index.html alone) and the favicons; the same steps as
-      publish-web-bundles.sh's prepare_loader.
+  web-bundle-manifest.py loader <repo> <branded> <tree>
+      write <tree>/loader/: <branded>/index.html with loader.js inlined (the
+      edge serves loader/index.html alone) and the tab icons. <branded> is what
+      `brand-values.mjs web-loader --out <branded>` wrote for the brand, so the
+      product's name is the brand pack's. publish-web-bundles.sh uses it too.
   web-bundle-manifest.py make <tree> --brand B --serial N --release R
       print the manifest bytes for <tree>, in the relay's make-manifest form
       (json.dumps(indent=1, sort_keys=True) + newline). Sign them as they are.
@@ -58,21 +59,25 @@ def serial_of(version):
     return s
 
 
-def loader(repo, tree):
+def loader(repo, branded, tree):
     src = os.path.join(repo, "web", "loader")
-    html = open(os.path.join(src, "index.html"), encoding="utf-8").read()
-    js = open(os.path.join(src, "loader.js"), encoding="utf-8").read()
+    html = open(os.path.join(branded, "index.html"), encoding="utf-8").read()
+    js = open(os.path.join(branded, "loader.js"), encoding="utf-8").read()
     if "</script>" in js.lower():
         die("loader.js contains </script>: cannot inline it")
     m = re.search(r'<script\s+src=["\']/loader\.js["\'][^>]*>\s*</script>', html)
     if not m:
-        die('no <script src="/loader.js"> in web/loader/index.html')
+        die('no <script src="/loader.js"> in the loader page')
     html = html[:m.start()] + "<script>\n%s\n</script>" % js + html[m.end():]
     out = os.path.join(tree, "loader")
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, "index.html"), "w", encoding="utf-8") as f:
         f.write(html)
-    for name in ("favicon.ico", "favicon-32.png"):
+    # The brand's own tab icons, which web-loader wrote beside the page; else ours.
+    icons = sorted(n for n in os.listdir(branded) if n not in ("index.html", "loader.js"))
+    for name in icons:
+        shutil.copy2(os.path.join(branded, name), os.path.join(out, name))
+    for name in () if icons else ("favicon.ico", "favicon-32.png"):
         p = os.path.join(src, name)
         if os.path.isfile(p):
             shutil.copy2(p, os.path.join(out, name))
@@ -132,8 +137,8 @@ def main(argv):
     if len(argv) >= 2 and argv[1] == "serial" and len(argv) == 3:
         print(serial_of(argv[2]))
         return 0
-    if len(argv) == 4 and argv[1] == "loader":
-        loader(argv[2], argv[3])
+    if len(argv) == 5 and argv[1] == "loader":
+        loader(argv[2], argv[3], argv[4])
         return 0
     if len(argv) == 9 and argv[1] == "make":
         opts = dict(zip(argv[3::2], argv[4::2]))
@@ -141,7 +146,7 @@ def main(argv):
             die("make <tree> --brand B --serial N --release R")
         sys.stdout.buffer.write(make(argv[2], opts["--brand"], int(opts["--serial"]), opts["--release"]))
         return 0
-    die("usage: loader <repo> <tree> | make <tree> --brand B --serial N --release R | serial <x.y.z>")
+    die("usage: loader <repo> <branded> <tree> | make <tree> --brand B --serial N --release R | serial <x.y.z>")
 
 
 if __name__ == "__main__":
