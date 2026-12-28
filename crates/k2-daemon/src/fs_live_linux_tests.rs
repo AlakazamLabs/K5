@@ -184,6 +184,14 @@ fn no_save_goes_unseen_while_the_way_of_watching_changes() {
     let dirs: Vec<String> = (0..1500).map(|n| format!("d{}/e{n}", n / 90)).collect();
     let mut r = Running::new(Tree::new(&dirs.iter().map(String::as_str).collect::<Vec<_>>()));
     let (mut saved, mut told) = (HashSet::new(), HashSet::new());
+    let hear = |r: &mut Running, told: &mut HashSet<String>| loop {
+        match r.rx.try_recv() {
+            Ok(SessionEvent::FsChanged { paths, .. }) => told.extend(paths),
+            Ok(_) => {}
+            Err(TryRecvError::Empty) => break,
+            Err(e) => panic!("the bus: {e}"),
+        }
+    };
     for k in 0..900 {
         match k {
             200 => std::fs::create_dir(r.tree.at("node_modules")).expect("mkdir"),
@@ -197,15 +205,13 @@ fn no_save_goes_unseen_while_the_way_of_watching_changes() {
         std::fs::write(&f, "x").expect("write");
         saved.insert(f.to_string_lossy().into_owned());
         std::thread::sleep(Duration::from_millis(4));
+        // Heard all along: the bus holds only so many.
+        hear(&mut r, &mut told);
     }
     let end = Instant::now() + Duration::from_secs(5);
     while Instant::now() < end && !saved.is_subset(&told) {
-        match r.rx.try_recv() {
-            Ok(SessionEvent::FsChanged { paths, .. }) => told.extend(paths),
-            Ok(_) => {}
-            Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
-            Err(e) => panic!("the bus: {e}"),
-        }
+        std::thread::sleep(Duration::from_millis(5));
+        hear(&mut r, &mut told);
     }
     let unseen: Vec<_> = saved.difference(&told).collect();
     assert!(unseen.is_empty(), "{} of {} saves weren't told", unseen.len(), saved.len());
