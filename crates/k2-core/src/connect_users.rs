@@ -977,8 +977,18 @@ fn add_user_inner(
         prepare_new_login(username, password, first_name, last_name, allow_reserved, new)?;
     let hash = hash_password(password)?;
     let seen = username.clone();
-    update_store(|store| {
+    // A name that is taken keeps everything; read again in the write below.
+    store_refuses_new_login(&load_store()?, &username, password)?;
+    crate::login_names::unlink(&username).map_err(|e| format!("'{username}' was not added: {e}"))?;
+    // The database before the login store, as everywhere.
+    let (db, mut aside) = (crate::db::try_shared(), None);
+    let conn = db.as_ref().map(|d| d.lock());
+    let added = update_store(|store| {
         store_refuses_new_login(store, &username, password)?;
+        if let Some(conn) = &conn {
+            aside = crate::login_names::set_aside(conn, &username)
+                .map_err(|e| format!("'{username}' was not added: the server's database can't be written: {e}"))?;
+        }
         let id = fresh_user_id(store);
         store.users.push(ConnectUser {
             id,
@@ -1008,7 +1018,12 @@ fn add_user_inner(
             fixed_password: new.fixed_password,
         });
         Ok(())
-    })?;
+    });
+    drop(conn);
+    if let Some(a) = &aside {
+        crate::login_names::log_aside(&seen, a);
+    }
+    added?;
     // Sew S27: a login listed in `ownerAccounts` only counts once it
     // exists, so adding one can change the `k2:owner` chat username.
     crate::tool_hook::kick_reconcile();
@@ -1121,6 +1136,9 @@ fn remove_user_with(username: &str, keep_an_owner: bool) -> Result<(), String> {
         if let Err(e) = crate::person_picture::remove_for_user_id(&db.lock(), &gone_id) {
             crate::log_debug!("[connect_users] picture cleanup for '{username}' failed: {e}");
         }
+    }
+    if let Err(e) = crate::login_names::unlink(&username) {
+        crate::log_debug!("[connect_users] '{username}' stays on the list of linked logins: {e}");
     }
     // Sew S27: removing the owner's linked login changes the `k2:owner`
     // chat username (next linked login, else `owner`).

@@ -173,6 +173,7 @@ pub mod contract;
 // + in-memory login sessions. The auth boundary for the PUBLIC K2 Connect
 // tunnel surface. See module docs.
 pub mod connect_users;
+mod login_names;
 pub mod cookie_window;
 /// Password reset links for this server's logins (0.46.20).
 pub mod login_reset_links;
