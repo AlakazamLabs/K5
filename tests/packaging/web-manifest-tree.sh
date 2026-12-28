@@ -20,6 +20,7 @@ for v in $(env | grep -E '^K[25](SO)?_' | cut -d= -f1); do unset "$v"; done
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/k2-web-tree-test.XXXXXX")"
 tmp="$(cd "$tmp" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
+. "$ROOT/tests/packaging/_shasum.sh"; need_shasum "$tmp"
 PY="$ROOT/scripts/web-bundle-manifest.py"
 
 echo "== the page at / in the brand's name =="

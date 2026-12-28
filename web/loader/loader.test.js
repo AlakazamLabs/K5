@@ -13,12 +13,15 @@ const {
   parseSemver,
   compareSemverCore,
   isAtLeast,
+  isBefore,
   pickVersionField,
   acceptVersion,
   isPublicView,
   pickPointerVersion,
   resolveVersion,
   carriedSuffix,
+  missingPage,
+  boot,
   MIN_SUPPORT_VERSION,
 } = require('./loader.js');
 
@@ -277,5 +280,154 @@ describe('boot-status failures', () => {
     }));
     assert.equal(e.code, 'boot_parse');
     assert.equal(e.message, 'The server answered /boot-status, but not with JSON.');
+  });
+});
+
+// The page at / with stand-ins for the document, the address and the server.
+describe('a version whose web page is not here', () => {
+  /** `during(page)` runs while the stand-ins are in place. */
+  async function open({ search = '', hash = '', version = '0.47.8', head, current, boot: answer, during }) {
+    const els = {};
+    for (const id of ['status', 'title', 'detail', 'hint', 'spin', 'next']) {
+      const classes = new Set();
+      els[id] = {
+        textContent: '', className: '', onclick: null,
+        classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) },
+        hidden: () => classes.has('hidden'),
+      };
+    }
+    const page = { els, went: [], reloads: 0, heads: 0, head, seen: [], timers: [] };
+    const text = () => [els.title, els.detail, els.hint, els.next].map((e) => e.textContent).join(' | ');
+    for (const e of [els.title, els.detail, els.hint, els.next]) {
+      let v = '';
+      Object.defineProperty(e, 'textContent', { get: () => v, set: (x) => { v = x; page.seen.push(x); } });
+    }
+    const stubs = {
+      document: { getElementById: (id) => els[id], title: '', visibilityState: 'visible' },
+      location: { hostname: 'zoe.example.test', search, hash, replace: (to) => page.went.push(to), reload: () => { page.reloads++; } },
+      setTimeout: (fn, ms) => { page.timers.push({ fn, ms }); return 0; },
+      fetch: async (url) => {
+        if (url === '/boot-status') return { ok: true, status: 200, json: async () => answer ?? { version } };
+        if (url === '/app/current.json') {
+          if (!current) return { ok: false, status: 404 };
+          return { ok: true, status: 200, json: async () => ({ version: current, protocol: 1 }) };
+        }
+        page.heads++;
+        return { ok: page.head < 400, status: page.head };
+      },
+    };
+    const kept = {};
+    for (const k of Object.keys(stubs)) {
+      kept[k] = Object.getOwnPropertyDescriptor(globalThis, k);
+      Object.defineProperty(globalThis, k, { value: stubs[k], configurable: true, writable: true });
+    }
+    page.document = stubs.document;
+    try {
+      await boot();
+      page.text = text();
+      if (during) await during(page);
+    } finally {
+      for (const k of Object.keys(stubs)) {
+        if (kept[k]) Object.defineProperty(globalThis, k, kept[k]);
+        else delete globalThis[k];
+      }
+    }
+    return page;
+  }
+  const NEEDS = 'This server needs an update | There’s no web page for its version. Tell whoever invited you that the server needs an update. |  | ';
+  const SOON = 'This page isn’t ready yet | The server runs a new version. Its web page should be here in a few minutes. |  | Reload';
+
+  it('an older server, and a release candidate whose release is out: the server needs an update', async () => {
+    for (const version of ['0.46.2', '0.47.8-rc.1']) {
+      const p = await open({ version, head: 404, current: '0.47.8' });
+      assert.equal(p.text, NEEDS);
+      assert.equal(p.els.next.hidden(), true);
+      assert.equal(p.timers.length, 0);
+    }
+  });
+
+  it('a version as new as the newest here, or newer: soon, with Reload', async () => {
+    for (const version of ['0.47.8', '0.47.9']) {
+      const p = await open({ version, head: 404, current: '0.47.8', during: (q) => q.els.next.onclick() });
+      assert.equal(p.text, SOON);
+      assert.equal(p.els.next.hidden(), false);
+      assert.equal(p.reloads, 1);
+    }
+  });
+
+  it('the newest version unknown: reload, or tell whoever invited you', async () => {
+    const p = await open({ head: 404, during: (q) => q.els.next.onclick() });
+    assert.equal(p.text, 'This page isn’t available | There’s no web page for the server’s version. Reload in a few minutes. If that doesn’t help, tell whoever invited you that the server may need an update. |  | Reload');
+    assert.equal(p.reloads, 1);
+    assert.equal(p.timers.length, 0);
+  });
+
+  it('a version the address asked for: a button to the page without it, the rest of the address kept', async () => {
+    const p = await open({ search: '?v=0.47.1&room=a', hash: '#x', head: 404, current: '0.47.8', during: (q) => q.els.next.onclick() });
+    assert.equal(p.text, 'This address doesn’t work | It asks for a version that isn’t here. |  | Open the page');
+    assert.deepEqual(p.went, ['/?room=a#x']);
+  });
+
+  it('soon: looks again about every minute while it is seen, and opens the page once it is there', async () => {
+    const p = await open({
+      head: 404, current: '0.47.8',
+      during: async (q) => {
+        const tick = async () => { const t = q.timers.pop(); assert.ok(t.ms >= 55000 && t.ms <= 65000, String(t.ms)); t.fn(); await new Promise((r) => setImmediate(r)); };
+        await tick();
+        assert.equal(q.heads, 2);
+        q.document.visibilityState = 'hidden';
+        await tick();
+        assert.equal(q.heads, 2);
+        q.document.visibilityState = 'visible';
+        q.head = 200;
+        await tick();
+        assert.equal(q.timers.length, 0);
+      },
+    });
+    assert.deepEqual(p.went, ['/app/0.47.8/index.html']);
+  });
+
+  it('soon: stops looking after 30 times', async () => {
+    const p = await open({
+      head: 404, current: '0.47.8',
+      during: async (q) => {
+        for (let i = 0; i < 40 && q.timers.length; i++) { q.timers.pop().fn(); await new Promise((r) => setImmediate(r)); }
+      },
+    });
+    assert.equal(p.heads, 31);
+    assert.equal(p.timers.length, 0);
+  });
+
+  it('nothing the page ever shows holds a word of ?v= or of the server’s version', async () => {
+    for (const v of ['call 555 now', '0.47.1-callnow', '0.1.0-callnow', '<b>callnow</b>']) {
+      const asked = await open({ search: `?v=${encodeURIComponent(v)}`, head: 404, current: '0.47.8' });
+      const told = await open({ version: v, head: 404, current: '0.47.8' });
+      for (const p of [asked, told]) {
+        assert.ok(p.seen.length > 3);
+        for (const line of p.seen) assert.doesNotMatch(line, /call|555|0\.47\.1|0\.1\.0/, line);
+      }
+    }
+  });
+
+  it('isBefore: the core, then a release candidate before its release, by number', () => {
+    for (const [a, b] of [['0.47.7', '0.47.8-rc.1'], ['0.47.8-rc.1', '0.47.8'], ['0.47.8-rc.2', '0.47.8-rc.10']]) {
+      assert.equal(isBefore(a, b), true, `${a} ${b}`);
+      assert.equal(isBefore(b, a), false, `${b} ${a}`);
+    }
+    for (const v of ['0.47.8', '0.47.8-rc.1']) assert.equal(isBefore(v, v), false);
+    assert.equal(isBefore('0.47.8', '0.47.8+a'), false);
+    assert.equal(isBefore('x', '0.47.8'), null);
+    assert.equal(missingPage('0.47.8', false, 'x').title, 'This page isn’t available');
+  });
+
+  it('a 503 for the web page is the server answering, not a missing version', async () => {
+    const { els } = await open({ head: 503, current: '0.47.8' });
+    assert.equal(els.title.textContent, 'Server error');
+    assert.match(els.detail.textContent, /answered 503/);
+  });
+
+  it('a version that is here opens', async () => {
+    const { went } = await open({ head: 200 });
+    assert.deepEqual(went, ['/app/0.47.8/index.html']);
   });
 });

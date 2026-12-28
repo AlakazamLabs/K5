@@ -5,7 +5,8 @@
  * 2. Else GET /boot-status → webClientVersion || version.
  * 3. Validate semver-ish (block path injection / "..").
  * 4. Optional support-floor check.
- * 5. HEAD /app/<ver>/index.html → navigate, or "build not found".
+ * 5. HEAD /app/<ver>/index.html → navigate; a version that isn't here gets
+ *    a page saying so and what to do (missingPage).
  * 6. Timeout/network fail → friendly "server unreachable" (no hung spinner).
  *
  * Browser: auto-boots on DOMContentLoaded.
@@ -68,6 +69,17 @@
     return 0;
   }
 
+  /** Is `a` a version before `b`? The core first; a release candidate comes
+   *  before its release, and rc.2 before rc.10. Null if either is invalid. */
+  function isBefore(a, b) {
+    var core = compareSemverCore(a, b);
+    if (core !== 0) return core === null ? null : core < 0;
+    var ra = parseSemver(a).pre.split('+')[0];
+    var rb = parseSemver(b).pre.split('+')[0];
+    if (!ra || !rb) return !!ra && !rb;
+    return ra.localeCompare(rb, 'en', { numeric: true }) < 0;
+  }
+
   function isAtLeast(version, floor) {
     var c = compareSemverCore(version, floor);
     return c !== null && c >= 0;
@@ -83,7 +95,8 @@
     return null;
   }
 
-  function setStatus(kind, title, detail, hint) {
+  /** `next` ({label, go}): a button under the text, when there is one. */
+  function setStatus(kind, title, detail, hint, next) {
     if (typeof document === 'undefined') return;
     var el = document.getElementById('status');
     var titleEl = document.getElementById('title');
@@ -106,6 +119,13 @@
         hintEl.textContent = '';
         hintEl.classList.add('hidden');
       }
+    }
+    var nextEl = document.getElementById('next');
+    if (nextEl) {
+      nextEl.textContent = next ? next.label : '';
+      nextEl.onclick = next ? next.go : null;
+      if (next) nextEl.classList.remove('hidden');
+      else nextEl.classList.add('hidden');
     }
   }
 
@@ -200,12 +220,71 @@
     );
   }
 
-  function showBuildMissing(ver) {
-    setStatus(
-      'error',
-      'Build not found',
-      'No web client bundle is available for version ' + ver + '.',
-      'Publish app/' + ver + '/ to the edge, or update the daemon to a published version.',
+  /**
+   * The page for a version whose web page isn't here: what happened and what
+   * to do. `asked`: the address named the version (?v=). `current`: the newest
+   * version here (/app/current.json), or null when that is unknown. It names
+   * no version: anyone may open it, with any address.
+   */
+  function missingPage(ver, asked, current) {
+    if (asked) {
+      return { title: 'This address doesn’t work', detail: 'It asks for a version that isn’t here.', button: 'Open the page' };
+    }
+    var before = current == null ? null : isBefore(ver, current);
+    if (before === null) {
+      return {
+        title: 'This page isn’t available',
+        detail: 'There’s no web page for the server’s version. Reload in a few minutes. If that doesn’t help, tell whoever invited you that the server may need an update.',
+        button: 'Reload',
+      };
+    }
+    if (before) {
+      return { title: 'This server needs an update', detail: 'There’s no web page for its version. Tell whoever invited you that the server needs an update.' };
+    }
+    return { title: 'This page isn’t ready yet', detail: 'The server runs a new version. Its web page should be here in a few minutes.', button: 'Reload', soon: true };
+  }
+
+  var RECHECK_MS = 60000;
+  var RECHECKS = 30;
+
+  /** Look for the version's page about every minute, up to RECHECKS times and
+   *  only while this page is seen; open it once it's there. */
+  function recheck(ver, left) {
+    if (left <= 0) return;
+    setTimeout(function () {
+      if (document.visibilityState === 'hidden') return recheck(ver, left);
+      headBundle(ver).then(
+        function (res) {
+          if (res.ok) navigateToApp(ver);
+          else recheck(ver, left - 1);
+        },
+        function () {
+          recheck(ver, left - 1);
+        },
+      );
+    }, RECHECK_MS + Math.floor(Math.random() * 10000) - 5000);
+  }
+
+  function showMissing(ver, asked) {
+    var show = function (current) {
+      var p = missingPage(ver, asked, current);
+      setStatus('error', p.title, p.detail, '', p.button && {
+        label: p.button,
+        go: function () {
+          if (asked) location.replace('/' + carriedSuffix(location.search, location.hash));
+          else location.reload();
+        },
+      });
+      if (p.soon) recheck(ver, RECHECKS);
+    };
+    if (asked) return Promise.resolve(show(null));
+    return fetchCurrentPointer(HEAD_TIMEOUT_MS).then(
+      function (p) {
+        show(p && typeof p.version === 'string' ? p.version : null);
+      },
+      function () {
+        show(null);
+      },
     );
   }
 
@@ -367,7 +446,7 @@
       return {
         ok: false,
         reason: 'malformed',
-        message: 'Version "' + v + '" is not a valid client version.',
+        message: 'That is not a valid client version.',
       };
     }
     if (!isAtLeast(v, MIN_SUPPORT_VERSION)) {
@@ -375,9 +454,7 @@
         ok: false,
         reason: 'below_floor',
         message:
-          'Version ' +
-          v +
-          ' is below the minimum supported client (' +
+          'The version is below the minimum supported client (' +
           MIN_SUPPORT_VERSION +
           ').',
       };
@@ -477,10 +554,17 @@
         setStatus(
           'loading',
           'Loading client…',
-          'Starting web client ' + version + '.',
+          'Starting the web client.',
         );
         return headBundle(version, opts.headTimeoutMs)
           .then(function (res) {
+            if (res.status === 429 || res.status >= 500) {
+              // An answer about the server, not about the version.
+              var serr = new Error('The server answered ' + res.status + ' for the web page.');
+              serr.code = 'boot_http';
+              serr.hint = httpHint(res.status);
+              throw serr;
+            }
             if (!res.ok) {
               var err = new Error('Bundle missing for ' + version);
               err.code = 'build_missing';
@@ -492,7 +576,7 @@
             return version;
           })
           .catch(function (e) {
-            if (e && e.code === 'build_missing') throw e;
+            if (e && (e.code === 'build_missing' || e.code === 'boot_http')) throw e;
             // HEAD network failure is ambiguous (edge down vs missing).
             // Still try navigate — if the bundle is there, SPA loads;
             // if not, user sees edge 404. Prefer explicit missing when
@@ -514,7 +598,10 @@
         } else if (code === 'below_floor') {
           showBadVersion(e.message);
         } else if (code === 'build_missing') {
-          showBuildMissing(e.version || '?');
+          var ov = opts.override !== undefined ? opts.override : queryOverride();
+          return showMissing(e.version, !!ov).then(function () {
+            return null;
+          });
         } else if (
           code === 'malformed' ||
           code === 'override_bad' ||
@@ -537,6 +624,7 @@
     parseSemver: parseSemver,
     compareSemverCore: compareSemverCore,
     isAtLeast: isAtLeast,
+    isBefore: isBefore,
     pickVersionField: pickVersionField,
     acceptVersion: acceptVersion,
     isPublicView: isPublicView,
@@ -545,6 +633,7 @@
     bootFailure: bootFailure,
     navigateToApp: navigateToApp,
     carriedSuffix: carriedSuffix,
+    missingPage: missingPage,
     boot: boot,
     setStatus: setStatus,
   };
