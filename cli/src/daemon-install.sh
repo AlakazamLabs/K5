@@ -1197,8 +1197,8 @@ for line in data.get('lines', []):
     print(line)
 if isinstance(data.get('note'), str):
     sys.stdout.flush()
-    sys.stderr.write('$self: ' + data['note'] + '\n')
-"
+    sys.stderr.write(sys.argv[1] + ': ' + data['note'] + '\n')
+" "$self"
     else
         cli_send cli_request "/cli/terminal/read" "$query"
     fi
