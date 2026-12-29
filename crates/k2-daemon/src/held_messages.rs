@@ -1046,7 +1046,11 @@ fn release(session: &str) {
                         let p = next_progress(x.item.progress(), progress, moved.is_some());
                         x.item.set_progress(p);
                         e.item.set_progress(p);
+                        // A program runs where it went in: one that had ended
+                        // before says nothing of it any more.
+                        (x.item.no_program, e.item.no_program) = (false, false);
                     } else if moved.is_some() {
+                        x.item.no_program = false;
                         // Nothing of the others went into the new session.
                         x.item.set_progress(Progress::default());
                     }
@@ -1079,8 +1083,10 @@ fn release(session: &str) {
                 log_debug!("[held] {} is typed, its Return waits on: {why}", e.id);
                 if let Some(x) = waiting().entries.iter_mut().find(|x| x.id == e.id) {
                     x.item.set_progress(progress);
+                    x.item.no_program = false;
                 }
                 e.item.set_progress(progress);
+                e.item.no_program = false;
                 e.save(None);
                 put_off(&e.id, GONE_RETRY);
                 return;
@@ -1140,6 +1146,15 @@ fn type_in(item: &Item) -> Tried {
         (None, Some(to)) => workspace_msg::send_held(to, &item.payload, item.untrusted, item.wake, item.delivery_id.as_deref()),
         (None, None) => Tried::Never(SESSION_ENDED.to_string(), SAY_SESSION_ENDED),
     }
+}
+
+/// A held message's text went into `live`, and something stopped its Enter: a
+/// prompt, or the end of its program. Then nobody can tell whether it was read.
+pub(crate) fn stopped_after_text(live: &crate::session_lookup::LiveSession, progress: Progress) -> Tried {
+    if crate::typing_rights::no_program(&live.0) {
+        return ended_after_typing();
+    }
+    Tried::Open { session: Some(live.session_id().to_string()), progress }
 }
 
 /// The program ended after the text was typed: never typed again.

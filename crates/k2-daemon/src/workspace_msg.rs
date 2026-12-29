@@ -2160,7 +2160,7 @@ pub(crate) fn type_held(live: &session_lookup::LiveSession, payload: &str, untru
     match outcome {
         InjectOutcome::Delivered => Tried::Typed { session, busy, woke: false, wake_ms: None },
         InjectOutcome::GateHold => Tried::Open { session: Some(session), progress: Progress::default() },
-        InjectOutcome::TypedAtPrompt => Tried::Open { session: Some(session), progress: Progress { typed: true, ..Progress::default() } },
+        InjectOutcome::TypedAtPrompt => crate::held_messages::stopped_after_text(live, Progress { typed: true, ..Progress::default() }),
         InjectOutcome::PasteOff => Tried::Later("the terminal has bracketed paste off"),
         InjectOutcome::Stalled => Tried::Later("the terminal is busy"),
         // Its text is in: next time, the owed steps only.
@@ -2453,7 +2453,7 @@ fn submit_owed(live: &session_lookup::LiveSession, untrusted: bool, from: u32) -
     let mut term = LiveTerminal { live, delivery, check_prompt: true };
     match crate::inject_steps::run(crate::inject_steps::submit_steps(&flow, from), None, true, from, &mut term) {
         StepsEnd::Delivered => Tried::Typed { session, busy: None, woke: false, wake_ms: None },
-        StepsEnd::TypedAtPrompt { done } => Tried::Open { session: Some(session), progress: owed(done) },
+        StepsEnd::TypedAtPrompt { done } => crate::held_messages::stopped_after_text(live, owed(done)),
         StepsEnd::TypedStalled { done } => Tried::LaterSubmitOnly("the terminal isn't reading its input", owed(done)),
         // (The text is in already, so a refusal is always after it.)
         StepsEnd::Stalled => Tried::LaterSubmitOnly("the terminal isn't reading its input", owed(from)),

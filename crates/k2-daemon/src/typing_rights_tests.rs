@@ -1361,6 +1361,23 @@ fn within(secs: u64, mut ok: impl FnMut() -> bool) -> bool {
     ok()
 }
 
+/// A message waited for a program, and one runs again. Its text goes in, and the
+/// program isn't reading when the Enter comes: the Enter follows. Bite: remember
+/// that a program had ended.
+#[test]
+fn an_owed_enter_follows_once_a_program_runs_again() {
+    let f = Fx::new();
+    let (id, m) = (k2_core::hire::deliveries::new_id(), mark());
+    hold_for_own_tab(&f, &id, &m, false);
+    let row = || k2_core::hire::deliveries::get(&k2_core::db::shared().lock(), &id).expect("its record");
+    assert!(within(10, || row().reason.as_deref() == Some(k2_core::msg_hold::HELD_NO_PROGRAM)), "{:?}", row());
+    crate::workspace_msg::refused_enter::once(&f.sid(OWN_TAB));
+    f.session(OWN_TAB).try_write(b"cat\r".to_vec()).expect("a person starts a program");
+    assert!(within(60, || !crate::held_messages::waits(&id)), "it ends: {:?}", row());
+    assert!(row().delivered, "{:?}", row());
+    assert_eq!(k2_core::inbox::search(std::path::Path::new(&f.path("tr-own")), &m).len(), 0, "not in the inbox");
+}
+
 /// Message `id` waits for OWN's terminal without a program, with its record.
 /// `typed`: its text went in, and its Enter didn't.
 fn hold_for_own_tab(f: &Fx, id: &str, text: &str, typed: bool) {

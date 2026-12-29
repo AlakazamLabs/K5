@@ -266,6 +266,10 @@ pub(crate) fn message_to_pane(live: &session_lookup::LiveSession, text: &str) ->
 pub(super) fn held_tried(r: MsgResponse) -> crate::held_messages::Tried {
     use crate::held_messages::Tried;
     if let Some(p) = r.at_prompt {
+        // Its program ended there after the text.
+        if p.no_program && p.typed {
+            return crate::held_messages::ended_after_typing();
+        }
         // Its progress in that session (it may be a new one): nothing of
         // the old session's.
         let progress = crate::held_messages::Progress { typed: p.typed, submit_only: p.submit_only, submit_from: p.submit_from };
