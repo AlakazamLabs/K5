@@ -611,8 +611,8 @@ const IT: &str = "the file it leads to";
 pub(crate) const PRODUCT_PARTS: &[&str] = &[
     "agent-templates", "agents", "app-state", "apps", "awareness", "bin", "board-held", "board-stage", "browser", "cache", "certs", "clone-tmp",
     "clone-vault", "compliance", "compute", "context", "db", "db-quarantine", "desktop", "docs-blobs", "downloads", "email-notify", "exports",
-    "external-agents", "federation", "federation-outbox", "git-made-repos", "heartbeats", "hooks", "jobs", "llm-accounts", "logs", "mail-outbound",
-    "marker-rules", "models", "picked", "postal-inbound", "postal-outbox", "publish-homes", "publish-logs", "run", "run-sandboxed", "sandbox-homes",
+    "external-agents", "federation", "federation-outbox", "git-made-repos", "heartbeats", "hooks", "jobs", "llm-accounts", "logs", "look-back",
+    "mail-outbound", "marker-rules", "models", "picked", "postal-inbound", "postal-outbox", "publish-homes", "publish-logs", "run", "run-sandboxed", "sandbox-homes",
     "sandbox-overlays", "sandbox-sessions", "sdk", "seeds", "session-archive", "sew", "sim", "skin", "stage", "stores", "templates", "themes",
     "thread-secrets", "transfers", "trash-out", "tunnel-zone-certs", "update", "upload-parts", "usage", "vault", "voice-device", "voice-device-keys", "wiki",
     "wiki-public-chat", "zen", "zen-backups",
