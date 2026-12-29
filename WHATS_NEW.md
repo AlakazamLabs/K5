@@ -18,10 +18,10 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **The cursor stays in the box you're typing in** when a ticket loads, a file finishes uploading or an agent's terminal opens in Needs you.
 - **An uploaded file goes to the agent it was dropped for.**
 - **An open file follows what others save.** When an agent saves the file you have open and you haven't changed it, the tab shows the new text.
-- **K5's question about running agents lies on top** when you close a window, also with Needs you open.
 - **A Linux server's virtual desktop has a plain background** with the logo in the middle. A desktop you've set up yourself stays as it is.
 - **Fixed: on Windows, New Window and opening a ticket in its own window** no longer freeze the app.
 - **Known issue, as in 0.47.7:** if you quit K5 with Cmd+Q, or close an extra window with its red button, K5 doesn't ask about text you haven't saved. Save it first. Cmd+Q doesn't save a running timer's time either: stop the timer first.
+- **Known issue, as in 0.47.7:** on a Mac, if you've turned off "Keep server running when the window is closed", the main window's red button ends all running agents without asking. Leave the setting on, or quit with Cmd+Q: your agents go on.
 
 ### Your agents
 - **Your Admin Agent hears when an agent it looks after stops to ask something,** in Claude, Codex, Gemini or Grok, if you've turned on "Answer other agents' questions for me". It's told to leave passwords, sign-ins and payments to you, and K5 refuses the ones it recognises.
