@@ -167,9 +167,10 @@ fn generic_card_verb_list_k_and_n_rows_never_reach_request_once() {
     let mut ids: Vec<&str> = VERB_LIST_K_N.iter().map(|(id, _)| *id).collect();
     ids.sort_unstable();
     ids.dedup();
-    // 56 N rows, the N/C roster key, C-125 (K) and §4's 9 K and N rows
-    // (FP-3 since 0.47.2).
-    assert_eq!(ids.len(), 67, "{ids:?}");
+    // 56 N rows (C-251 only in a build with the switch), the N/C roster key,
+    // C-125 (K) and §4's 9 K and N rows (FP-3 since 0.47.2).
+    let want = if cfg!(any(k2_bridge_serve, k2_bridge_receive)) { 67 } else { 66 };
+    assert_eq!(ids.len(), want, "{ids:?}");
     for (id, probe) in VERB_LIST_K_N {
         match probe {
             Probe::Req(status, method, path, body, code) => {
