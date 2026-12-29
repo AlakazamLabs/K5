@@ -44,20 +44,20 @@ const ENTRY = `
   import { readBrandLook } from '@/lib/look-back/brand-tone'
   import { makePicture } from '@/lib/look-back/picture'
   import { APP_LOGO } from '@/lib/app-logo'
-  import { PRODUCT_NAME } from '@/lib/brand'
+  import { PRODUCT_NAME, logoSpellsName } from '@/lib/brand'
   import { applyAppZoomToDocument } from '@/lib/app-zoom'
   window.zoomTo = (z) => { window.__k2Zoom = z; applyAppZoomToDocument(z) }
   let root = null
   window.play = async (raw, dark, still) => {
     root?.unmount()
-    const brand = await readBrandLook(APP_LOGO)
+    const brand = { ...(await readBrandLook(APP_LOGO)), spelled: logoSpellsName() }
     const doc = parseLookBack(raw)
     window.savePicture = async (names, form) => {
       const blob = await makePicture(doc, { brand, product: PRODUCT_NAME, names }, form)
       return new Promise((done) => { const r = new FileReader(); r.onload = () => done(r.result); r.readAsDataURL(blob) })
     }
     root = createRoot(document.getElementById('root'))
-    root.render(h(LookBackStory, { doc, brand, product: PRODUCT_NAME, dark, still, onClose: () => {}, onSave: async () => {}, onPickLogin: () => {} }))
+    root.render(h(LookBackStory, { doc, brand, product: PRODUCT_NAME, dark, still, onClose: () => {}, onSave: async () => 'downloads', onPickLogin: () => {} }))
     return brand.tone
   }
 `
@@ -127,6 +127,12 @@ const CASES: Case[] = [
   { name: 'phone-light', raw: lookBackSample(), size: PHONE },
   { name: 'phone-dark', raw: lookBackSample(), size: PHONE, dark: true },
   { name: 'low-window', raw: lookBackSample(), size: [1280, 640] },
+  { name: 'small-window', raw: lookBackSample({ pages: 5 }), size: [800, 600] },
+  { name: 'pages-light', raw: lookBackSample({ pages: 5 }), size: WIDE },
+  { name: 'pages-dark', raw: lookBackSample({ pages: 5 }), size: WIDE, dark: true },
+  { name: 'pages-phone', raw: lookBackSample({ pages: 5 }), size: PHONE, dark: true },
+  { name: 'pages-many', raw: lookBackSample({ pages: 1240 }), size: PHONE },
+  { name: 'pages-still', raw: lookBackSample({ pages: 5 }), size: [800, 600], still: true, dark: true },
   { name: 'still', raw: lookBackSample(), size: WIDE, still: true },
   { name: 'zoom-125', raw: lookBackSample(), size: WIDE, zoom: 1.25 },
   { name: 'zoom-80', raw: lookBackSample(), size: WIDE, zoom: 0.8 },
@@ -167,7 +173,7 @@ describe('Your 2026 in a browser', () => {
         const m = await page.evaluate(() => {
           const box = (s: string): DOMRect => document.querySelector(s)!.getBoundingClientRect()
           const [room, words, foot, head] = ['.lb-room', '.lb-text', '.lb-foot', '.lb-head'].map(box)
-          const n = document.querySelector('.lb-number')?.getBoundingClientRect() ?? null
+          const n = (document.querySelector('.lb-pair') ?? document.querySelector('.lb-number'))?.getBoundingClientRect() ?? null
           return { room: [room.width, room.height, room.bottom], words: [words.left, words.top, words.right, words.bottom], foot: [foot.top, foot.bottom], head: head.bottom, number: n && [n.left, n.top, n.right, n.bottom], wide: innerWidth, high: innerHeight }
         })
         expect(m.words[2], `${where}: words inside the window`).toBeLessThanOrEqual(m.wide)
@@ -185,7 +191,7 @@ describe('Your 2026 in a browser', () => {
   }
 
   it('makes the picture, with and without names', async () => {
-    const years = { 1: lookBackSample({ agents: 1 }), 12: lookBackSample(), 60: lookBackSample({ agents: 60 }), member: lookBackSample({ member: true }), 'member-60': lookBackSample({ agents: 60, member: true }), small: lookBackSample({ agents: 2, member: true, quiet: true }) }
+    const years = { 1: lookBackSample({ agents: 1 }), 12: lookBackSample(), pages: lookBackSample({ pages: 5 }), 'pages-five': lookBackSample({ agents: 5, pages: 1240 }), 60: lookBackSample({ agents: 60 }), member: lookBackSample({ member: true }), 'member-60': lookBackSample({ agents: 60, member: true }), small: lookBackSample({ agents: 2, member: true, quiet: true }) }
     for (const [what, raw] of Object.entries(years)) {
       await page.evaluate((raw) => (window as never as { play: (...a: unknown[]) => Promise<unknown> }).play(raw, false, true), raw)
       for (const names of [false, true]) {

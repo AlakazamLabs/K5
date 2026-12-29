@@ -32,6 +32,7 @@ vi.mock('@/lib/daemon-cli', () => ({
   }),
 }))
 vi.mock('@/stores/session-events', async (real) => ({ ...(await real<typeof import('@/stores/session-events')>()), onAppHello: () => () => undefined }))
+vi.mock('@/lib/is-web', async (real) => ({ ...(await real<typeof import('@/lib/is-web')>()), isWebClient: vi.fn(() => false) }))
 vi.mock('@/lib/fs-transfer', () => ({ downloadChunks: vi.fn(async () => 'saved') }))
 vi.mock('@/lib/look-back/brand-tone', async (real) => ({
   ...(await real<typeof import('@/lib/look-back/brand-tone')>()),
@@ -41,6 +42,7 @@ vi.mock('@/lib/look-back/brand-tone', async (real) => ({
 import { PRODUCT_NAME } from '@/lib/brand'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { downloadChunks } from '@/lib/fs-transfer'
+import { isWebClient } from '@/lib/is-web'
 import { numberShape } from '@/lib/look-back/blocks'
 import { parseLookBack } from '@/lib/look-back/doc'
 import { makePicture } from '@/lib/look-back/picture'
@@ -338,10 +340,59 @@ describe('the picture', () => {
     expect(written).toContain('Front Desk')
   })
 
+  it('says where the picture is only when that is known, and when it was not saved', async () => {
+    const status = (): string => page().querySelector('[role="status"]')?.textContent ?? ''
+    const save = (): void => void fireEvent.click(screen.getByRole('button', { name: 'Save tall picture' }))
+    await openIt()
+    walk('End')
+    expect(status()).toBe('')
+    vi.mocked(isWebClient).mockReturnValue(false)
+    save()
+    await waitFor(() => expect(status()).toBe('Saved to your Downloads.'))
+    // Something else would be saved now.
+    fireEvent.click(screen.getByLabelText('Show agent names'))
+    expect(status()).toBe('')
+    vi.mocked(isWebClient).mockReturnValue(true)
+    save()
+    await waitFor(() => expect(status()).toBe('Saved.'))
+    vi.mocked(downloadChunks).mockResolvedValueOnce(null)
+    save()
+    await waitFor(() => expect(status()).toBe('The picture wasn’t saved.'))
+    vi.mocked(downloadChunks).mockRejectedValueOnce(new Error('the disk is full'))
+    save()
+    await waitFor(() => expect(status()).toBe('The picture couldn’t be saved: the disk is full'))
+  })
+  it('says of the names what is true for the tick', async () => {
+    await openIt()
+    walk('End')
+    expect(page().textContent).toContain('stay out unless you add them')
+    fireEvent.click(screen.getByLabelText('Show agent names'))
+    expect(page().textContent).toContain('Names of your agents are on it.')
+    expect(page().textContent).not.toContain('stay out')
+  })
+  it('says nothing of names when nobody could be named', async () => {
+    const quiet = lookBackSample()
+    const scenes = quiet.scenes as Record<string, Record<string, unknown>>
+    scenes.talk = { ...scenes.talk, busiest: null }
+    server.answers.ana = quiet
+    await openIt()
+    walk('End')
+    expect(screen.queryByLabelText('Show agent names')).toBeNull()
+    expect(page().textContent).not.toMatch(/names/i)
+  })
+  it('shows Apps and pages as two numbers of one rank', async () => {
+    server.answers.ana = lookBackSample({ pages: 5 })
+    await openIt()
+    for (let i = 0; i < 5; i++) walk('ArrowRight')
+    expect(page().dataset.lookBack).toBe('shipped')
+    const pair = page().querySelector('.lb-pair')
+    expect([...(pair?.children ?? [])].map((n) => `${n.querySelector('svg')?.getAttribute('aria-label')} ${n.textContent}`)).toEqual(['9 Apps', '5 pages'])
+    expect(page().querySelector('h1')?.textContent).toBe('went online.')
+  })
   it('is saved like a download, tall or wide, with the brand’s name', async () => {
     await openIt()
     walk('End')
-    expect(screen.getByRole('img', { name: 'Your picture. What your year was: full crew. 11 of my agents at work at once.' })).toBeTruthy()
+    expect(screen.getByRole('img', { name: `Your 2026 with ${PRODUCT_NAME}, the picture. What your year was: full crew. 11 of my agents at work at once.` })).toBeTruthy()
     written.length = 0
     fireEvent.click(screen.getByRole('button', { name: 'Save tall picture' }))
     await waitFor(() => expect(downloadChunks).toHaveBeenCalledOnce())

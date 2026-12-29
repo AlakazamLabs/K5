@@ -34,6 +34,10 @@ const CASES: Array<[string, LookBackDoc, string, string[]]> = [
   ['forty days', year({}, (s) => { Object.assign(s, { together: NONE, shipped: NONE, asked: NONE }); s.talk.total = 900 }), 'HERE AGAIN', ['night', 'you', 'hour', 'talk']],
   ['good company', year({}, (s) => { Object.assign(s, { together: NONE, shipped: NONE, asked: NONE }); s.talk.total = 900; s.you.days = 31 }), 'GOOD COMPANY', ['night', 'days', 'hour', 'you', 'talk']],
   ['one message', year({ agents: 1, member: true, quiet: true }, (s) => Object.assign(s.you, { messages: 1, days: 1 })), 'GOOD COMPANY', ['you']],
+  ['Apps and pages', year({ pages: 5 }), 'FULL CREW', ['night', 'shipped', 'hour', 'you', 'asked', 'talk']],
+  ['many of both', year({ pages: 1240 }, (s) => { s.shipped.apps = 1187; s.night.percent = 58 }), 'UP LATE', ['shipped', 'together', 'hour', 'you', 'asked', 'talk']],
+  ['five agents, Apps and pages', year({ agents: 5, pages: 5 }), 'THEY TALK', ['night', 'together', 'hour', 'you', 'asked', 'shipped']],
+  ['pages only', year({ pages: 5 }, (s) => { s.shipped.apps = 0 }), 'FULL CREW', ['night', 'shipped', 'hour', 'you', 'asked', 'talk']],
   ['only the nights', year({}, (s) => { Object.assign(s, { you: NONE, talk: NONE, asked: NONE, shipped: NONE, together: NONE }); s.night.percent = 58 }), 'UP LATE', []],
 ]
 const BOTH: Form[] = ['tall', 'wide']
@@ -91,10 +95,11 @@ describe.each(BOTH)('the board, %s', (form) => {
   it.each(CASES)('says each number once for %s, and only numbers the server sent', (_, doc) => {
     const { tiles, say } = boardOf(doc, form)
     const s = doc.scenes
-    const sent = [s.you?.messages, s.you?.days, s.talk?.total, s.asked?.total, s.shipped?.apps, s.together?.peak].flatMap((v) => (typeof v === 'number' ? [formatCount(v)] : []))
+    const sent = [s.you?.messages, s.you?.days, s.talk?.total, s.asked?.total, s.shipped?.apps, s.shipped?.pages, s.together?.peak].flatMap((v) => (typeof v === 'number' ? [formatCount(v)] : []))
     if (s.night) sent.push(`${s.night.percent}%`)
     for (const t of tiles) {
       if (t.fact.key !== 'hour') expect(sent).toContain(t.fact.value)
+      if (t.fact.also) expect(sent).toContain(t.fact.also.value)
       expect(say).not.toContain(t.fact.label)
     }
     expect(new Set(tiles.map((t) => t.fact.key)).size).toBe(tiles.length)
@@ -194,6 +199,49 @@ describe('what the board tells', () => {
     expect(draws((s) => { s.talk.busiest = null })).not.toContain('pair')
     expect(draws((s) => { s.shipped.apps = 13 })).not.toContain('apps')
   })
+  it('tells Apps and pages on one tile, of one size, inside it', () => {
+    const tileOf = (apps: number, pages?: number) => boardOf(year({ pages }, (s) => { s.shipped.apps = apps }), 'tall').tiles.find((t) => t.fact.key === 'shipped')
+    expect(tileOf(3, 5)?.fact).toMatchObject({ value: '3', label: 'Apps', also: { value: '5', label: 'pages online' } })
+    expect(tileOf(1, 1)?.fact).toMatchObject({ value: '1', label: 'App', also: { value: '1', label: 'page online' } })
+    expect(tileOf(0, 5)?.fact).toMatchObject({ value: '5', label: 'pages online' })
+    expect(tileOf(3, 5)?.draw).toBeNull()
+    expect(tileOf(0, 5)?.draw).toBeNull()
+    // None, or a server that doesn't say: as it always was.
+    expect(tileOf(9, 0)).toEqual(tileOf(9))
+    expect(tileOf(9)?.fact.also).toBeUndefined()
+    expect(yearTitle(year({ agents: 1, pages: 5 })).say).toBe('9 Apps and 5 pages online')
+    for (const form of BOTH) for (const [apps, pages] of [[3, 5], [12, 48], [1187, 1240], [1, 12345]]) {
+      const doc = year({ pages }, (s) => { s.shipped.apps = apps })
+      const tile = boardOf(doc, form).tiles.find((t) => t.fact.key === 'shipped')
+      if (!tile) throw new Error('no tile')
+      const words: Array<{ x: number; right: number; px: number }> = []
+      const shapes: Array<{ x: number; right: number }> = []
+      const c = { font: '', fillStyle: '', globalAlpha: 1 } as Record<string, unknown>
+      let [ox, sx] = [0, 1]
+      const width = (s: string): number => s.length * 0.6 * Number(/([\d.]+)px/.exec(String(c.font))?.[1])
+      const paper = new Proxy(c, {
+        get: (o, k: string) => k in o ? o[k]
+          : k === 'measureText' ? (s: string) => ({ width: width(s) })
+          : k === 'translate' ? (x: number) => void (ox = x)
+          : k === 'scale' ? (x: number) => void (sx = x)
+          : k === 'fill' ? (p?: { d: string }) => { if (p && ox >= tile.x + 30 && ox < tile.x + tile.w) shapes.push({ x: ox, right: ox + sx * Math.max(...[...p.d.matchAll(/M(\d+) \d+h(\d+)/g)].map((m) => Number(m[1]) + Number(m[2]))) }) }
+          : k === 'fillText' ? (s: string, x: number) => { if (/^(Apps?|pages? online)$/.test(s)) words.push({ x, right: x + width(s), px: Number(/([\d.]+)px/.exec(String(c.font))?.[1]) }) }
+          : () => undefined,
+        set: (o, k: string, v) => { o[k] = v; return true },
+      })
+      drawBoard(paper as unknown as CanvasRenderingContext2D, doc, LOOK, form)
+      const what = `${form} ${apps} ${pages}`
+      expect(words, what).toHaveLength(2)
+      expect(words[0].px, what).toBe(words[1].px)
+      expect(words[0].px, what).toBeGreaterThanOrEqual(17)
+      expect(words[0].right, what).toBeLessThan(words[1].x)
+      expect(words[1].right, what).toBeLessThanOrEqual(tile.x + tile.w - 30)
+      const two = shapes.filter((s) => words.some((w) => Math.abs(w.x - s.x) < 1))
+      expect(two, what).toHaveLength(2)
+      expect(two[0].right, what).toBeLessThan(two[1].x)
+      expect(two[1].right, what).toBeLessThanOrEqual(tile.x + tile.w - 30)
+    }
+  })
   it('says since when, from the days of what is on it', () => {
     expect(boardOf(year(), 'tall').since).toBe('Counted since September 16, some of it only since October 12')
     expect(boardOf(year({ member: true }), 'tall').since).toBe('Counted since October 11')
@@ -201,6 +249,23 @@ describe('what the board tells', () => {
     for (const percent of [42, 58]) {
       const late = year({}, (s) => Object.assign(s.night, { since: '2026-11-20', percent }))
       for (const form of BOTH) expect(boardOf(late, form).since, `${percent}%, ${form}`).toBe('Counted since September 16, some of it only since November 20')
+    }
+  })
+  it('shows only a logo that spells the name, and the name beside any other', () => {
+    // Zeros and ones of our capitals: the first thing drawn beside the logo.
+    const top = (logo: unknown, spelled: boolean, form: Form): { images: number; shapes: number } => {
+      const r = recorder()
+      drawBoard(r.c, year(), { ...LOOK, brand: { ...LOOK.brand, logo: logo as HTMLImageElement | null, spelled } }, form)
+      const before = r.orders.findIndex((o) => o.startsWith('fillText'))
+      const head = r.orders.slice(0, before)
+      return { images: head.filter((o) => o.startsWith('drawImage')).length, shapes: head.filter((o) => o.startsWith('fill [')).length }
+    }
+    for (const form of BOTH) {
+      // The year alone, or the name and the year.
+      expect(top({}, true, form)).toEqual({ images: 1, shapes: 1 })
+      expect(top({}, false, form)).toEqual({ images: 1, shapes: 2 })
+      // The logo didn't load: the name is there.
+      expect(top(null, true, form)).toEqual({ images: 0, shapes: 2 })
     }
   })
   it('spells every title in blocks, and writes a name it has no letters for', () => {

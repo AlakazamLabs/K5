@@ -6,6 +6,8 @@ import { MAX_RING, type LookBackAgent, type LookBackDoc, type SceneId } from './
 export interface SceneWords {
   /** The large block number the title reads on from; null: none. */
   number: { value: number; suffix: string } | null
+  /** Two numbers of one rank instead, each with its word; then the title. */
+  pair?: Array<{ value: number; word: string }>
   title: string
   text: string
   /** Since when it was counted; null where nothing was. */
@@ -81,6 +83,8 @@ export interface Fact {
   value: string
   label: string
   since: string
+  /** A second number of the same rank on the same tile. */
+  also?: { value: string; label: string }
 }
 /** Every number the board can show; only what the server sent. */
 export function yearFacts(doc: LookBackDoc): Fact[] {
@@ -91,7 +95,12 @@ export function yearFacts(doc: LookBackDoc): Fact[] {
   if (you) out.push({ key: 'you', value: formatCount(you.messages), label: plural(you.messages, 'message I wrote', 'messages I wrote'), since: you.since })
   if (asked) out.push({ key: 'asked', value: formatCount(asked.total), label: plural(asked.total, 'question I answered', 'questions I answered'), since: asked.since })
   if (talk) out.push({ key: 'talk', value: formatCount(talk.total), label: plural(talk.total, 'message between my agents', 'messages between my agents'), since: talk.since })
-  if (shipped) out.push({ key: 'shipped', value: formatCount(shipped.apps), label: plural(shipped.apps, 'App online', 'Apps online'), since: shipped.since })
+  if (shipped) {
+    const { apps, pages, since } = shipped
+    const page = { value: formatCount(pages), label: plural(pages, 'page online', 'pages online') }
+    if (apps > 0 && pages > 0) out.push({ key: 'shipped', value: formatCount(apps), label: plural(apps, 'App', 'Apps'), since, also: page })
+    else out.push({ key: 'shipped', since, ...(apps > 0 ? { value: formatCount(apps), label: plural(apps, 'App online', 'Apps online') } : page) })
+  }
   // Days with an answer count, too.
   if (you && you.days !== null && you.days > 1) out.push({ key: 'days', value: formatCount(you.days), label: 'days I wrote or answered', since: you.since })
   return out
@@ -123,11 +132,14 @@ export function yearTitle(doc: LookBackDoc): { title: string; say: string; by: F
   })()
   const fact = by && yearFacts(doc).find((f) => f.key === by[1])
   if (!by || !fact) return { title: 'GOOD COMPANY', say: `${capital(inWords(doc.agentCount))} ${plural(doc.agentCount, 'agent', 'agents')} and me`, by: null }
-  return { title: by[0], say: fact.key === 'together' ? `${fact.value} of my agents at work at once` : `${fact.value} ${fact.label}`, by: by[1] }
+  return { title: by[0], say: fact.key === 'together' ? `${fact.value} of my agents at work at once` : `${fact.value} ${fact.label}${fact.also ? ` and ${fact.also.value} ${fact.also.label}` : ''}`, by: by[1] }
 }
+/** Under the picture: are its agents' names on it? Said only where they could be. */
+export const namesLine = (on: boolean): string => (on ? 'Names of your agents are on it.' : 'Your agents’ names stay out unless you add them.')
+
 /** The board, for somebody who can't see it. */
-export function boardAloud(title: string, say: string): string {
-  return `Your picture. What your year was: ${title.toLowerCase()}. ${say}.`
+export function boardAloud(doc: LookBackDoc, product: string, title: string, say: string): string {
+  return `Your ${doc.year} with ${product}, the picture. What your year was: ${title.toLowerCase()}. ${say}.`
 }
 
 /** No server kept what a card's answer decided before this day: an approval
@@ -195,11 +207,19 @@ export function wordsOf(doc: LookBackDoc, id: SceneId, product: string): SceneWo
       break
     case 'shipped':
       if (s.shipped) {
+        const { apps, pages, releases } = s.shipped
+        const both = apps > 0 && pages > 0
         return {
-          number: n(s.shipped.apps),
-          title: s.shipped.apps === 1 ? 'App went online.' : 'Apps went online.',
+          number: both ? null : n(apps || pages),
+          ...(both ? { pair: [{ value: apps, word: plural(apps, 'App', 'Apps') }, { value: pages, word: plural(pages, 'page', 'pages') }] } : {}),
+          title: both ? 'went online.' : `${apps > 0 ? plural(apps, 'App', 'Apps') : plural(pages, 'page', 'pages')} went online.`,
           // An App may come from the catalog, and a release belong to an older App.
-          text: [s.shipped.apps === 1 ? 'It belongs to one of your agents.' : 'They belong to your agents.', s.shipped.releases > 0 ? `${formatCount(s.shipped.releases)} ${plural(s.shipped.releases, 'release', 'releases')} went live.` : '', 'Not bad at all.'].filter(Boolean).join(' '),
+          text: [
+            apps + pages === 1 ? 'It belongs to one of your agents.' : 'They belong to your agents.',
+            // Only Apps have releases.
+            apps > 0 && releases > 0 ? `${formatCount(releases)} ${both ? 'App ' : ''}${plural(releases, 'release', 'releases')} went live.` : '',
+            'Not bad at all.',
+          ].filter(Boolean).join(' '),
           since: s.shipped.since,
         }
       }
@@ -224,7 +244,7 @@ export function wordsOf(doc: LookBackDoc, id: SceneId, product: string): SceneWo
       return {
         number: null,
         title: doc.agentCount === 1 ? 'Same again next year?' : 'Same team next year?',
-        text: 'This picture is yours. It’s made right here, and it only goes where you save it. Your agents’ names stay out unless you add them.',
+        text: 'This picture is yours. It’s made right here, and it only goes where you save it.',
         since: null,
       }
     case 'open':

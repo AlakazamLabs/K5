@@ -13,12 +13,17 @@ import type { BrandLook } from '@/lib/look-back/brand-tone'
 import { boardOf, type Form } from '@/lib/look-back/board'
 import { deckOf, type LookBackDoc } from '@/lib/look-back/doc'
 import { LookBackStage, sceneColours, toneOn } from '@/lib/look-back/stage'
-import { LOOK_BACK_PROMISE, boardAloud, dayWords, wordsOf } from '@/lib/look-back/words'
+import { LOOK_BACK_PROMISE, boardAloud, dayWords, namesLine, wordsOf } from '@/lib/look-back/words'
 import { LOOK_BACK_Z } from '@/lib/overlay-layers'
 import { useTip } from '@/lib/tip'
 import { titleBarDragOnMouseDown } from '@/lib/titlebar-drag'
 import { BlockNumber } from './BlockNumber'
 import './look-back.css'
+
+/** `downloads`: in the Downloads folder, for sure. `browser`: the browser has
+ *  it, and only the browser knows where. */
+export type SavedAt = 'downloads' | 'browser' | null
+const SAVED = { downloads: 'Saved to your Downloads.', browser: 'Saved.' }
 
 export interface LookBackStoryProps {
   doc: LookBackDoc
@@ -27,8 +32,9 @@ export interface LookBackStoryProps {
   dark: boolean
   still: boolean
   onClose: () => void
-  /** Save the picture, tall or wide; `names`: with the agents' names in it. */
-  onSave: (form: Form, names: boolean) => Promise<void>
+  /** Save the picture, tall or wide; `names`: with the agents' names in it.
+   *  Where it is then; null: it wasn't saved. */
+  onSave: (form: Form, names: boolean) => Promise<SavedAt>
   /** Where the person says which login is theirs. */
   onPickLogin: () => void
 }
@@ -39,7 +45,7 @@ export function LookBackStory({ doc, product, brand, dark, still, onClose, onSav
   const [at, setAt] = useState(0)
   const [names, setNames] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saved, setSaved] = useState<{ ok: boolean; text: string } | null>(null)
   const root = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const room = useRef<HTMLDivElement>(null)
@@ -129,11 +135,12 @@ export function LookBackStory({ doc, product, brand, dark, still, onClose, onSav
   const board = useMemo(() => (id === 'picture' ? boardOf(doc, 'tall') : null), [doc, id])
   const save = async (form: Form): Promise<void> => {
     setSaving(true)
-    setSaveError(null)
+    setSaved(null)
     try {
-      await onSave(form, names)
+      const at = await onSave(form, names)
+      setSaved(at ? { ok: true, text: SAVED[at] } : { ok: false, text: 'The picture wasn’t saved.' })
     } catch (e) {
-      setSaveError(e instanceof Error ? e.message : String(e))
+      setSaved({ ok: false, text: `The picture couldn’t be saved: ${e instanceof Error ? e.message : String(e)}` })
     } finally {
       setSaving(false)
     }
@@ -179,8 +186,18 @@ export function LookBackStory({ doc, product, brand, dark, still, onClose, onSav
         </button>
       </header>
       <main className="lb-main">
-        <div ref={room} className="lb-room" {...(board ? { role: 'img', 'aria-label': boardAloud(board.title, board.say) } : {})} />
+        <div ref={room} className="lb-room" {...(board ? { role: 'img', 'aria-label': boardAloud(doc, product, board.title, board.say) } : {})} />
         <section className="lb-words" aria-live="polite">
+          {words.pair && (
+            <div key={`${id}-pair`} className="lb-pair lb-in" style={{ '--lb-wait': '220ms' } as React.CSSProperties}>
+              {words.pair.map((n) => (
+                <span key={n.word}>
+                  <BlockNumber value={n.value} suffix="" tone={toneOn(brand.tone, look.dark)} still={still} />
+                  <b>{n.word}</b>
+                </span>
+              ))}
+            </div>
+          )}
           {words.number && (
             <span key={`${id}-number`} className="lb-in" style={{ '--lb-wait': '220ms' } as React.CSSProperties}>
               <BlockNumber value={words.number.value} suffix={words.number.suffix} tone={toneOn(brand.tone, look.dark)} still={still} />
@@ -193,6 +210,7 @@ export function LookBackStory({ doc, product, brand, dark, still, onClose, onSav
             {words.text && (
               <p className="lb-in" style={{ '--lb-wait': '460ms' } as React.CSSProperties}>
                 {words.text}
+                {board?.nameable ? ` ${namesLine(names)}` : ''}
               </p>
             )}
             {id === 'whose' && (
@@ -212,11 +230,16 @@ export function LookBackStory({ doc, product, brand, dark, still, onClose, onSav
                 </button>
                 {board?.nameable && (
                   <label>
-                    <Checkbox checked={names} onChange={(e) => setNames(e.target.checked)} />
+                    <Checkbox checked={names} onChange={(e) => {
+                        setNames(e.target.checked)
+                        setSaved(null)
+                      }} />
                     Show agent names
                   </label>
                 )}
-                {saveError && <p role="status">The picture couldn’t be saved: {saveError}</p>}
+                <p role="status" data-saved={saved ? saved.ok : undefined}>
+                  {saved?.text}
+                </p>
               </div>
             )}
           </div>

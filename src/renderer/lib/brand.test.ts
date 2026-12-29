@@ -13,6 +13,7 @@ import {
   PRODUCT_LOCKUP,
   PRODUCT_NAME,
   PRODUCT_NAME_PATTERN,
+  logoSpellsName,
   PUBLIC_SITE,
   RELEASE_REPO,
   RELEASE_REPO_NAMES,
@@ -230,5 +231,14 @@ describe('the renderer brand module', () => {
     expect(exported).toEqual(
       expect.arrayContaining(['BRAND_ID', 'PRODUCT_NAME', 'CLI_NAME', 'CLI_ALIASES', 'COMPANY_NAME', 'PRODUCT_LOCKUP', 'LOGIN_NAME', 'PUBLIC_SITE', 'SUPPORT_EMAIL']),
     )
+  })
+})
+
+describe('logoSpellsName', () => {
+  it('is true for the k5 pack', () => {
+    expect(logoSpellsName('k5')).toBe(true)
+  })
+  it('is not for xy, a brand we know nothing of', () => {
+    expect(logoSpellsName('xy')).toBe(false)
   })
 })

@@ -596,9 +596,14 @@ const night: Scene = {
 // ── What went online ────────────────────────────────────────────────
 
 const MOST_WINDOWS = 12
-function shipLayout(f: Frame): { n: number; w: number; h: number; top: number; at: (k: number) => [number, number] } {
+/** `apps`: how many of the `n` are windows; the rest are pages. */
+function shipLayout(f: Frame): { n: number; apps: number; w: number; h: number; top: number; at: (k: number) => [number, number] } {
   const { r } = f
-  const n = Math.min(MOST_WINDOWS, f.doc.scenes.shipped?.apps ?? 1)
+  const s = f.doc.scenes.shipped ?? { apps: 1, pages: 0 }
+  const n = Math.min(MOST_WINDOWS, s.apps + s.pages)
+  // More than fit: some of both, in their proportion.
+  const share = Math.round((n * s.apps) / (s.apps + s.pages))
+  const apps = s.apps === 0 ? 0 : s.pages === 0 ? n : clamp(share, 1, n - 1)
   let best = { cols: 1, h: 0 }
   const head = r.h * 0.2
   for (let cols = 1; cols <= n; cols++) {
@@ -610,6 +615,7 @@ function shipLayout(f: Frame): { n: number; w: number; h: number; top: number; a
   const top = r.y + head + (r.h - head - h * Math.ceil(n / cols)) / 2
   return {
     n,
+    apps,
     w,
     h,
     top,
@@ -619,6 +625,48 @@ function shipLayout(f: Frame): { n: number; w: number; h: number; top: number; a
       return [r.x + r.w / 2 + ((k % cols) - inRow / 2) * w, top + row * h]
     },
   }
+}
+
+/** A page: upright, a folded corner, lines of text. */
+function drawSheet(f: Frame, left: number, y: number, room: number, h: number, p: number, lit: number, colour: string): void {
+  const { c } = f
+  const w = Math.min(room, h * 0.8)
+  const x = left + (room - w) / 2
+  const fold = w * 0.24
+  const outline = (off: number): void => {
+    c.beginPath()
+    c.moveTo(x + off, y + off)
+    c.lineTo(x + off + w - fold, y + off)
+    c.lineTo(x + off + w, y + off + fold)
+    c.lineTo(x + off + w, y + off + h)
+    c.lineTo(x + off, y + off + h)
+    c.closePath()
+  }
+  c.globalAlpha = p
+  c.strokeStyle = f.ink
+  c.lineWidth = 1.2
+  for (const off of [8, 4]) {
+    outline(off)
+    c.stroke()
+  }
+  outline(0)
+  c.fillStyle = f.ground
+  c.fill()
+  c.globalAlpha = p * lit * 0.34
+  c.fillStyle = colour
+  c.fill()
+  c.globalAlpha = p
+  c.lineWidth = 2.5
+  c.stroke()
+  c.fillStyle = f.ink
+  c.beginPath()
+  c.moveTo(x + w - fold, y)
+  c.lineTo(x + w - fold, y + fold)
+  c.lineTo(x + w, y + fold)
+  c.closePath()
+  c.fill()
+  for (const [k, long] of [0.5, 0.72].entries()) c.fillRect(x + w * 0.14, y + h * (0.14 + k * 0.11), w * long * (k === 0 ? 0.9 : 1), Math.max(2, h * 0.035))
+  c.globalAlpha = 1
 }
 
 const shipped: Scene = {
@@ -634,6 +682,10 @@ const shipped: Scene = {
       const [w, h] = [g.w - m * 2, g.h - m * 2]
       const lit = ease((t - 0.9 - k * 0.16) / 0.25)
       const bar = h * 0.13
+      if (k >= g.apps) {
+        drawSheet(f, x, y, w, h, p, lit, colourOf(k))
+        continue
+      }
       c.globalAlpha = p
       c.strokeStyle = f.ink
       c.lineWidth = 1.2

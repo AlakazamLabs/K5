@@ -76,6 +76,8 @@ export function loud(colour: string): string {
 export interface BrandLook {
   tone: Tone
   logo: HTMLImageElement | null
+  /** The logo spells the product's name: it isn't written beside it. */
+  spelled?: boolean
 }
 
 /** The logo and its colours; the plain pair when it can't be read. */

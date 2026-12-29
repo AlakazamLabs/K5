@@ -10,12 +10,14 @@ export interface SampleOptions {
   member?: boolean
   /** No question asked and no App made. */
   quiet?: boolean
+  /** What they published with `k5 publish`; undefined: a server that doesn't say. */
+  pages?: number
   /** Names as long as people make them. */
   longNames?: boolean
 }
 
 /** A year with `agents` agents. */
-export function lookBackSample({ agents = 12, member = false, quiet = false, longNames = false }: SampleOptions = {}): Record<string, unknown> {
+export function lookBackSample({ agents = 12, member = false, quiet = false, longNames = false, pages }: SampleOptions = {}): Record<string, unknown> {
   const list = Array.from({ length: agents }, (_, i) => ({
     id: `p${i + 1}`,
     name: longNames ? `Kundenanfragen und Terminvereinbarung ${i + 1}` : i === 24 ? 'The agent with a name far longer than anybody has room for' : `${ROLES[i % 12]}${i >= 12 ? ` ${Math.floor(i / 12) + 1}` : ''}`,
@@ -43,7 +45,7 @@ export function lookBackSample({ agents = 12, member = false, quiet = false, lon
       talk: member ? withheld : agents < 2 ? { state: 'none' } : { state: 'ok', since: '2026-10-12', total: 18420, ring, more: Math.max(0, agents - 12), links, busiest: links[0] ?? null },
       asked: quiet ? { state: 'none' } : { state: 'ok', agents: ids.slice(0, 10), since: '2026-10-12', total: 312, approved: 180, declined: 41, answered: 91, medianSeconds: 540 },
       night: member ? withheld : { state: 'ok', since: '2026-09-16', percent: 42, from: 18, to: 8, hours: HOURS, busiest: ids[Math.min(8, agents - 1)] },
-      shipped: quiet ? { state: 'none' } : { state: 'ok', since: '2026-10-11', apps: 9, releases: 214 },
+      shipped: quiet ? { state: 'none' } : { state: 'ok', since: '2026-10-11', apps: 9, releases: 214, ...(pages === undefined ? {} : { pages }) },
       together: member ? withheld : agents < 3 ? { state: 'thin' } : { state: 'ok', since: '2026-09-16', peak, day: '2026-11-18', time: '14:40', working: ids.slice(0, peak), resting: ids.slice(peak) },
     },
   }

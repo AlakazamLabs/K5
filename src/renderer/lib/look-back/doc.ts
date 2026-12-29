@@ -62,8 +62,12 @@ export interface NightScene {
 }
 export interface ShippedScene {
   since: string
+  /** Their Apps that are online. */
   apps: number
   releases: number
+  /** What they published with `k5 publish` and is online; an App isn't among
+   *  them. 0 also from a server that doesn't count them. */
+  pages: number
 }
 export interface TogetherScene {
   since: string
@@ -198,7 +202,8 @@ export function parseLookBack(raw: unknown): LookBackDoc | null {
   const shipped = scene('shipped')
   if (shipped) {
     const [apps, releases] = [count(shipped.apps), count(shipped.releases)]
-    if (apps !== null && apps > 0 && releases !== null) scenes.shipped = { since: shipped.since, apps, releases }
+    const pages = count(shipped.pages) ?? 0
+    if (apps !== null && apps + pages > 0 && releases !== null) scenes.shipped = { since: shipped.since, apps, releases, pages }
   }
 
   const together = scene('together')

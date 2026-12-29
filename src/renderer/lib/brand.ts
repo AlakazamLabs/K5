@@ -23,7 +23,7 @@
  * daemon is older and did not say.
  */
 import { BRAND_IS_OURS, ZONE } from './hosts'
-import { PRODUCT_NAME, REPO_URL } from './brand.generated'
+import { BRAND_ID, PRODUCT_NAME, REPO_URL } from './brand.generated'
 
 export {
   ACCOUNT_DB,
@@ -44,6 +44,11 @@ export {
   SUPPORT_EMAIL,
   TERMS_URL,
 } from './brand.generated'
+
+/** Does a brand's logo already spell its name? Ours does (the k5 pack). A
+ *  pack can't say so, and nobody guesses: every other brand's name is
+ *  written beside its logo. */
+export const logoSpellsName = (brand: string = BRAND_ID): boolean => brand === 'k5'
 
 /** The product's name as a RegExp source (special characters escaped), for
  *  reading a server's text that names the product. */

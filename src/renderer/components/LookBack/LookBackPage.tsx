@@ -8,7 +8,7 @@ import { DialogFrame, DialogScrim, Button, Spinner } from '@/components/ui'
 import { useReducedMotion } from '@/hooks/useReducedMotion'
 import { useAppIsDark } from '@/hooks/useAppIsDark'
 import { APP_LOGO } from '@/lib/app-logo'
-import { PRODUCT_NAME } from '@/lib/brand'
+import { PRODUCT_NAME, logoSpellsName } from '@/lib/brand'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { httpCodeOf, httpDetailsOf, httpStatusOf } from '@/lib/daemon-http-error'
 import { downloadChunks } from '@/lib/fs-transfer'
@@ -21,7 +21,8 @@ import { LOOK_BACK_PATH, LOOK_BACK_YEAR, useLookBackStore } from '@/stores/look-
 import { useSettingsStore } from '@/stores/settings'
 import { revealSetting } from '@/components/Settings/settings-reveal'
 import { LOOK_BACK_Z } from '@/lib/overlay-layers'
-import { LookBackStory } from './LookBackStory'
+import { isWebClient } from '@/lib/is-web'
+import { LookBackStory, type SavedAt } from './LookBackStory'
 
 /** A busy server is asked again, quietly, this many times. */
 const MOST_RETRIES = 3
@@ -65,13 +66,15 @@ function base64Of(bytes: Uint8Array): string {
 
 /** Save the picture like any other download: in Downloads on the desktop,
  *  through the browser on the web. */
-export async function savePicture(doc: LookBackDoc, brand: BrandLook, form: Form, names: boolean): Promise<void> {
+export async function savePicture(doc: LookBackDoc, brand: BrandLook, form: Form, names: boolean): Promise<SavedAt> {
   const blob = await makePicture(doc, { brand, product: PRODUCT_NAME, names }, form)
   const bytes = new Uint8Array(await blob.arrayBuffer())
-  await downloadChunks(`My year with ${PRODUCT_NAME} in ${doc.year}${form === 'wide' ? ', wide' : ''}.png`, async (offset, len) => {
+  const at = await downloadChunks(`My year with ${PRODUCT_NAME} in ${doc.year}${form === 'wide' ? ', wide' : ''}.png`, async (offset, len) => {
     const part = bytes.subarray(offset, offset + len)
     return { base64: base64Of(part), len: part.length, size: bytes.length, eof: offset + part.length >= bytes.length }
   }, { type: 'image/png' })
+  // On the desktop it answers with the file's path in Downloads.
+  return at === null ? null : isWebClient() ? 'browser' : 'downloads'
 }
 
 /** The row waits for the server's list of logins: look for about five
@@ -97,7 +100,7 @@ export function LookBackPage({ scope, onClose }: { scope: ServerScope; onClose: 
     Promise.all([loadLookBack(scope, () => mine === round.current), readBrandLook(APP_LOGO)]).then(
       ([doc, brand]) => {
         if (mine !== round.current) return
-        setState({ kind: 'ready', doc, brand })
+        setState({ kind: 'ready', doc, brand: { ...brand, spelled: logoSpellsName() } })
         if (!doc.loginUnknown) void useLookBackStore.getState().seen()
       },
       (e: unknown) => {

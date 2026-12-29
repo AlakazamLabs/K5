@@ -104,7 +104,7 @@ export function boardOf(doc: LookBackDoc, form: Form): Board {
     const first = r.length === 1 ? wide : ((wide - GAP) / 2) * (k === 0 ? 1.12 : 1)
     return r.map(({ fact, skin }, i): Tile => {
       const box = { x: i === 0 ? from.x : from.x + first + GAP, y: from.y + k * (high + GAP), w: i === 0 ? first : wide - first - GAP, h: high }
-      const draw = fact.key === 'hour' ? 'hours' : fact.key === 'talk' && pair && r.length === 1 ? 'pair' : fact.key === 'shipped' && (shipped?.apps ?? 0) <= MOST_APPS ? 'apps' : null
+      const draw = fact.key === 'hour' ? 'hours' : fact.key === 'talk' && pair && r.length === 1 ? 'pair' : fact.key === 'shipped' && !fact.also && (shipped?.apps ?? 0) > 0 && (shipped?.apps ?? 0) <= MOST_APPS ? 'apps' : null
       return { ...box, fact, skin, draw }
     })
   })
@@ -334,6 +334,21 @@ function drawTile(c: Ctx, doc: LookBackDoc, tile: Tile, pad: number, names: bool
   const top = tile.y + (tile.h - high - 50) / 2
   const x = tile.x + pad
   const right = tile.x + tile.w - pad
+  if (fact.also) {
+    // Two numbers of one rank: as high as each other, their words as large.
+    const room = right - x
+    const from = x + room * 0.42
+    const [one, two] = [room * 0.36, room * 0.58]
+    c.font = `600 31px ${FACE}`
+    const px = Math.floor(31 * Math.min(1, one / c.measureText(fact.label).width, two / c.measureText(fact.also.label).width))
+    const wide = Math.min(high * 0.112, one / wordShape(fact.value).w, two / wordShape(fact.also.value).w)
+    for (const [text, word, at, max] of [[fact.value, fact.label, x, one], [fact.also.value, fact.also.label, from, two]] as const) {
+      const rise = Math.min(high / 10, wide * 1.45)
+      fillShape(c, wordShape(text), at, top + high - rise * 10, wide, rise, ink)
+      label(c, word, at, top + high + 44, px, ink, max)
+    }
+    return
+  }
   blockText(c, fact.value, x, top, high, alone ? tile.w * 0.37 : tile.w - pad * 2, ink, fact.value.length <= 3 ? 1.12 : 1)
   label(c, fact.label, x, top + high + 44, 31, ink, draw === 'hours' ? tile.w * 0.44 - pad - 12 : draw === 'pair' ? tile.w * 0.5 : tile.w - pad * 1.6)
 
@@ -409,17 +424,23 @@ export function drawBoard(c: Ctx, doc: LookBackDoc, look: PictureLook, form: For
   // Whose software, and whose year.
   const y = edge + (band - cap) / 2 - 7
   let x = edge + 8
+  // Alone it is a little larger. A logo that didn't load spells nothing.
+  const alone = look.brand.logo !== null && look.brand.spelled === true
   if (look.brand.logo) {
+    const size = Math.round(alone ? cap * 1.55 : cap + 12)
+    const top = y + (cap - size) / 2
     c.save()
     c.beginPath()
-    c.roundRect(x, y - 6, cap + 12, cap + 12, 10)
+    c.roundRect(x, top, size, size, alone ? size * 0.2 : 10)
     c.clip()
-    c.drawImage(look.brand.logo, x, y - 6, cap + 12, cap + 12)
+    c.drawImage(look.brand.logo, x, top, size, size)
     c.restore()
     x += cap + 28
   }
   const product = look.product.toUpperCase()
-  if (canSpell(product)) blockText(c, product, x, y, cap, w * 0.42, CREAM)
+  if (alone) {
+    // Only the logo.
+  } else if (canSpell(product)) blockText(c, product, x, y, cap, w * 0.42, CREAM)
   else label(c, look.product, x, y + cap, cap * 1.25, CREAM, w * 0.42)
   const mine = `MY ${doc.year}`
   const wide = (wordShape(mine).w * cap) / 10
