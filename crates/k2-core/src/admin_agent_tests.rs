@@ -987,8 +987,10 @@ fn how_to_answer_comes_and_goes_with_the_second_switch() {
 }
 
 /// Every agent the admin agent looks after reads whom to tell, while it does;
-/// not the admin agent itself, nor a Member's agent. Bite: compose it for all,
-/// or leave the switch out.
+/// not the admin agent itself, another one, a Member's agent, or one in its
+/// own folder. Bite: compose it for all, or leave the switch out. An admin
+/// agent has a page of its own instead, so the rules for itself and for
+/// another one are asked directly, too.
 #[test]
 fn the_other_agents_read_whom_to_tell_while_somebody_looks_after_them() {
     use crate::workspace::skill_regen::compose_agents_md_public;
@@ -1016,6 +1018,17 @@ fn the_other_agents_read_whom_to_tell_while_somebody_looks_after_them() {
     let text = compose_agents_md_public(&bee);
     assert!(says(&bee) && text.contains(" msg kes \"<which agent, and what you saw>\""), "{text}");
     assert!(!says(&kes), "not to itself");
+    let told = |path: &str| crate::workspace::skill_regen::agents_md_call_for_help(path).is_some();
+    assert!(told(&bee) && !told(&kes), "and not by the rule itself");
+    let (cee, dee, eve) = (of("cee"), of("dee"), of("kes/eve"));
+    assert!(says(&cee) && says(&dee));
+    assert!(!says(&eve), "it works in the admin agent's own folder");
+    set_agent(&shared.lock(), "cee", true, "test", 1, &[]).expect("agent");
+    assert!(!says(&cee) && !told(&cee), "an admin agent as well");
+    crate::connect_users::add_user("memb", "a long password 1").expect("login");
+    crate::connect_users::set_role("memb", crate::connect_users::Role::Member).expect("role");
+    hire(&shared.lock(), "user:memb", "dee");
+    assert!(!says(&dee), "a Member's");
     set_answers_questions(&shared.lock(), "kes", false).expect("off");
     assert!(!says(&bee));
 }

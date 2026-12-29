@@ -132,7 +132,7 @@ fn a_transcript_found_late_takes_no_question_away() {
     activity_store::apply_title(&rig.id(), TitleSignal::Permission);
     let at = over(&mut l, &rig, T, 2);
     assert_eq!(display(&rig), "waiting");
-    activity_store::apply(&rig.id(), Evidence::Transcript(k2_core::activity::TranscriptSignal::TurnStart { thread_addr: None }));
+    activity_store::apply(&rig.id(), Evidence::Transcript(&k2_core::activity::TranscriptSignal::TurnStart { thread_addr: None }));
     assert_ne!(display(&rig), "waiting", "the row took the old turn for a new one");
     over(&mut l, &rig, at, 8);
     assert_eq!(display(&rig), "waiting", "it still asks:\n{}", rig.screen());
@@ -179,8 +179,13 @@ fn a_picture_of_a_question_calls_nobody() {
     let mut rig = Rig::start("claude");
     let mut l = Looks::default();
     let mut at = T;
-    for scene in ["quoted", "prose", "lookalike", "status", "idle"] {
+    for scene in ["quoted", "prose", "lookalike", "status", "unboxed", "idle"] {
         rig.scene(scene);
+        if scene == "unboxed" {
+            // Whoever sends it a message is careful all the same.
+            let live = crate::session_lookup::lookup_by_session_id(&SessionId::parse(&rig.id()).expect("an id")).expect("its terminal");
+            assert_eq!(prompt_screen::read("claude", &crate::workspace_msg::screen_as_last_drawn(&live)), prompt_screen::ScreenSays::Prompt, "{}", rig.screen());
+        }
         at = over(&mut l, &rig, at, 90);
         assert_ne!(display(&rig), "waiting", "{scene}:\n{}", rig.screen());
     }

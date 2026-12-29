@@ -128,7 +128,7 @@ def note(**event):
 
 
 def prompt():
-    if scene in ("idle", "quoted", "trap", "other", "prose", "newbox", "status", "lookalike"):
+    if scene in ("idle", "quoted", "trap", "other", "prose", "newbox", "status", "lookalike", "unboxed"):
         return None
     if scene == "menu":
         return UNKNOWN_MENU
@@ -166,8 +166,9 @@ def draw():
     if scene == "quoted":
         rows += CURSOR_TOOL + [""] if KIND == "cursor-agent" else QUOTED
     rows += history[-4:]
-    # `lookalike`: text that draws a list of choices.
-    views = {"other": ["  Background tasks", "", "  (none)"], "prose": PROSE, "lookalike": ["  The old menu was:", "  → Keep (y)", "    Drop (n)"]}
+    # `lookalike`: text that draws a list of choices. `unboxed`: a picture of
+    # a prompt is the last thing there, with no box under it.
+    views = {"other": ["  Background tasks", "", "  (none)"], "prose": PROSE, "lookalike": ["  The old menu was:", "  → Keep (y)", "    Drop (n)"], "unboxed": QUOTED}
     rows += views.get(scene) or prompt() or input_box()
     sys.stdout.write("\x1b[2J\x1b[H" + "\r\n".join(rows))
     sys.stdout.flush()
