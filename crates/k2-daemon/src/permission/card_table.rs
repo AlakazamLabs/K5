@@ -272,6 +272,7 @@ const ROWS: &[Row] = &[
     never(SECRET, "/cli/llm", &["accounts/add", "accounts/login", "accounts/login/cancel", "accounts/login/input",
         "accounts/login/status", "accounts/remove"]),
     never(SCREEN, "/cli/llm", &["accounts/warnings/dismiss"]),
+    never(PERSON, "/cli/look-back", &["", "choice"]),
     card("/cli/mail", &["config/forward-copies-per-day", "config/forward-copies-per-hour",
         "config/forward-new-per-day"]),
     owner("/cli/mail", &["domain/remove", "link/calendars", "server/disable", "server/enable", "server/uninstall",
