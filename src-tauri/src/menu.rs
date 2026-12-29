@@ -360,8 +360,11 @@ pub fn window_system_menu(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 /// Open a secondary main-layout window (shared by menu + Win/Linux App Menu).
+///
+/// `async`: Tauri v2 recommends building windows from async commands (a
+/// sync command that creates one can deadlock on Windows).
 #[tauri::command]
-pub fn window_new(app: AppHandle) -> Result<(), String> {
+pub async fn window_new(app: AppHandle) -> Result<(), String> {
     open_new_window(&app).map_err(|e| e.to_string())
 }
 
@@ -369,8 +372,11 @@ pub fn window_new(app: AppHandle) -> Result<(), String> {
 /// fragment `#ticket=<id>`), focused if it is already open. The renderer
 /// shows only that ticket's detail there. OS integration only: the ticket
 /// itself is read from the daemon by the renderer.
+///
+/// `async`: Tauri v2 recommends building windows from async commands (a
+/// sync command that creates one can deadlock on Windows).
 #[tauri::command]
-pub fn window_open_ticket(app: AppHandle, ticket_id: String) -> Result<(), String> {
+pub async fn window_open_ticket(app: AppHandle, ticket_id: String) -> Result<(), String> {
     let id = ticket_id.trim();
     if id.is_empty()
         || id.len() > 64
@@ -380,6 +386,10 @@ pub fn window_open_ticket(app: AppHandle, ticket_id: String) -> Result<(), Strin
     }
     // `window-*` so the default capability (main, window-*, focus-*) covers it.
     let label = format!("window-ticket-{id}");
+    // One at a time: a second press waits for the first one's window and
+    // focuses it, instead of building another.
+    static OPENING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one_at_a_time = OPENING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(existing) = app.get_webview_window(&label) {
         existing.set_focus().map_err(|e| e.to_string())?;
         return Ok(());

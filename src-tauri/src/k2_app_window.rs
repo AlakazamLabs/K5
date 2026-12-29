@@ -696,6 +696,189 @@ mod tests {
         );
     }
 
+    /// One function of a source file, read from its text.
+    struct SourceFn {
+        module: String,
+        name: String,
+        is_async: bool,
+        is_command: bool,
+        body: String,
+    }
+
+    /// The functions of a source file, without comment lines and test
+    /// modules. A function ends at the `}` below its first line, as rustfmt
+    /// puts it.
+    fn source_fns(module: &str, source: &str) -> Vec<SourceFn> {
+        let indent = |l: &str| l.len() - l.trim_start().len();
+        let end_of = |lines: &[&str], at: usize| {
+            let line = lines[at].trim_end();
+            if line.ends_with('}') || line.ends_with(';') {
+                return at;
+            }
+            (at + 1..lines.len())
+                .find(|&i| indent(lines[i]) == indent(line) && lines[i].trim_start().starts_with('}'))
+                .unwrap_or(lines.len() - 1)
+        };
+        let lines: Vec<&str> =
+            source.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with("//")).collect();
+        let (mut found, mut is_command, mut i) = (Vec::new(), false, 0);
+        while i < lines.len() {
+            let line = lines[i].trim();
+            if line == "#[cfg(test)]" && lines.get(i + 1).is_some_and(|l| l.trim().starts_with("mod ")) {
+                i = end_of(&lines, i + 1) + 1;
+                continue;
+            }
+            // `pub(crate) fn name(…` reads as `fn name(…`.
+            let line = line.strip_prefix("pub(").and_then(|l| l.split_once(") ")).map_or(line, |(_, rest)| rest);
+            let words: Vec<&str> = line.split('(').next().unwrap_or("").split_whitespace().collect();
+            let at = words.iter().position(|w| !["pub", "async", "const", "unsafe"].contains(w)).unwrap_or(0);
+            if words.get(at) == Some(&"fn") && words.len() > at + 1 {
+                let text = lines[i..=end_of(&lines, i)].join("\n");
+                let after_name = text.split_once("fn ").and_then(|(_, f)| f.split_once('('));
+                found.push(SourceFn {
+                    module: module.to_string(),
+                    name: words[at + 1].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect(),
+                    is_async: words[..at].contains(&"async"),
+                    is_command,
+                    body: after_name.map_or("", |(_, body)| body).to_string(),
+                });
+                is_command = false;
+            } else if line.starts_with("#[tauri::command") {
+                is_command = true;
+            } else if !line.starts_with("#[") {
+                is_command = false;
+            }
+            i += 1;
+        }
+        found
+    }
+
+    /// Does `from` call `to`? A call behind a path goes to that module; a
+    /// bare one to its own module's function, or to one it brings in. Not a
+    /// method, not a longer name.
+    fn calls(from: &SourceFn, to: &SourceFn, fns: &[SourceFn]) -> bool {
+        from.body.match_indices(&format!("{}(", to.name)).any(|(at, _)| {
+            let before = &from.body[..at];
+            if let Some(path) = before.strip_suffix("::") {
+                let module = path.rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_').next().unwrap_or("");
+                return module == to.module || ["self", "super"].contains(&module);
+            }
+            let own_word = !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.');
+            let own_name = || fns.iter().any(|f| f.module == from.module && f.name == to.name);
+            own_word && (from.module == to.module || !own_name())
+        })
+    }
+
+    /// The commands that build a window or a webview, themselves or through
+    /// another function, with whether they are async.
+    fn commands_that_build_windows(fns: &[SourceFn]) -> std::collections::BTreeMap<String, bool> {
+        const BUILDS: [&str; 5] = [
+            "WebviewWindowBuilder::new(",
+            "WebviewWindowBuilder::from_config(",
+            "WindowBuilder::new(",
+            "WebviewWindow::builder(",
+            ".add_child(",
+        ];
+        let mut builds: Vec<bool> = fns.iter().map(|f| BUILDS.iter().any(|b| f.body.contains(b))).collect();
+        loop {
+            // `run` is the app's own start: it builds the main window, and
+            // nothing calls it but `main`.
+            let next: Vec<bool> = fns
+                .iter()
+                .zip(&builds)
+                .map(|(f, b)| {
+                    *b || fns.iter().zip(&builds).any(|(to, b)| *b && to.name != "run" && calls(f, to, fns))
+                })
+                .collect();
+            if next == builds {
+                break;
+            }
+            builds = next;
+        }
+        let mut commands = std::collections::BTreeMap::new();
+        for (f, _) in fns.iter().zip(&builds).filter(|(f, b)| **b && f.is_command) {
+            *commands.entry(f.name.clone()).or_insert(true) &= f.is_async;
+        }
+        commands
+    }
+
+    /// Tauri v2: on Windows a sync command that builds a window can
+    /// deadlock, so each command that does is async.
+    #[test]
+    fn a_command_that_builds_a_window_is_async() {
+        fn walk(dir: &std::path::Path, fns: &mut Vec<SourceFn>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, fns);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let of = if path.ends_with("mod.rs") { path.parent().unwrap() } else { path.as_path() };
+                    let module = of.file_stem().unwrap().to_string_lossy().into_owned();
+                    fns.extend(source_fns(&module, &std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        let mut fns = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut fns);
+        let commands = commands_that_build_windows(&fns);
+        for known in
+            ["window_new", "window_open_ticket", "window_open_call", "projects_open_focus_window", "browser_create"]
+        {
+            assert!(commands.contains_key(known), "the scan no longer sees {known}: {commands:?}");
+        }
+        let sync: Vec<&String> = commands.iter().filter(|(_, is_async)| !**is_async).map(|(name, _)| name).collect();
+        assert!(sync.is_empty(), "make these commands async, they build a window: {sync:?}");
+    }
+
+    #[test]
+    fn the_scan_follows_a_command_through_its_helpers() {
+        let fns = source_fns(
+            "menu",
+            r#"
+        #[tauri::command]
+        pub fn direct(app: AppHandle) -> Result<(), String> {
+            WebviewWindowBuilder::new(&app, "a", url).build()
+        }
+        /// through two helpers
+        #[tauri::command(rename_all = "snake_case")]
+        #[allow(dead_code)]
+        pub fn far(app: AppHandle) {
+            crate::menu::outer(&app)
+        }
+        fn outer(app: &AppHandle) {
+            if ready {
+                inner(app)
+            }
+        }
+        fn inner(app: &AppHandle) {
+            let w = WebviewWindowBuilder::from_config(app, conf);
+        }
+        #[tauri::command]
+        pub async fn right(
+            app: AppHandle,
+        ) -> Result<(), String> {
+            outer(&app)
+        }
+        #[tauri::command]
+        pub fn no_window(app: AppHandle) {
+            app.outer();
+            not_outer(&app);
+            elsewhere::outer(&app);
+        }
+        #[cfg(test)]
+        mod tests {
+            #[tauri::command]
+            fn only_a_test() {
+                inner(app)
+            }
+        }
+            "#,
+        );
+        let commands = commands_that_build_windows(&fns);
+        let seen: Vec<(&str, bool)> = commands.iter().map(|(name, is_async)| (name.as_str(), *is_async)).collect();
+        assert_eq!(seen, [("direct", false), ("far", false), ("right", true)]);
+    }
+
     #[test]
     fn default_capability_uses_webviews_not_windows_glob() {
         let raw = include_str!("../capabilities/default.json");
