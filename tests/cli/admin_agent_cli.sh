@@ -411,12 +411,12 @@ as sess.admin "$CELL" admin-agent --help
 if grep -qF "terminal write <agent>/<sidecar>" <<<"$OUT$ERR"; then fail "without the second switch, nothing names it: $OUT $ERR"; fi
 touch "$STAND_DIR/on.questions"
 as sess.admin "$CELL" study admin-agent
-if grep -qF "ANSWERING OTHER AGENTS" <<<"$OUT"; then fail "off: the page doesn't say how to answer: $OUT"; fi
+if grep -qF "LOOKING AFTER OTHER AGENTS (your second switch is on)" <<<"$OUT"; then fail "off: the page doesn't say how to answer: $OUT"; fi
 touch "$STAND_DIR/on.answers"
 as sess.admin "$CELL" study admin-agent
-grep -qF "ANSWERING OTHER AGENTS' QUESTIONS" <<<"$OUT" && grep -qF "THE SECOND SWITCH" <<<"$OUT" && grep -qF "$BRAND_CLI terminal write <agent>/<sidecar>" <<<"$OUT" || fail "on: the page says how to answer: $RC $OUT $ERR"
+grep -qF "LOOKING AFTER OTHER AGENTS (your second switch is on)" <<<"$OUT" && grep -qF "THE SECOND SWITCH" <<<"$OUT" && grep -qF "$BRAND_CLI terminal write <agent>/<sidecar>" <<<"$OUT" || fail "on: the page says how to answer: $RC $OUT $ERR"
 as sess.person "$CELL" study admin-agent
-if grep -qF "ANSWERING OTHER AGENTS" <<<"$OUT"; then fail "a person's tab: how to answer isn't theirs: $OUT"; fi
+if grep -qF "LOOKING AFTER OTHER AGENTS (your second switch is on)" <<<"$OUT"; then fail "a person's tab: how to answer isn't theirs: $OUT"; fi
 as sess.admin "$CELL" admin-agent --help
 grep -qF "$BRAND_CLI terminal write <agent>/<sidecar>" <<<"$OUT" || fail "on: the help names the way to answer: $OUT"
 # The owner's switch, asked for from the admin agent's own session.
