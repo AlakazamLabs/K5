@@ -31,6 +31,7 @@ import WhatsNewModal from './components/WhatsNewModal/WhatsNewModal'
 import OwnerAccountPrompt from './components/OwnerAccountPrompt/OwnerAccountPrompt'
 import AppsReadyOffer from './components/AppsReadyOffer/AppsReadyOffer'
 import { AgentReportsHost } from './components/AgentReports/AgentReportsHost'
+import { LookBackHost } from './components/LookBack/LookBackHost'
 import { OverTopScreen } from './components/ui'
 import { UnsavedChangesModalHost } from './components/UnsavedChangesModal/UnsavedChangesModal'
 import { PresenceConfirmHost } from './components/PresenceConfirm/PresenceConfirmHost'
@@ -1272,6 +1273,8 @@ function AppRoot(): React.JSX.Element {
       {/* May agents report problems: the setup row's card, Settings' Choose
           now, and the one-time offer on a server already in use. */}
       <AgentReportsHost />
+      {/* "Your 2026": opened from Home's card or the command palette. */}
+      {!focusProjectId && !ticketWindowId && !callWindow && <LookBackHost scope={primaryScope()} />}
       {/* Kessel at first run: opened by the sign-in offer or the setup checklist. */}
       <KesselSheet />
       {/* Before a Claude sign-in ends: the owners' pop-up (the daemon says which). */}

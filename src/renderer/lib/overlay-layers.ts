@@ -46,6 +46,11 @@ export const CALL_EXPANDED_Z = 9000
  *  mode, modals, an expanded call); below toasts (9999). */
 export const CALL_RING_Z = 9500
 
+/** "Your 2026" (LookBack/LookBackStory), over the whole window. Below an
+ *  expanded call and a ring (9000, 9500) and toasts (9999): a call is never
+ *  missed, and the saved picture's notice shows. */
+export const LOOK_BACK_Z = 8900
+
 /** The app's dialog layer: every `DialogScrim` and `DialogFrame` without a
  *  z-index of its own (ui/Dialog.tsx), so a dialog opens over Settings
  *  (200), the profile panel (99997) and every page. Context menus and a few

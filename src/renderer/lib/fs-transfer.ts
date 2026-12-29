@@ -307,7 +307,7 @@ export async function downloadChunks(
       const saved = await downloadLinkInBrowser(label, opts.link)
       if (saved !== FALL_BACK) return saved
     }
-    return downloadChunksInBrowser(label, read)
+    return downloadChunksInBrowser(label, read, opts.type)
   }
   return downloadChunksDesktop(label, read, opts)
 }
@@ -321,6 +321,8 @@ export interface DownloadOptions {
    *  (`lib/file-link`). When it can be made, the browser downloads it
    *  itself; when not (an older server), the chunked read runs instead. */
   link?: () => Promise<FileLink>
+  /** Hosted web: what the saved file is, e.g. `image/png`. */
+  type?: string
 }
 
 const FALL_BACK = Symbol('fall back to the chunked read')
@@ -409,7 +411,7 @@ async function downloadChunksDesktop(label: string, read: DownloadSliceReader, o
  * Hosted-web path: stream `fs/read-range` into memory, then browser save.
  * Same daemon wire as desktop; no Tauri invoke.
  */
-async function downloadChunksInBrowser(label: string, read: DownloadSliceReader): Promise<string | null> {
+async function downloadChunksInBrowser(label: string, read: DownloadSliceReader, type = 'application/octet-stream'): Promise<string | null> {
   const toast = useToastStore.getState()
   const tid = useTransferProgressStore.getState().begin('download', label)
   const parts: Uint8Array[] = []
@@ -431,7 +433,7 @@ async function downloadChunksInBrowser(label: string, read: DownloadSliceReader)
       if (slice.eof) {
         // Build Blob from accumulated chunks (ArrayBuffer-backed parts).
         const blob = new Blob(parts as BlobPart[], {
-          type: 'application/octet-stream',
+          type,
         })
         try {
           const savedAs = await saveBlobInBrowser(blob, label)

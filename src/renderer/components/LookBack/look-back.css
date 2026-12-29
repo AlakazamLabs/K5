@@ -1,0 +1,75 @@
+/* "Your 2026" has a look of its own (square blocks, flat grounds); its two
+   colours per scene come from the stage. */
+.lb-root {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  padding: max(16px, env(safe-area-inset-top)) max(clamp(16px, calc(var(--k2-vw) * 0.034), 56px), env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(clamp(16px, calc(var(--k2-vw) * 0.034), 56px), env(safe-area-inset-left));
+  background: var(--lb-ground);
+  color: var(--lb-ink);
+  /* The app's shared controls in here, in the scene's two colours and square. */
+  --color-accent: var(--lb-ink);
+  --color-on-accent: var(--lb-ground);
+  --color-control-edge: var(--lb-ink);
+  --color-text-primary: var(--lb-ink);
+  --color-text-secondary: var(--lb-ink);
+  --color-text-muted: var(--lb-ink);
+  --tile-raised: var(--lb-ground);
+  --radius-base: 0px;
+  --radius-field: 0px;
+  --radius-selector: 0px;
+  --control-check: 20px;
+  font-family: 'Avenir Next', 'Segoe UI Variable Display', 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', Arial, 'Liberation Sans', system-ui, sans-serif;
+  outline: none;
+  overflow: hidden;
+  touch-action: pan-y pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* The desktop window's own buttons sit in the top corner. */
+.lb-root[data-desktop] { padding-top: max(40px, calc(40px / var(--k2-app-zoom, 1))); }
+.lb-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.lb-head, .lb-main, .lb-foot { position: relative; }
+.lb-head { display: flex; align-items: center; gap: 14px; }
+.lb-steps { display: flex; flex: 1; gap: 5px; }
+.lb-steps button { flex: 1; height: 24px; padding: 9px 0; border: 0; background: none; cursor: pointer; }
+.lb-steps i { display: block; height: 6px; background: var(--lb-ink); opacity: 0.2; transition: opacity 0.3s; }
+.lb-steps [data-done] i { opacity: 1; }
+.lb-close { display: grid; place-items: center; width: 40px; height: 40px; margin-right: -13px; border: 0; background: none; color: var(--lb-ink); cursor: pointer; }
+.lb-close:hover { background: var(--lb-ink); color: var(--lb-ground); }
+.lb-main { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: clamp(10px, calc(var(--k2-vh) * 0.026), 28px); padding: clamp(6px, calc(var(--k2-vh) * 0.016), 18px) 0; }
+.lb-room { min-width: 0; min-height: 0; }
+.lb-words { display: flex; align-items: flex-end; gap: clamp(18px, calc(var(--k2-vw) * 0.03), 48px); min-height: clamp(96px, calc(var(--k2-vh) * 0.19), 190px); }
+.lb-words > span { display: flex; flex: none; max-width: calc(var(--k2-vw) * 0.46); }
+.lb-number { height: clamp(70px, calc(var(--k2-vh) * 0.18), 180px); width: auto; max-width: 100%; overflow: visible; }
+.lb-text { max-width: 46em; padding-bottom: 4px; }
+.lb-text h1 { margin: 0; font-size: clamp(25px, min(calc(var(--k2-vw) * 0.035), calc(var(--k2-vh) * 0.06)), 56px); line-height: 1.06; letter-spacing: -0.028em; font-weight: 700; text-wrap: balance; }
+.lb-text p { margin: 0.55em 0 0; max-width: 36em; font-size: clamp(16px, min(calc(var(--k2-vw) * 0.015), calc(var(--k2-vh) * 0.026)), 22px); line-height: 1.4; text-wrap: pretty; }
+.lb-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 20px; }
+.lb-tools label { display: flex; align-items: center; gap: 8px; min-height: 40px; font-size: 15px; font-weight: 600; cursor: pointer; }
+.lb-tools p { flex-basis: 100%; margin: 0; font-size: 15px; }
+.lb-foot { display: flex; align-items: center; gap: 16px; }
+.lb-foot p { margin: 0 auto 0 0; font-size: 13px; line-height: 1.4; opacity: 0.86; text-wrap: balance; }
+.lb-foot div { display: flex; gap: 8px; }
+.lb-button { min-height: 40px; padding: 0 15px; border: 2px solid var(--lb-ink); background: none; color: var(--lb-ink); font: inherit; font-size: 14px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.lb-button[data-main], .lb-button:hover { background: var(--lb-ink); color: var(--lb-ground); }
+.lb-button[aria-disabled], .lb-button:disabled { opacity: 0.35; cursor: default; }
+.lb-button[aria-disabled]:hover { background: none; color: var(--lb-ink); }
+.lb-root :focus-visible { outline: 3px solid var(--lb-ink); outline-offset: 3px; }
+/* The board gets the room; what is said about it stays short. */
+.lb-root[data-look-back='picture'] .lb-words { min-height: 0; }
+@media (max-aspect-ratio: 1/1) {
+  .lb-words { flex-direction: column; align-items: flex-start; justify-content: flex-end; gap: 12px; min-height: calc(var(--k2-vh) * 0.26); }
+  .lb-words > span { max-width: 100%; }
+  .lb-number { height: clamp(52px, calc(var(--k2-vh) * 0.1), 96px); }
+  .lb-text h1 { font-size: clamp(24px, calc(var(--k2-vw) * 0.068), 44px); }
+  .lb-foot { flex-direction: column; align-items: stretch; gap: 10px; }
+  .lb-foot .lb-button { flex: 1; }
+}
+@keyframes lb-rise { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
+.lb-in { animation: lb-rise 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both; animation-delay: var(--lb-wait, 300ms); }
+@media (prefers-reduced-motion: reduce) {
+  .lb-in { animation: none; }
+  .lb-steps i { transition: none; }
+}

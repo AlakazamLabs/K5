@@ -1,3 +1,5 @@
+import { LOOK_BACK_TITLE } from '@/components/LookBack/LookBackCard'
+import { hasLookBack, useLookBackStore } from '@/stores/look-back'
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react'
 import { floatMaterial } from '@/components/ui/float-material'
 import { ON_ACCENT_QUIET } from '@/components/ui/on-accent'
@@ -65,6 +67,15 @@ export const AGENTS_VIEW_COMMAND: SettingResult & { keywords: string } = {
   keywords: 'tiles list grid sidebar agents view layout phone',
 }
 
+/** The quiet way back to "Your 2026", also after No thanks. */
+export const LOOK_BACK_COMMAND: SettingResult & { keywords: string } = {
+  type: 'setting',
+  id: 'look-back',
+  label: LOOK_BACK_TITLE,
+  hint: 'Your look back, only for you',
+  keywords: 'year review look back recap wrap',
+}
+
 /** Normalize a palette query into an openable https URL, or null when
  *  it doesn't look like one. Accepts explicit http(s):// URLs and bare
  *  domains with at least one dot ("google.com", "docs.k2.dev/path") —
@@ -97,6 +108,7 @@ export default function CommandPalette(): React.JSX.Element | null {
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const home = useHomeResults(query)
+  const lookBack = useLookBackStore((s) => hasLookBack(s.offer))
   const inputRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const tip = useTip()
@@ -186,9 +198,14 @@ export default function CommandPalette(): React.JSX.Element | null {
       const { keywords: _k, ...setting } = AGENTS_VIEW_COMMAND
       items.push(setting)
     }
+    const lookBackWords = `${LOOK_BACK_COMMAND.label} ${LOOK_BACK_COMMAND.keywords}`.toLowerCase()
+    if (lookBack && q.length >= 3 && q.toLowerCase().split(/\s+/).every((t) => lookBackWords.includes(t))) {
+      const { keywords: _k, ...setting } = LOOK_BACK_COMMAND
+      items.push(setting)
+    }
 
     return items
-  }, [query, focusGroups, projects, focusGroupsEnabled, home])
+  }, [query, focusGroups, projects, focusGroupsEnabled, home, lookBack])
 
   // Clamp selected index when results change
   useEffect(() => {
@@ -206,6 +223,10 @@ export default function CommandPalette(): React.JSX.Element | null {
       }
       if (result.type === 'setting') {
         close()
+        if (result.id === LOOK_BACK_COMMAND.id) {
+          useLookBackStore.getState().showMe()
+          return
+        }
         requestProfilePanel('sidebar', AGENTS_VIEW_SETTING_ID)
         return
       }

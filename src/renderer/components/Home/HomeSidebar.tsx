@@ -84,6 +84,7 @@ import { isGrokBotAddress } from '@/lib/grokbots'
 import { isHomeChatRow } from '@/lib/home-chat/address'
 import { HomeChatHomeRow } from '@/components/HomeChat/HomeChatRow'
 import { HomesSyncNote } from './HomesSyncNote'
+import { LookBackCard } from '@/components/LookBack/LookBackCard'
 import { HOME_ICON_ROW_OVERLAP_STYLE, HOME_NAV_FOOT_FADE, HOME_NAV_SCROLL_STYLE } from './home-nav-foot'
 import { useTip } from '@/lib/tip'
 import { usePicturesRail } from '@/components/Layout/pictures-rail-context'
@@ -740,6 +741,9 @@ export default function HomeSidebar({ tiles: tilesOn = false }: { tiles?: boolea
       </div>
 
       <SetupChecklist className={HOME_SETUP_SLOT_CLASS} />
+
+      {/* "Your 2026": an invitation, only while the server offers it. */}
+      <LookBackCard />
 
       {/* The row: the ⌘K field (the command palette's entry) and + (Add to
           Home). */}
