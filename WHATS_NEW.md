@@ -38,7 +38,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 ### Command line
 - **`k5 terminal read` takes an agent's name:** `k5 terminal read bee`, or `k5 terminal read bee/2` for one of its sidecars. `k5 read` stays as the short form.
 - **`k5 terminal write` says when a text didn't go in** and ends with an error.
-- **Fixed: on Windows, `k5` finds your home folder,** so `k5 admin-agent`, `k5 vault run` and the other commands named in 0.47.7's known issue run.
+- **Fixed: on Windows, `k5` finds your home folder,** so its commands no longer fail with "refused".
 
 ## 0.47.7 — Your agents' pictures at the side, Desktop mode, and your own sounds
 
