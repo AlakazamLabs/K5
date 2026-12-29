@@ -80,6 +80,64 @@ fn a_row_that_waits_already_hears_nothing_new() {
     }
 }
 
+/// The row knew of the question, by whatever way, and lost it while it stands.
+/// Bite: take what was told for good.
+#[test]
+fn a_question_the_row_lost_is_told_again() {
+    for by_screen in [true, false] {
+        let mut l = Looks::default();
+        let knew = Agent { waits: true, by_screen, ..agent(None) };
+        assert_eq!((l.look(&knew, Some(7), T), l.look(&knew, Some(7), T + 2_000)), (None, None));
+        let lost = agent(None);
+        assert_eq!(l.look(&lost, Some(7), T + 4_000), None, "it may just have been answered");
+        assert_eq!(l.due(&lost), Some(T + 4_000 + STANDS_MS));
+        assert_eq!(l.look(&lost, Some(7), T + 4_000 + STANDS_MS), Some(Says::Asks(T + 4_000)), "{by_screen}");
+    }
+}
+
+/// A row that loses it over and over: three times more, each later than the one
+/// before, and then never. An answer that takes a moment to leave the screen
+/// rings nobody. Bite: start with the first wait each time.
+#[test]
+fn one_question_rings_only_so_often() {
+    let mut l = Looks::default();
+    let step = LOOK_EVERY.as_millis() as i64;
+    let (mut waits, mut rang) = (false, Vec::new());
+    for i in 0..(24 * 60 * 60_000 / step) {
+        let at = T + i * step;
+        // Told, and at the next look something has taken it away again.
+        let asks = l.look(&Agent { waits, by_screen: waits, ..agent(None) }, Some(7), at);
+        waits = asks.is_some();
+        rang.extend(asks.map(|_| at - T));
+    }
+    assert_eq!(rang.len(), 1 + AGAIN_MS.len(), "a day of it: {rang:?}");
+    let gaps: Vec<i64> = rang.windows(2).map(|w| w[1] - w[0]).collect();
+    assert!(gaps.iter().zip(AGAIN_MS).all(|(g, w)| (w..w + 4 * step).contains(g)), "{gaps:?}");
+
+    let mut l = Looks::default();
+    l.look(&Agent { waits: true, ..agent(None) }, Some(7), T);
+    // Answered: the row goes on at once, the screen 4 seconds later.
+    assert!((1..=2).all(|i| l.look(&agent(None), Some(7), T + i * step).is_none()));
+    assert!((3..9).all(|i| l.look(&agent(None), None, T + i * step).is_none()));
+}
+
+/// The same on a real terminal, as Codex 0.177.3 did it: its title says that it
+/// asks, and then its transcript is found, whose turn began before that.
+#[test]
+fn a_transcript_found_late_takes_no_question_away() {
+    let _db = k2_core::db::scoped_for_test();
+    let mut rig = Rig::start("codex");
+    let mut l = Looks::default();
+    rig.scene("rm");
+    activity_store::apply_title(&rig.id(), TitleSignal::Permission);
+    let at = over(&mut l, &rig, T, 2);
+    assert_eq!(display(&rig), "waiting");
+    activity_store::apply(&rig.id(), Evidence::Transcript(k2_core::activity::TranscriptSignal::TurnStart { thread_addr: None }));
+    assert_ne!(display(&rig), "waiting", "the row took the old turn for a new one");
+    over(&mut l, &rig, at, 8);
+    assert_eq!(display(&rig), "waiting", "it still asks:\n{}", rig.screen());
+}
+
 /// Bite: leave out `typed_at`.
 #[test]
 fn who_types_there_has_seen_it_until_they_leave() {

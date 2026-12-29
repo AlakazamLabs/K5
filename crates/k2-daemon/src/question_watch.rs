@@ -45,6 +45,11 @@ pub(crate) const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// How long the same question stands before the row says so.
 pub(crate) const STANDS_MS: i64 = 5_000;
 
+/// The same for a question that the row lost while it stands: the first, the
+/// second and the third time. After that the row isn't told of it again, so
+/// that nothing can make one question ring for ever.
+const AGAIN_MS: [i64; 3] = [STANDS_MS, 60_000, 10 * 60_000];
+
 /// The same where a person has typed around it, from their last key on.
 pub(crate) const LEFT_MS: i64 = 60_000;
 
@@ -91,6 +96,16 @@ struct Seen {
     told: bool,
     /// Not there on the last look.
     gone: bool,
+    /// How long it has to stand from `since` on.
+    stands: i64,
+    /// How often the row lost it.
+    lost: usize,
+}
+
+impl Seen {
+    fn new(key: u64, since: i64, told: bool) -> Seen {
+        Seen { key, since, told, gone: false, stands: STANDS_MS, lost: 0 }
+    }
 }
 
 /// What the row is to hear.
@@ -108,7 +123,7 @@ impl Looks {
     fn look(&mut self, a: &Agent, shown: Option<u64>, now: i64) -> Option<Says> {
         let Some(key) = shown else {
             // One look may fall between two pictures.
-            let known = || Seen { key: 0, since: now, told: false, gone: false };
+            let known = || Seen::new(0, now, false);
             match self.0.get_mut(&a.session) {
                 Some(seen) if !seen.gone => seen.gone = true,
                 None if a.by_screen => self.0.entry(a.session.clone()).or_insert_with(known).gone = true,
@@ -121,17 +136,25 @@ impl Looks {
         };
         // A row that waits already when it is first seen waits for this one: a
         // message was held at it, or it was asked before a restart.
-        let first = || Seen { key, since: now, told: a.waits, gone: false };
+        let first = || Seen::new(key, now, a.waits);
         let seen = self.0.entry(a.session.clone()).or_insert_with(first);
         if seen.key != key {
-            *seen = Seen { key, since: now, told: false, gone: false };
+            *seen = Seen::new(key, now, false);
         }
         seen.gone = false;
+        // It still stands and the row waits no more: something older was read
+        // late (a transcript that is found only now), or somebody else's work
+        // counted. It is told again, once it has stood for its time from here.
+        if seen.told && !a.waits {
+            let Some(stands) = AGAIN_MS.get(seen.lost) else { return None };
+            (seen.since, seen.told, seen.stands) = (now, false, *stands);
+            seen.lost += 1;
+        }
         // An event told of it: that row knows better than this look.
         if a.waits && !a.by_screen {
             seen.told = true;
         }
-        if seen.told || now < stands_at(seen.since, a.typed_at) {
+        if seen.told || now < stands_at(seen, a.typed_at) {
             return None;
         }
         seen.told = true;
@@ -147,14 +170,15 @@ impl Looks {
         if seen.gone {
             return Some(0);
         }
-        (!seen.told).then(|| stands_at(seen.since, a.typed_at))
+        (!seen.told).then(|| stands_at(seen, a.typed_at))
     }
 }
 
-/// From when on the question seen since `since` counts.
-fn stands_at(since: i64, typed_at: Option<i64>) -> i64 {
+/// From when on the question `seen` counts.
+fn stands_at(seen: &Seen, typed_at: Option<i64>) -> i64 {
+    let since = seen.since;
     let around = typed_at.filter(|t| *t >= since - TYPED_BEFORE_MS);
-    around.map_or(since + STANDS_MS, |t| t.max(since) + LEFT_MS)
+    around.map_or(since + seen.stands, |t| t.max(since) + seen.stands.max(LEFT_MS))
 }
 
 /// There is an agent, a terminal printed something, or a row changed. Costs a
