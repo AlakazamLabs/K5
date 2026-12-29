@@ -46,7 +46,7 @@ CLOSED = [
     "scripts/linux-sums.sh|--jq '.assets[].name'|not found waits and asks again",
     "scripts/linux-sums.sh|! cut -f1 \"$listing\" | grep -qxF \"$name\"|not found is a missing file: the check fails",
     "scripts/linux-sums.sh|! cut -f1 \"$listing\" | grep -qxF \"$SUMS_NAME\"|not found is a missing file: the check fails",
-    "scripts/publish-web-bundles.sh|! printf '%s' \"$ver\"|not found stops",
+    "scripts/publish-web-bundles.sh|! printf '%s' \"$ver\"|" + ONE,
     "scripts/release-promote.sh|if printf '%s\\n' \"$VERSION\"|" + ONE,
     "scripts/release-promote.sh|has_asset() {|each caller stops on not found",
     "scripts/release-promote.sh|printf ' %s ' $group|" + ONE,
@@ -86,6 +86,10 @@ for cmd, want in [
         sys.exit(f"found-stays-found: the lint itself: {cmd!r} should be {'open' if want else 'closed'}")
 assert not list(places("grep -q X <<<\"$text\"\n# a | grep -q b")), "the lint itself"
 
+def places_of(entry):
+    m = re.search(r"\((\d+) places\)$", entry)
+    return int(m.group(1)) if m else 1
+
 used, bad, n = {}, [], 0
 for f in sorted({p for g in FILES for p in glob.glob(os.path.join(root, g))}):
     name = os.path.relpath(f, root)
@@ -94,16 +98,15 @@ for f in sorted({p for g in FILES for p in glob.glob(os.path.join(root, g))}):
         if not is_open(cmd):
             continue
         hit = next((c for c in CLOSED if c.split("|", 1)[0] == name and c.split("|", 1)[1].rsplit("|", 1)[0] in cmd), None)
-        places_of = int((re.search(r"\((\d+) places\)$", hit or "") or [0, 1])[1])
-        if hit and used.get(hit, 0) < places_of:
+        if hit and used.get(hit, 0) < places_of(hit):
             used[hit] = used.get(hit, 0) + 1
         else:
             bad.append(f"{name}:{line}: {cmd[:150]}")
 for b in bad:
     print(f"  FAIL: {b}\n        found can read as not found here: grep -q … <<<\"$text\", or a line in CLOSED that says why it stops", file=sys.stderr)
 for c in CLOSED:
-    if c not in used:
-        print(f"  FAIL: CLOSED names a place that is gone: {c}", file=sys.stderr)
+    if used.get(c, 0) != places_of(c):
+        print(f"  FAIL: CLOSED names {places_of(c)} place(s), there are {used.get(c, 0)}: {c}", file=sys.stderr)
         bad.append(c)
 print(f"  {n} places, {len(CLOSED)} closed by reason, {len(bad)} open")
 sys.exit(1 if bad else 0)
