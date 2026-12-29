@@ -200,8 +200,12 @@ function blockText(c: Ctx, text: string, x: number, y: number, high: number, max
   return shape.w * u
 }
 
+/** Beside the title the first agent is always red: it stands out on the hero. */
+const TITLE_RED = '#FA3647'
+
 interface StickerLook {
-  line?: string
+  /** Another colour than the figure's own. */
+  colour?: string
   /** The outline in blocks. */
   thick: number
   shadow?: number
@@ -234,11 +238,11 @@ function drawSticker(c: Ctx, figure: number, p: Spot, o: StickerLook): void {
     c.restore()
   }
   if (o.thick > 0) {
-    c.strokeStyle = o.line ?? INK
+    c.strokeStyle = INK
     c.lineWidth = o.thick * 2
     c.stroke(f.edge)
   }
-  c.fillStyle = colourOf(figure)
+  c.fillStyle = o.colour ?? colourOf(figure)
   c.fill(f.fill)
   c.fillStyle = INK
   f.eyes.forEach(([x, y, w, h], k) => {
@@ -510,9 +514,7 @@ export function drawBoard(c: Ctx, doc: LookBackDoc, look: PictureLook, form: For
     const [ty, th] = [hero.y + pad + 60, 112]
     const mark = !board.crew && doc.agents.length > 0
     if (mark) {
-      const figure = doc.agents[0].figure
-      const near = ['#F0A417', '#FF7A3D', '#F26B21'].includes(colourOf(figure))
-      drawSticker(c, figure, { x: hx + 52, y: ty + th, s: 100 }, { line: near ? CREAM : INK, thick: 0.6, lookX: 0.8 })
+      drawSticker(c, doc.agents[0].figure, { x: hx + 52, y: ty + th, s: 100 }, { colour: TITLE_RED, thick: 0.6, lookX: 0.8 })
     }
     blockText(c, board.title, hx + (mark ? 118 : 0), ty, th, hw - (mark ? 118 : 0), INK, 1.4)
     label(c, board.say, hx, ty + th + 50, 34, INK, hw)

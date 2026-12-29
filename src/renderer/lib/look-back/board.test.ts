@@ -301,6 +301,22 @@ describe('what the board tells', () => {
       }
     }
   })
+  it('shows the first agent red beside the title, whoever it is', () => {
+    const own = new Set(Array.from({ length: 12 }, (_, i) => colourOf(i)))
+    const seen = new Set<number>()
+    for (let k = 0; k < 40; k++) {
+      const raw = lookBackSample({ agents: 1 })
+      const doc = parseLookBack({ ...raw, agents: (raw.agents as object[]).map((a) => ({ ...a, id: `front${k}` })) })
+      if (!doc) throw new Error('the sample was not read')
+      seen.add(doc.agents[0].figure)
+      const r = recorder()
+      drawBoard(r.c, doc, LOOK, 'tall')
+      // Its body is the only thing on this board in an agent's colour.
+      const bodies = r.orders.filter((o) => o.startsWith('fill [')).map((o) => o.split(' ').at(-2) ?? '').filter((c) => own.has(c))
+      expect(bodies, `front${k}`).toEqual(['#FA3647'])
+    }
+    expect(seen.size).toBeGreaterThan(8)
+  })
   it('says since when, from the days of what is on it', () => {
     expect(boardOf(year(), 'tall').since).toBe('Counted since September 16, some of it only since October 12')
     expect(boardOf(year({ member: true }), 'tall').since).toBe('Counted since October 11')
@@ -447,7 +463,13 @@ describe('whose figure it is', () => {
     const { agents } = year({ agents: 60 })
     expect(new Set(agents.map((a) => a.figure)).size).toBe(60)
     for (let k = 0; k < 60; k += 12) expect(new Set(agents.slice(k, k + 12).map((a) => a.figure % 12)).size).toBe(12)
-    expect(new Set(agents.slice(0, 12).map((a) => colourOf(a.figure))).size).toBe(12)
+    const colours = agents.slice(0, 12).map((a) => colourOf(a.figure))
+    expect(new Set(colours).size).toBe(12)
+    // Bright, every one: no brown and no grey.
+    for (const colour of colours) {
+      const [r, g, b] = [1, 3, 5].map((k) => parseInt(colour.slice(k, k + 2), 16))
+      expect((Math.max(r, g, b) - Math.min(r, g, b)) / Math.max(r, g, b), colour).toBeGreaterThan(0.6)
+    }
   })
   it('stays the same when somebody new is after it, or a place further down is empty', () => {
     const figures = (n: number): number[] => year({ agents: n }).agents.map((a) => a.figure)

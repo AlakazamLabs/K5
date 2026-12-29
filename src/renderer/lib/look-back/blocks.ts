@@ -214,7 +214,8 @@ const FIGURES: Figure[] = [
   // Periscope
   { rows: ['0000001110', '0000001010', '0000001000', '1111111110', '1111111110', '1111111110', '1111111110', '1111111110', '0110000110', '0110000110'], eyes: [[2, 5, 1, 1], [5, 5, 1, 1]] },
 ]
-const COLOURS = ['#FA3647', '#2F6BFF', '#F0A417', '#12A37F', '#8B5CF6', '#FF7A3D', '#0FA3C7', '#E5488F', '#7BB526', '#5563F0', '#F26B21', '#B98A5A']
+/** Bright ones only: no brown, no grey. */
+const COLOURS = ['#2F6BFF', '#C23BE0', '#F0A417', '#12A37F', '#8B5CF6', '#FF7A3D', '#0FA3C7', '#E5488F', '#7BB526', '#5563F0', '#F26B21', '#FA3647']
 const ROUND = FIGURES.length
 
 /** The colour of figure `i`: twelve figures in one colour each,
