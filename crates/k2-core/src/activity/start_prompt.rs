@@ -396,6 +396,16 @@ const ASKS: &[Ask] = &[
         foot: &["click to copy sign-in url", "show full url", "hide full url", "waiting for approval"],
         ends: Ends::Row(&["ctrl+q"]),
     },
+    // Its choices have no mark, only their keys: told apart by its words.
+    Ask {
+        id: "grok.folder_trust",
+        harness: "grok",
+        kind: Kind::FolderTrust,
+        says: &["do you trust the contents of this directory?", "posing security risks"],
+        options: &[],
+        foot: &["yes, proceed", "no, quit"],
+        ends: Ends::Row(&["grok build"]),
+    },
     Ask {
         id: "cursor.sign_in",
         harness: "cursor",

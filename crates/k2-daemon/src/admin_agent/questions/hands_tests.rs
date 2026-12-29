@@ -231,7 +231,7 @@ fn trust_only_in_the_agents_own_folder() {
     // Gemini names no path, only the folder's last word.
     let gemini: Vec<String> = shot!("gemini-0.70.0-folder-trust").lines().map(str::to_string).collect();
     assert!(matches!(whose("gemini", &gemini, Some(own), false), Whose::Persons(_)));
-    for (h, s) in [("claude", shot!("claude-2.1.353-sign-in")), ("codex", shot!("codex-0.177.3-sign-in")), ("grok", shot!("grok-1.0.116-sign-in")), ("claude", shot!("claude-2.1.353-api-key")), ("claude", shot!("claude-2.1.353-bypass")), ("agy", shot!("agy-1.6.1-terms"))] {
+    for (h, s) in [("claude", shot!("claude-2.1.353-sign-in")), ("codex", shot!("codex-0.177.3-sign-in")), ("grok", shot!("grok-1.0.116-sign-in")), ("claude", shot!("claude-2.1.353-api-key")), ("claude", shot!("claude-2.1.353-bypass")), ("agy", shot!("agy-1.6.1-terms")), ("grok", shot!("grok-1.0.122-folder-trust"))] {
         let rows: Vec<String> = s.lines().map(str::to_string).collect();
         assert!(matches!(whose(h, &rows, Some(own), false), Whose::Persons(_)), "{h}:\n{s}");
     }

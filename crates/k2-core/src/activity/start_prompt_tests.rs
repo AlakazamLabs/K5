@@ -39,6 +39,7 @@ const ASKING: &[Asking] = &[
     ("agy", shot!("agy-1.6.1-folder-trust"), Kind::FolderTrust, 2, Some(0)),
     ("agy", shot!("agy-1.6.1-settings-error"), Kind::Settings, 3, Some(0)),
     ("grok", shot!("grok-1.0.116-sign-in"), Kind::SignIn, 0, None),
+    ("grok", shot!("grok-1.0.122-folder-trust"), Kind::FolderTrust, 0, None),
     ("cursor", shot!("cursor-2026.12.15-sign-in"), Kind::SignIn, 0, None),
     ("cursor", shot!("cursor-2026.12.15-sign-in-link"), Kind::SignIn, 0, None),
 ];
