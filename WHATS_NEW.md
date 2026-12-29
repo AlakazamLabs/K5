@@ -18,7 +18,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **The cursor stays in the box you're typing in** when a ticket loads, a file finishes uploading or an agent's terminal opens in Needs you.
 - **An uploaded file goes to the agent it was dropped for.**
 - **An open file follows what others save.** When an agent saves the file you have open and you haven't changed it, the tab shows the new text.
-- **Closing the app shows its question about running agents on top,** also with Needs you open.
+- **K5's question about running agents lies on top** when you close a window, also with Needs you open.
 - **A Linux server's virtual desktop has a plain background** with the logo in the middle. A desktop you've set up yourself stays as it is.
 - **Fixed: on Windows, New Window and opening a ticket in its own window** no longer freeze the app.
 - **Known issue, as in 0.47.7:** if you quit K5 with Cmd+Q, or close an extra window with its red button, K5 doesn't ask about text you haven't saved. Save it first. Cmd+Q doesn't save a running timer's time either: stop the timer first.
@@ -27,14 +27,15 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **Your Admin Agent hears when an agent it looks after stops to ask something,** in Claude, Codex, Gemini or Grok, if you've turned on "Answer other agents' questions for me". It's told to leave passwords, sign-ins and payments to you, and K5 refuses the ones it recognises.
 
 ### Messages and calls
-- **Links in a mail are listed below it with their full address.** Click one to open it in your own browser, or copy its address. If a link's text names one site and it leads to another, the list says so.
+- **Links in an HTML mail are listed below it with their full address.** Click one to open it in your own browser, or copy its address. If a link's text names one site and it leads to another, the list says so.
 - **Messages to agents on another server carry the name of whoever sent them.**
 - **Voice rooms keep up after a longer outage.** While a server doesn't answer, K5 asks again once a minute, and at once when your connection is back or you return to the window.
 
 ### Apps
 - **Guests of an App see the conversation;** K5's own notes stay with the people of the server.
 - **Clearer messages when an App is packed.** `k5 app build` and `k5 app deploy` name the file or link they can't take and, for a link, where it leads. If an App doesn't start for that reason, its message says how to fix it.
-- **App requests say in full what they ask for.** Each card lists by name every address and service it covers, and "Allow all" covers the requests the card shows. When an agent asks for more, a new card takes the place of the old one.
+- **App requests say in full what they ask for.** App Approvals in Settings lists by name every address and service a request covers, and the card in the Thread links there for whoever may approve it. "Allow all" covers the requests the card shows. When an agent asks for more, a new card takes the place of the old one.
+- **Known issue, as in 0.47.7:** on macOS 15, an App can't be built from a folder. It works on macOS 26 and later.
 
 ### Command line
 - **`k5 terminal read` takes an agent's name:** `k5 terminal read bee`, or `k5 terminal read bee/2` for one of its sidecars. `k5 read` stays as the short form.
