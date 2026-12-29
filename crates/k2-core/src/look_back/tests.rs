@@ -897,6 +897,58 @@ fn the_year_ends_where_the_person_lives() {
     }
 }
 
+/// The hours a person writes in: their messages and nothing else, by the clock
+/// of the zone that was asked for.
+#[test]
+fn the_hours_of_a_persons_messages_go_by_the_zone_asked_for() {
+    let s = Server::new();
+    let ada = s.login("ada", Role::Member, "2026-01-01");
+    s.login("bo", Role::Owner, "2026-01-01");
+    s.agent("a");
+    // Three at 06:30 and three at 20:10 UTC, one of those by command line.
+    let (early, late) = (at("2026-11-20", "06:30"), at("2026-11-20", "20:10"));
+    for i in 0..3 {
+        s.wrote(user("ada"), "a", early + i);
+    }
+    for i in 0..2 {
+        s.wrote(user("ada"), "a", late + i);
+    }
+    s.sent("owner", "user:ada", None, "a", late);
+    // Not hers, or no message: other writers at 03:00, her answers at 09:00.
+    let (others, answers) = (at("2026-11-20", "03:00"), at("2026-11-20", "09:00"));
+    for by in [user("bo"), PostAuthor::owner(), PostAuthor::agent("a"), PostAuthor::guest("ada")] {
+        s.wrote(by, "a", others);
+    }
+    s.sent("owner", "user:bo", None, "a", others);
+    s.card("a", user("ada"), others, answers, "answered");
+    s.sql(
+        "INSERT INTO feedback (id, project_id, agent_name, title, status, created_at, updated_at, answered_at) VALUES ('tk', 'a', 'a', 't', 'answered', ?1, ?1, ?2)",
+        params![others, answers],
+    );
+    let d = s.doc(Some(user("ada")), answers);
+    s.line("ticket:tk", d);
+
+    for (tz, early, late, first) in [
+        (chrono_tz::UTC, 6, 20, "2026-11-20"),
+        // West: 22:30 the evening before, and 12:10.
+        (LA, 22, 12, "2026-11-19"),
+        // East: 15:30, and 05:10 the next morning.
+        (chrono_tz::Asia::Tokyo, 15, 5, "2026-11-20"),
+        // East by a quarter hour: 12:15, and 01:55 the next morning.
+        (chrono_tz::Asia::Kathmandu, 12, 1, "2026-11-20"),
+    ] {
+        let v = year(&ada, tz, false);
+        let you = &v["scenes"]["you"];
+        let mut hours = [0; 24];
+        hours[early] = 3;
+        hours[late] = 3;
+        assert_eq!(you["hours"], serde_json::json!(hours), "{tz}: {v:#}");
+        assert_eq!((&you["messages"], &you["first"]), (&6.into(), &first.into()), "{tz}");
+        let sum: i64 = you["hours"].as_array().expect("hours").iter().filter_map(Value::as_i64).sum();
+        assert_eq!(you["messages"], sum, "{tz}: every message has its hour");
+    }
+}
+
 #[test]
 fn growth_counts_the_first_contact_and_says_when_records_begin() {
     let s = Server::new();
