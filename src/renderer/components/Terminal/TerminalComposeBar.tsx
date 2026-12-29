@@ -26,6 +26,7 @@ import { useRoom, useRoomProjects } from '@/components/Room/RoomContext'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { leaveComposeHandoff, takeComposeHandoff } from './composeHandoff'
 import { createPortal } from 'react-dom'
+import { onSignInMark, signInMark } from '@/lib/press'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { composeDropNotTakenMessage, filesFromDataTransfer } from '@/lib/external-drop-router'
 import { toBoxOf } from '@/lib/compose-kept'
@@ -1203,6 +1204,8 @@ export function TerminalComposeBar({
   // A waiting send's words as they were at Enter: they are what goes once
   // the address comes, never what the box holds by then (half typed).
   const queuedTextRef = useRef<string | null>(null)
+  // Where the sign-ins on the box's OWN server (its room's) stood at Enter.
+  const queuedMarkRef = useRef('')
   const send = useCallback(async (opts?: { queued: string }) => {
     const raw = opts ? opts.queued : draft
     const text = raw.trim()
@@ -1223,6 +1226,7 @@ export function TerminalComposeBar({
         setThreadAddrError(null)
         setAddrWaitGaveUp(false)
         queuedTextRef.current = raw
+        queuedMarkRef.current = signInMark(scope)
         setQueued(true)
         sessionChrome?.retryOverlayAddr?.()
         return
@@ -1373,9 +1377,22 @@ export function TerminalComposeBar({
       return
     }
     if (!threadAddr.trim()) return
+    // It stays with its writer: after any other sign-in it is sent by hand.
+    if (signInMark(scope) !== queuedMarkRef.current) {
+      setQueued(false)
+      return
+    }
     const words = queuedTextRef.current
     void sendRef.current(words === null ? undefined : { queued: words })
-  }, [queued, queuedEmpty, threadAddr])
+  }, [queued, queuedEmpty, threadAddr, scope])
+
+  // And the waiting is over as soon as that login ends; the words stay.
+  useEffect(() => {
+    if (!queued) return
+    return onSignInMark(() => {
+      if (signInMark(scope) !== queuedMarkRef.current) setQueued(false)
+    })
+  }, [queued, scope])
 
   // Never wait forever: no address in THREAD_ADDR_WAIT_MS, the send stops
   // waiting and the bar says why. The draft stays; Try again asks again.

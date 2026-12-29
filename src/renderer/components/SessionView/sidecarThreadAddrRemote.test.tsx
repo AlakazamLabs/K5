@@ -81,7 +81,7 @@ function renderRemote(): void {
     tabs: {},
     // A remote server is one saved on this computer: the Thread outbox sends
     // only to a server with a saved login (threadOutbox.ts scopeLogin).
-    scope: { ...fakeScope(HOST, { remote: true }), connectHost: () => ({ hostname: HOST, username: 'owner' }) as unknown as ConnectHost },
+    scope: { ...fakeScope(HOST, { remote: true }), connectHost: () => ({ hostname: HOST, username: 'owner', token: 'made-up' }) as unknown as ConnectHost },
     isPrimary: false,
     localCommands: false,
     projects: [{ id: 'p-builder', name: 'builder', path: WS } as unknown as ProjectWithWorkspaces],
