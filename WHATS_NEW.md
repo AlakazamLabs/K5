@@ -3,6 +3,42 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
+## 0.47.8-rc.1 — Test release
+
+- **The first test release of 0.47.8,** for trying it before everyone else. It has everything listed under 0.47.8 below.
+
+## 0.47.8 — Your look back at 2026
+
+### Your 2026
+- **Your 2026, if you'd like to see it.** Home invites you to look back on your year with your agents. Say "No thanks" and the invitation is gone on all your devices.
+- **It's only yours.** It's counted on your own server when you ask for it. Only you see it, and it stays there. Some counts begin in the autumn, and each one says since when.
+- **At the end there's a picture you can save.** Your agents' names stay out of it unless you add them.
+
+### In the app
+- **The cursor stays in the box you're typing in** when a ticket loads, a file finishes uploading or an agent's terminal opens in Needs you.
+- **An uploaded file goes to the agent it was dropped for.**
+- **An open file follows what others save.** When an agent saves the file you have open and you haven't changed it, the tab shows the new text.
+- **Closing the app shows its question about running agents on top,** also with Needs you open.
+- **A Linux server's virtual desktop has a plain background** with the logo in the middle. A desktop you've set up yourself stays as it is.
+
+### Your agents
+- **Your Admin Agent hears when an agent it looks after stops to ask something,** in Claude, Codex, Gemini or Grok, if you've turned on "Answer other agents' questions for me". It's told to leave passwords, sign-ins and payments to you, and K5 refuses the ones it recognises.
+
+### Messages and calls
+- **Links in a mail are listed below it with their full address.** Click one to open it in your own browser, or copy its address. If a link's text names one site and it leads to another, the list says so.
+- **Messages to agents on another server carry the name of whoever sent them.**
+- **Voice rooms keep up after a longer outage.** While a server doesn't answer, K5 asks again once a minute, and at once when your connection is back or you return to the window.
+
+### Apps
+- **Guests of an App see the conversation;** K5's own notes stay with the people of the server.
+- **Clearer messages when an App is packed.** `k5 app build` and `k5 app deploy` name the file or link they can't take and, for a link, where it leads. If an App doesn't start for that reason, its message says how to fix it.
+- **App requests say in full what they ask for.** Each card lists by name every address and service it covers, and "Allow all" covers the requests the card shows. When an agent asks for more, a new card takes the place of the old one.
+
+### Command line
+- **`k5 terminal read` takes an agent's name:** `k5 terminal read bee`, or `k5 terminal read bee/2` for one of its sidecars. `k5 read` stays as the short form.
+- **`k5 terminal write` says when a text didn't go in** and ends with an error.
+- **Fixed: on Windows, `k5` finds your home folder,** so `k5 admin-agent`, `k5 vault run` and the other commands named in 0.47.7's known issue run.
+
 ## 0.47.7 — Your agents' pictures at the side, Desktop mode, and your own sounds
 
 This version contains security fixes. Updating is recommended.
