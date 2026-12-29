@@ -2230,7 +2230,7 @@ mod tests {
             "\"root_asset\":\"k2-root-helper-linux-x86_64\"",
             "\"root_asset\":\"k2-root-helper-linux-aarch64\"",
             "-p k2-root-helper",
-            "gh release upload \"$TAG\" scripts/install-mail-helper.sh scripts/install-root-helper.sh --clobber",
+            "release-tag-files.sh add --same-bytes \"$TAG\" scripts/install-mail-helper.sh scripts/install-root-helper.sh",
         ] {
             assert!(
                 workflow.contains(asset),
