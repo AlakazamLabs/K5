@@ -8,7 +8,7 @@
 import { CREAM, FACE, INK, canSpell, colourOf, drawLabel, figureOf, fillShape, headOf, wordShape, type Ctx } from './blocks'
 import { loud, type BrandLook } from './brand-tone'
 import type { LookBackDoc } from './doc'
-import { countedSince, hourOfMost, shownName, yearFacts, yearTitle, type Fact } from './words'
+import { countedSince, formatCount, hourOfMost, shownName, yearFacts, yearTitle, type Fact } from './words'
 
 export type Form = 'tall' | 'wide'
 export const FORMS: Record<Form, { w: number; h: number }> = { tall: { w: 900, h: 1550 }, wide: { w: 1600, h: 900 } }
@@ -30,7 +30,9 @@ export interface Tile extends Box {
   fact: Fact
   skin: Skin
   /** The little drawing at its right. */
-  draw: 'hours' | 'pair' | 'apps' | null
+  draw: 'hours' | 'pair' | 'apps' | 'sites' | null
+  /** One of three in a row: one drawing, and a long line in two. */
+  slim: boolean
 }
 export interface Board {
   form: Form
@@ -51,23 +53,23 @@ const LILAC: Skin = ['#CBB8FF', '#1D0F4A']
 const GREEN: Skin = ['#17A673', '#04241A']
 const SKY: Skin = ['#A9DCFF', '#06233A']
 const RED: Skin = ['#D5203A', '#FFF6EC']
+const ROSE: Skin = ['#FFB5C9', '#3D0A20']
 const PAPER: Skin = ['#FFF1D6', INK]
-/** The most Apps drawn one by one. */
-const MOST_APPS = 12
 
 const sizes = (form: Form): { edge: number; pad: number; band: number; cap: number } => (form === 'tall' ? { edge: 18, pad: 38, band: 92, cap: 45 } : { edge: 16, pad: 34, band: 72, cap: 36 })
 
 /** What stands where. With little to tell there are fewer tiles, and those
  *  that are left share the room: no hole, and no number that wasn't sent. */
 export function boardOf(doc: LookBackDoc, form: Form): Board {
-  const { night, talk, shipped } = doc.scenes
+  const { night, talk } = doc.scenes
   const { w, h } = FORMS[form]
   const { edge, band } = sizes(form)
   const title = yearTitle(doc)
   const facts = yearFacts(doc)
   const earned = facts.find((f) => f.key === title.by)
   // What earned the title is said in the hero, not twice.
-  const left = facts.filter((f) => f !== earned)
+  const left = facts.filter((f) => f !== earned && !(title.by === 'shipped' && f.key === 'sites'))
+  const both = left.some((f) => f.key === 'shipped') && left.some((f) => f.key === 'sites')
   const take = (...keys: Array<Fact['key']>): Fact | undefined => {
     const k = keys.map((key) => left.findIndex((f) => f.key === key)).find((i) => i >= 0) ?? 0
     return left.splice(k, 1)[0]
@@ -79,11 +81,13 @@ export function boardOf(doc: LookBackDoc, form: Form): Board {
     const r = [a, b].flatMap((fact, k) => (fact ? [{ fact, skin: skins[k] }] : []))
     if (r.length > 0) rows.push(r)
   }
-  row(take('night', 'shipped', 'together'), take('together', 'shipped', 'days'), [BLUE, LILAC])
+  // Apps and sites have a tile each, beside the share after hours when that is one.
+  if (both) rows.push(left.filter((f) => f.key === 'night' || f.key === 'shipped' || f.key === 'sites').map(({ key }) => ({ fact: take(key) as Fact, skin: key === 'night' ? BLUE : key === 'shipped' ? LILAC : ROSE })))
+  else row(take('night', 'shipped', 'sites', 'together'), take('together', 'shipped', 'sites', 'days'), [BLUE, LILAC])
   const most = hourOfMost(doc)
   if (most) rows.push([{ fact: most, skin: GREEN }])
-  row(take('you'), take('asked', 'shipped', 'days'), [SKY, RED])
-  const last = between ?? take('shipped', 'days')
+  row(take('you'), take('asked', 'shipped', 'sites', 'days'), [SKY, RED])
+  const last = between ?? take('shipped', 'sites', 'together', 'days')
   if (last) rows.push([{ fact: last, skin: PAPER }])
   if (form === 'wide' && rows.length === 1) rows = rows[0].map((one) => [one])
 
@@ -100,12 +104,13 @@ export function boardOf(doc: LookBackDoc, form: Form): Board {
   const known = (id: string | undefined): boolean => doc.agents.some((a) => a.id === id)
   const pair = known(talk?.busiest?.a) && known(talk?.busiest?.b)
   const tiles = rows.flatMap((r, k) => {
-    // The first pair is uneven: its left number has the longer line.
-    const first = r.length === 1 ? wide : ((wide - GAP) / 2) * (k === 0 ? 1.12 : 1)
+    // Uneven where the left number has the longer line.
+    const widths = r.length === 1 ? [1] : r.length === 3 ? [0.36, 0.32, 0.32] : k === 0 && !both ? [0.56, 0.44] : [0.5, 0.5]
+    const room = wide - GAP * (r.length - 1)
     return r.map(({ fact, skin }, i): Tile => {
-      const box = { x: i === 0 ? from.x : from.x + first + GAP, y: from.y + k * (high + GAP), w: i === 0 ? first : wide - first - GAP, h: high }
-      const draw = fact.key === 'hour' ? 'hours' : fact.key === 'talk' && pair && r.length === 1 ? 'pair' : fact.key === 'shipped' && !fact.also && (shipped?.apps ?? 0) > 0 && (shipped?.apps ?? 0) <= MOST_APPS ? 'apps' : null
-      return { ...box, fact, skin, draw }
+      const box = { x: from.x + widths.slice(0, i).reduce((a, b) => a + b * room + GAP, 0), y: from.y + k * (high + GAP), w: widths[i] * room, h: high }
+      const draw = fact.key === 'hour' ? 'hours' : fact.key === 'talk' && pair && r.length === 1 ? 'pair' : fact.key === 'shipped' ? 'apps' : fact.key === 'sites' ? 'sites' : null
+      return { ...box, fact, skin, draw, slim: r.length === 3 }
     })
   })
   // The chart's day is among them: its share after hours is a tile or the title.
@@ -325,31 +330,86 @@ function drawDay(c: Ctx, doc: LookBackDoc, b: Box, t: number): void {
   })
 }
 
+/** An App: a window. */
+function drawWindow(c: Ctx, x: number, y: number, u: number, ink: string, ground: string): void {
+  c.fillStyle = ink
+  c.fillRect(x, y, 7 * u, 5 * u)
+  c.fillStyle = ground
+  c.fillRect(x + u * 0.8, y + u * 1.7, 5.4 * u, 2.5 * u)
+}
+/** A site: a sheet with a folded corner and a line of text, like the large ones
+ *  where they went online. */
+function drawSheet(c: Ctx, x: number, y: number, u: number, ink: string, ground: string): void {
+  const cut = (by: number, fold: number): void => {
+    c.beginPath()
+    c.moveTo(x + by, y + by)
+    c.lineTo(x + 4.2 * u - fold, y + by)
+    c.lineTo(x + 4.2 * u - by, y + fold)
+    c.lineTo(x + 4.2 * u - by, y + 5 * u - by)
+    c.lineTo(x + by, y + 5 * u - by)
+    c.closePath()
+    c.fill()
+  }
+  c.fillStyle = ink
+  cut(0, 1.5 * u)
+  c.fillStyle = ground
+  cut(0.6 * u, 1.9 * u)
+  c.fillStyle = ink
+  c.beginPath()
+  c.moveTo(x + 2.5 * u, y)
+  c.lineTo(x + 2.5 * u, y + 1.7 * u)
+  c.lineTo(x + 4.2 * u, y + 1.7 * u)
+  c.closePath()
+  c.fill()
+  c.fillRect(x + 1.2 * u, y + 2.7 * u, 1.8 * u, 0.55 * u)
+}
+
+/** An App's window or a site's sheet, its right edge at `right`. */
+function drawIcon(c: Ctx, app: boolean, right: number, y: number, u: number, t: number, ink: string, ground: string): void {
+  if (t < 0.3) return
+  if (app) drawWindow(c, right - 7 * u, y, u, ink, ground)
+  else drawSheet(c, right - 4.2 * u, y, u, ink, ground)
+}
+
+/** One of three in a row: its number, one drawing beside it, its line. */
+function drawSlim(c: Ctx, doc: LookBackDoc, { fact, draw, skin: [ground, ink], ...tile }: Tile, t: number): void {
+  const pad = 26
+  const high = Math.min(tile.h * 0.5, 110)
+  const top = tile.y + (tile.h - high - 64) / 2
+  const [x, room] = [tile.x + pad, tile.w - pad * 2]
+  const line = (text: string, y: number, px: number): void => label(c, text, x, top + high + y, px, ink, room)
+  if (draw !== 'apps' && draw !== 'sites') {
+    blockText(c, fact.value, x, top, high, room, ink, 1.12)
+    // In two lines, broken where the first is as long as fits.
+    const words = fact.label.split(' ')
+    const cut = Math.ceil(words.length / 2)
+    line(words.slice(0, cut).join(' '), 34, 27)
+    line(words.slice(cut).join(' '), 64, 27)
+    return
+  }
+  // Both drawings are one size, from the longer of the two numbers; that number
+  // gets narrower before the drawing is too small to tell what it is.
+  const values = [doc.scenes.shipped?.apps ?? 0, doc.scenes.shipped?.pages ?? 0].map((n) => wordShape(formatCount(n)).w)
+  const free = room - 16 - (Math.max(...values) * high * 1.12) / 10
+  const u = Math.max(6.4, Math.min(12, free / 7))
+  blockText(c, fact.value, x, top, high, room - 16 - 7 * u, ink, 1.12)
+  drawIcon(c, draw === 'apps', x + room, top + (high - 5 * u) / 2, u, t, ink, ground)
+  line(fact.label, 48, 31)
+}
+
 function drawTile(c: Ctx, doc: LookBackDoc, tile: Tile, pad: number, names: boolean, t: number): void {
   const [ground, ink] = tile.skin
   const { fact, draw } = tile
   fillTile(c, tile, ground)
+  if (tile.slim) return drawSlim(c, doc, tile, t)
   const alone = draw === 'hours' || draw === 'pair'
   const high = Math.min(tile.h * 0.5, 150)
   const top = tile.y + (tile.h - high - 50) / 2
   const x = tile.x + pad
   const right = tile.x + tile.w - pad
-  if (fact.also) {
-    // Two numbers of one rank: as high as each other, their words as large.
-    const room = right - x
-    const from = x + room * 0.42
-    const [one, two] = [room * 0.36, room * 0.58]
-    c.font = `600 31px ${FACE}`
-    const px = Math.floor(31 * Math.min(1, one / c.measureText(fact.label).width, two / c.measureText(fact.also.label).width))
-    const wide = Math.min(high * 0.112, one / wordShape(fact.value).w, two / wordShape(fact.also.value).w)
-    for (const [text, word, at, max] of [[fact.value, fact.label, x, one], [fact.also.value, fact.also.label, from, two]] as const) {
-      const rise = Math.min(high / 10, wide * 1.45)
-      fillShape(c, wordShape(text), at, top + high - rise * 10, wide, rise, ink)
-      label(c, word, at, top + high + 44, px, ink, max)
-    }
-    return
-  }
-  blockText(c, fact.value, x, top, high, alone ? tile.w * 0.37 : tile.w - pad * 2, ink, fact.value.length <= 3 ? 1.12 : 1)
+  // One window, or one sheet, whatever the number.
+  const one = draw === 'apps' || draw === 'sites' ? Math.min(14, (high * 0.96) / 5) : 0
+  blockText(c, fact.value, x, top, high, alone ? tile.w * 0.37 : tile.w - pad * 2 - (one > 0 ? one * 7 + 20 : 0), ink, fact.value.length <= 3 ? 1.12 : 1)
   label(c, fact.label, x, top + high + 44, 31, ink, draw === 'hours' ? tile.w * 0.44 - pad - 12 : draw === 'pair' ? tile.w * 0.5 : tile.w - pad * 1.6)
 
   const hours = doc.scenes.you?.hours
@@ -364,20 +424,7 @@ function drawTile(c: Ctx, doc: LookBackDoc, tile: Tile, pad: number, names: bool
       c.fillRect(from + k * step, tile.y + 28 + room - bar, step - 4, bar)
     })
   }
-  if (draw === 'apps') {
-    // One small window for each.
-    const apps = doc.scenes.shipped?.apps ?? 0
-    const per = apps <= 4 ? Math.min(2, apps) : apps <= 9 ? 3 : 4
-    const u = Math.min((high * 0.98) / (Math.ceil(apps / per) * 6 - 1), Math.min(tile.w * 0.4, 190) / (per * 8 - 1))
-    for (let k = 0; k < apps; k++) {
-      if (t < 0.3 + k * 0.06) break
-      const [wx, wy] = [right - (per * 8 - 1) * u + (k % per) * 8 * u, top + Math.floor(k / per) * 6 * u]
-      c.fillStyle = ink
-      c.fillRect(wx, wy, 7 * u, 5 * u)
-      c.fillStyle = ground
-      c.fillRect(wx + u * 0.8, wy + u * 1.7, 5.4 * u, 2.5 * u)
-    }
-  }
+  if (one > 0) drawIcon(c, draw === 'apps', right, top + (high - 5 * one) / 2, one, t, ink, ground)
   const pair = doc.scenes.talk?.busiest
   if (draw === 'pair' && pair) {
     // The two that wrote to each other the most.

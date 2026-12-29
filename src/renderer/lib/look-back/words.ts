@@ -79,12 +79,10 @@ export function countedSince(days: string[]): string {
 
 /** One number of the year, in the person's own words. */
 export interface Fact {
-  key: 'you' | 'days' | 'hour' | 'talk' | 'asked' | 'night' | 'shipped' | 'together'
+  key: 'you' | 'days' | 'hour' | 'talk' | 'asked' | 'night' | 'shipped' | 'sites' | 'together'
   value: string
   label: string
   since: string
-  /** A second number of the same rank on the same tile. */
-  also?: { value: string; label: string }
 }
 /** Every number the board can show; only what the server sent. */
 export function yearFacts(doc: LookBackDoc): Fact[] {
@@ -97,9 +95,8 @@ export function yearFacts(doc: LookBackDoc): Fact[] {
   if (talk) out.push({ key: 'talk', value: formatCount(talk.total), label: plural(talk.total, 'message between my agents', 'messages between my agents'), since: talk.since })
   if (shipped) {
     const { apps, pages, since } = shipped
-    const page = { value: formatCount(pages), label: plural(pages, 'site online', 'sites online') }
-    if (apps > 0 && pages > 0) out.push({ key: 'shipped', value: formatCount(apps), label: plural(apps, 'App', 'Apps'), since, also: page })
-    else out.push({ key: 'shipped', since, ...(apps > 0 ? { value: formatCount(apps), label: plural(apps, 'App online', 'Apps online') } : page) })
+    if (apps > 0) out.push({ key: 'shipped', value: formatCount(apps), label: plural(apps, 'App online', 'Apps online'), since })
+    if (pages > 0) out.push({ key: 'sites', value: formatCount(pages), label: plural(pages, 'site online', 'sites online'), since })
   }
   // Days with an answer count, too.
   if (you && you.days !== null && you.days > 1) out.push({ key: 'days', value: formatCount(you.days), label: 'days I wrote or answered', since: you.since })
@@ -132,7 +129,11 @@ export function yearTitle(doc: LookBackDoc): { title: string; say: string; by: F
   })()
   const fact = by && yearFacts(doc).find((f) => f.key === by[1])
   if (!by || !fact) return { title: 'GOOD COMPANY', say: `${capital(inWords(doc.agentCount))} ${plural(doc.agentCount, 'agent', 'agents')} and me`, by: null }
-  return { title: by[0], say: fact.key === 'together' ? `${fact.value} of my agents at work at once` : `${fact.value} ${fact.label}${fact.also ? ` and ${fact.also.value} ${fact.also.label}` : ''}`, by: by[1] }
+  const sites = fact.key === 'shipped' ? (shipped?.pages ?? 0) : 0
+  const say = fact.key === 'together' ? `${fact.value} of my agents at work at once`
+    : sites > 0 ? `${fact.value} ${plural(shipped?.apps ?? 0, 'App', 'Apps')} and ${formatCount(sites)} ${plural(sites, 'site', 'sites')} online`
+    : `${fact.value} ${fact.label}`
+  return { title: by[0], say, by: by[1] }
 }
 /** Under the picture: are its agents' names on it? Said only where they could be. */
 export const namesLine = (on: boolean): string => (on ? 'Names of your agents are on it.' : 'Your agents’ names stay out unless you add them.')

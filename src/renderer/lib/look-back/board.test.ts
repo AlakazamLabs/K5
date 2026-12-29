@@ -34,10 +34,10 @@ const CASES: Array<[string, LookBackDoc, string, string[]]> = [
   ['forty days', year({}, (s) => { Object.assign(s, { together: NONE, shipped: NONE, asked: NONE }); s.talk.total = 900 }), 'HERE AGAIN', ['night', 'you', 'hour', 'talk']],
   ['good company', year({}, (s) => { Object.assign(s, { together: NONE, shipped: NONE, asked: NONE }); s.talk.total = 900; s.you.days = 31 }), 'GOOD COMPANY', ['night', 'days', 'hour', 'you', 'talk']],
   ['one message', year({ agents: 1, member: true, quiet: true }, (s) => Object.assign(s.you, { messages: 1, days: 1 })), 'GOOD COMPANY', ['you']],
-  ['Apps and sites', year({ pages: 5 }), 'FULL CREW', ['night', 'shipped', 'hour', 'you', 'asked', 'talk']],
-  ['many of both', year({ pages: 1240 }, (s) => { s.shipped.apps = 1187; s.night.percent = 58 }), 'UP LATE', ['shipped', 'together', 'hour', 'you', 'asked', 'talk']],
-  ['five agents, Apps and sites', year({ agents: 5, pages: 5 }), 'THEY TALK', ['night', 'together', 'hour', 'you', 'asked', 'shipped']],
-  ['sites only', year({ pages: 5 }, (s) => { s.shipped.apps = 0 }), 'FULL CREW', ['night', 'shipped', 'hour', 'you', 'asked', 'talk']],
+  ['Apps and sites', year({ pages: 5 }), 'FULL CREW', ['night', 'shipped', 'sites', 'hour', 'you', 'asked', 'talk']],
+  ['many of both', year({ pages: 1240 }, (s) => { s.shipped.apps = 1187; s.night.percent = 58 }), 'UP LATE', ['shipped', 'sites', 'hour', 'you', 'asked', 'talk']],
+  ['five agents, Apps and sites', year({ agents: 5, pages: 5 }), 'THEY TALK', ['night', 'shipped', 'sites', 'hour', 'you', 'asked', 'together']],
+  ['sites only', year({ pages: 5 }, (s) => { s.shipped.apps = 0 }), 'FULL CREW', ['night', 'sites', 'hour', 'you', 'asked', 'talk']],
   ['only the nights', year({}, (s) => { Object.assign(s, { you: NONE, talk: NONE, asked: NONE, shipped: NONE, together: NONE }); s.night.percent = 58 }), 'UP LATE', []],
 ]
 const BOTH: Form[] = ['tall', 'wide']
@@ -99,7 +99,6 @@ describe.each(BOTH)('the board, %s', (form) => {
     if (s.night) sent.push(`${s.night.percent}%`)
     for (const t of tiles) {
       if (t.fact.key !== 'hour') expect(sent).toContain(t.fact.value)
-      if (t.fact.also) expect(sent).toContain(t.fact.also.value)
       expect(say).not.toContain(t.fact.label)
     }
     expect(new Set(tiles.map((t) => t.fact.key)).size).toBe(tiles.length)
@@ -193,53 +192,113 @@ describe('what the board tells', () => {
     expect(yearTitle(year()).say).toBe('11 of my agents at work at once')
     expect(yearTitle(year({ agents: 1, member: true, quiet: true }, (s) => { s.you.days = 2 })).say).toBe('One agent and me')
   })
-  it('draws no pair when none wrote the most, and one window per App up to twelve', () => {
+  it('draws no pair when none wrote the most', () => {
     const draws = (edit: (s: Scenes) => void): Array<string | null> => boardOf(year({}, edit), 'tall').tiles.map((t) => t.draw)
     expect(draws(() => undefined)).toEqual([null, 'apps', 'hours', null, null, 'pair'])
     expect(draws((s) => { s.talk.busiest = null })).not.toContain('pair')
-    expect(draws((s) => { s.shipped.apps = 13 })).not.toContain('apps')
   })
-  it('tells Apps and sites on one tile, of one size, inside it', () => {
-    const tileOf = (apps: number, pages?: number) => boardOf(year({ pages }, (s) => { s.shipped.apps = apps }), 'tall').tiles.find((t) => t.fact.key === 'shipped')
-    expect(tileOf(3, 5)?.fact).toMatchObject({ value: '3', label: 'Apps', also: { value: '5', label: 'sites online' } })
-    expect(tileOf(1, 1)?.fact).toMatchObject({ value: '1', label: 'App', also: { value: '1', label: 'site online' } })
-    expect(tileOf(0, 5)?.fact).toMatchObject({ value: '5', label: 'sites online' })
-    expect(tileOf(3, 5)?.draw).toBeNull()
-    expect(tileOf(0, 5)?.draw).toBeNull()
-    // None, or a server that doesn't say: as it always was.
-    expect(tileOf(9, 0)).toEqual(tileOf(9))
-    expect(tileOf(9)?.fact.also).toBeUndefined()
+  it('gives the share after hours, Apps and sites a tile each in one row, and leaves out what there is none of', () => {
+    const board = (apps: number, pages: number | undefined, form: Form, edit: (s: Scenes) => void = () => undefined) => boardOf(year({ pages }, (s) => { s.shipped.apps = apps; edit(s) }), form)
+    for (const form of BOTH) {
+      const [night, apps, sites, hour] = board(3, 5, form).tiles
+      expect([night, apps, sites].map((t) => `${t.fact.value} ${t.fact.label}`)).toEqual(['42% of my agents’ work after hours', '3 Apps online', '5 sites online'])
+      expect([night.y, apps.y, sites.y]).toEqual([night.y, night.y, night.y])
+      expect(hour.y).toBeGreaterThan(night.y)
+      expect(sites.w).toBeCloseTo(apps.w, 6)
+      expect(new Set([night, apps, sites].map((t) => t.skin[0])).size).toBe(3)
+      expect(board(1, 1, form).tiles.slice(1, 3).map((t) => t.fact.label)).toEqual(['App online', 'site online'])
+      // One of them, or a server that doesn't say: two tiles, as it always was.
+      expect(board(9, 0, form)).toEqual(board(9, undefined, form))
+      expect(board(9, 0, form).tiles.map((t) => t.fact.key)).toEqual(['night', 'shipped', 'hour', 'you', 'asked', 'talk'])
+      expect(board(0, 5, form).tiles.map((t) => t.fact.key)).toEqual(['night', 'sites', 'hour', 'you', 'asked', 'talk'])
+      // The share is the title: two tiles, one width.
+      const [a, b] = board(3, 5, form, (s) => { s.night.percent = 58 }).tiles
+      expect([a.fact.key, b.fact.key]).toEqual(['shipped', 'sites'])
+      expect(a.w).toBeCloseTo(b.w, 6)
+    }
     expect(yearTitle(year({ agents: 1, pages: 5 })).say).toBe('9 Apps and 5 sites online')
-    for (const form of BOTH) for (const [apps, pages] of [[3, 5], [12, 48], [1187, 1240], [1, 12345]]) {
+    expect(yearTitle(year({ agents: 1, pages: 1 })).say).toBe('9 Apps and 1 site online')
+    expect(boardOf(year({ agents: 1, pages: 5 }), 'tall').tiles.map((t) => t.fact.key)).toEqual(['night', 'days', 'hour', 'you', 'asked'])
+  })
+  it('draws exactly one window and one sheet, whatever the number', () => {
+    const drawn = (apps: number, pages: number, form: Form): [number, number] => {
       const doc = year({ pages }, (s) => { s.shipped.apps = apps })
+      const r = recorder()
+      drawBoard(r.c, doc, LOOK, form)
       const tile = boardOf(doc, form).tiles.find((t) => t.fact.key === 'shipped')
-      if (!tile) throw new Error('no tile')
-      const words: Array<{ x: number; right: number; px: number }> = []
-      const shapes: Array<{ x: number; right: number }> = []
-      const c = { font: '', fillStyle: '', globalAlpha: 1 } as Record<string, unknown>
-      let [ox, sx] = [0, 1]
-      const width = (s: string): number => s.length * 0.6 * Number(/([\d.]+)px/.exec(String(c.font))?.[1])
-      const paper = new Proxy(c, {
-        get: (o, k: string) => k in o ? o[k]
-          : k === 'measureText' ? (s: string) => ({ width: width(s) })
-          : k === 'translate' ? (x: number) => void (ox = x)
-          : k === 'scale' ? (x: number) => void (sx = x)
-          : k === 'fill' ? (p?: { d: string }) => { if (p && ox >= tile.x + 30 && ox < tile.x + tile.w) shapes.push({ x: ox, right: ox + sx * Math.max(...[...p.d.matchAll(/M(\d+) \d+h(\d+)/g)].map((m) => Number(m[1]) + Number(m[2]))) }) }
-          : k === 'fillText' ? (s: string, x: number) => { if (/^(Apps?|sites? online)$/.test(s)) words.push({ x, right: x + width(s), px: Number(/([\d.]+)px/.exec(String(c.font))?.[1]) }) }
-          : () => undefined,
-        set: (o, k: string, v) => { o[k] = v; return true },
+      const windows = tile ? r.fills.filter(({ box: [x, y, w, h] }) => x > tile.x + 30 && x < tile.x + tile.w && y > tile.y && y < tile.y + tile.h && Math.abs(w / h - 7 / 5) < 1e-6) : []
+      // Three closed paths make a sheet; nothing else on the board closes one.
+      return [windows.length, r.orders.filter((o) => o.startsWith('closePath')).length / 3]
+    }
+    for (const form of BOTH) for (const n of [1, 5, 12, 13, 1240]) {
+      expect(drawn(n, 0, form), `${form} ${n} Apps`).toEqual([1, 0])
+      expect(drawn(0, n, form), `${form} ${n} sites`).toEqual([0, 1])
+      expect(drawn(n, n, form), `${form} ${n} of both`).toEqual([1, 1])
+    }
+  })
+  it('closes without a hole, readable, for every combination of what may be missing', () => {
+    const keys = ['you', 'talk', 'asked', 'night', 'together'] as const
+    for (let bits = 0; bits < 32; bits++) for (const [apps, pages] of [[3, 5], [9, 0], [0, 5], [1187, 1240], [0, 0]]) for (const hours of [true, false]) for (const form of BOTH) {
+      const doc = year({ pages }, (s) => {
+        s.shipped.apps = apps
+        keys.forEach((k, i) => { if (bits & (1 << i)) s[k] = NONE })
+        if (!hours && s.you.state === 'ok') s.you.hours = undefined as never
       })
-      drawBoard(paper as unknown as CanvasRenderingContext2D, doc, LOOK, form)
-      const what = `${form} ${apps} ${pages}`
-      expect(words, what).toHaveLength(2)
-      expect(words[0].px, what).toBe(words[1].px)
-      expect(words[0].px, what).toBeGreaterThanOrEqual(17)
-      expect(words[0].right, what).toBeLessThan(words[1].x)
-      expect(words[1].right, what).toBeLessThanOrEqual(tile.x + tile.w - 30)
-      const two = shapes.filter((s) => words.some((w) => Math.abs(w.x - s.x) < 1))
-      expect(two, what).toHaveLength(2)
-      expect(two[0].right, what).toBeLessThan(two[1].x)
-      expect(two[1].right, what).toBeLessThanOrEqual(tile.x + tile.w - 30)
+      const what = `${form} ${apps}/${pages} without ${keys.filter((_, i) => bits & (1 << i)).join(' ')} ${hours}`
+      const { hero, tiles } = boardOf(doc, form)
+      const { w, h } = FORMS[form]
+      const area = (b: { w: number; h: number }): number => (b.w + 14) * (b.h + 14)
+      const all = [hero, ...tiles]
+      // The tiles and their gaps fill the board exactly, and none lies on another.
+      const room = (w - hero.x * 2 + 14) * (h - hero.x - 34 - hero.y + 14)
+      expect(all.reduce((a, b) => a + area(b), 0), what).toBeCloseTo(room, 3)
+      all.forEach((a, i) => all.slice(i + 1).forEach((b) => expect(a.x + a.w <= b.x + 1e-6 || b.x + b.w <= a.x + 1e-6 || a.y + a.h <= b.y + 1e-6 || b.y + b.h <= a.y + 1e-6, what).toBe(true)))
+      for (const t of tiles) {
+        expect(t.w, what).toBeGreaterThan(230)
+        expect(t.h, what).toBeGreaterThan(120)
+      }
+      expect(new Set(tiles.map((t) => t.fact.key)).size, what).toBe(tiles.length)
+      const by = yearTitle(doc).by
+      if (apps > 0 && pages > 0 && by !== 'shipped') {
+        const first = doc.scenes.night && by !== 'night' ? ['night', 'shipped', 'sites'] : ['shipped', 'sites']
+        expect(tiles.map((t) => t.fact.key).slice(0, first.length), what).toEqual(first)
+      }
+    }
+  })
+  it('keeps number, word and drawings of a tile apart and inside it', () => {
+    for (const form of BOTH) for (const [apps, pages] of [[3, 5], [12, 12], [13, 48], [1187, 1240], [1, 12345], [0, 5], [0, 1240]]) {
+      const doc = year({ pages }, (s) => { s.shipped.apps = apps })
+      for (const tile of boardOf(doc, form).tiles.filter((t) => t.draw === 'apps' || t.draw === 'sites')) {
+        const what = `${form} ${apps}/${pages} ${tile.fact.key}`
+        const c = { font: '', fillStyle: '', globalAlpha: 1 } as Record<string, unknown>
+        let [ox, sx] = [0, 1]
+        const stack: Array<[number, number]> = []
+        const number: number[] = []
+        const small: number[] = []
+        const words: number[] = []
+        const inside = (x: number, y: number): boolean => x > tile.x + 20 && x < tile.x + tile.w && y > tile.y + 10 && y < tile.y + tile.h - 10
+        const paper = new Proxy(c, {
+          get: (o, k: string) => k in o ? o[k]
+            : k === 'measureText' ? (s: string) => ({ width: s.length * 0.6 * Number(/([\d.]+)px/.exec(String(c.font))?.[1]) })
+            : k === 'save' ? () => void stack.push([ox, sx])
+            : k === 'restore' ? () => void ([ox, sx] = stack.pop() ?? [0, 1])
+            : k === 'translate' ? (x: number, y: number) => { if (inside(x, y)) ox = x }
+            : k === 'scale' ? (x: number) => void (sx = x)
+            : k === 'fill' ? (p?: { d: string }) => { if (p && ox) number.push(ox + sx * Math.max(...[...p.d.matchAll(/M(\d+) \d+h(\d+)/g)].map((m) => Number(m[1]) + Number(m[2])))) }
+            : k === 'fillRect' ? (x: number, y: number, w: number) => { if (inside(x, y) && w < 120) small.push(x, x + w) }
+            : k === 'lineTo' || k === 'moveTo' ? (x: number, y: number) => { if (inside(x, y)) small.push(x) }
+            : k === 'fillText' ? (s: string, x: number) => { if (s === tile.fact.label) words.push(x + s.length * 0.6 * Number(/([\d.]+)px/.exec(String(c.font))?.[1]), Number(/([\d.]+)px/.exec(String(c.font))?.[1])) }
+            : () => undefined,
+          set: (o, k: string, v) => { o[k] = v; return true },
+        })
+        drawBoard(paper as unknown as CanvasRenderingContext2D, doc, LOOK, form)
+        expect(number.length, what).toBeGreaterThan(0)
+        expect(small.length, what).toBeGreaterThan(0)
+        expect(Math.max(...number), what).toBeLessThan(Math.min(...small) - 8)
+        expect(Math.max(...small), what).toBeLessThanOrEqual(tile.x + tile.w - 25)
+        expect(words[0], what).toBeLessThanOrEqual(tile.x + tile.w)
+        expect(words[1], what).toBeGreaterThanOrEqual(24)
+      }
     }
   })
   it('says since when, from the days of what is on it', () => {
@@ -249,6 +308,7 @@ describe('what the board tells', () => {
     for (const percent of [42, 58]) {
       const late = year({}, (s) => Object.assign(s.night, { since: '2026-11-20', percent }))
       for (const form of BOTH) expect(boardOf(late, form).since, `${percent}%, ${form}`).toBe('Counted since September 16, some of it only since November 20')
+      for (const form of BOTH) expect(boardOf(year({ pages: 5 }, (s) => Object.assign(s.night, { since: '2026-11-20', percent })), form).since).toBe(`Counted since ${percent === 42 ? 'September 16' : 'October 11'}, some of it only since November 20`)
     }
   })
   it('shows only a logo that spells the name, and the name beside any other', () => {
