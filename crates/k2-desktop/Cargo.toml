@@ -27,6 +27,9 @@ k2-root-proto = { path = "../k2-root-proto" }
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
 getrandom = "0.2"
+# A virtual desktop's background: the brand's logo, blended onto the colour.
+image = { version = "0.25", default-features = false, features = ["png"] }
+k2-brand = { path = "../k2-brand" }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -40,7 +43,6 @@ sha2 = "0.10"
 k2-brand = { path = "../k2-brand" }
 
 [dev-dependencies]
-k2-brand = { path = "../k2-brand" }
 k2-core = { path = "../k2-core", features = ["test-util"] }
 tokio = { version = "1", features = ["full", "test-util"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }

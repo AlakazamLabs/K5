@@ -354,6 +354,39 @@ fn start_runs_xvfb_then_the_session_with_a_clean_env_and_never_ac() {
     assert_eq!(rec.boot_id, "boot-1");
 }
 
+/// The session gets our background's folder, unless the person has IceWM
+/// settings of their own; one that can't be written stops nothing; openbox
+/// gets none.
+#[test]
+fn the_session_carries_the_background_and_starts_without_it() {
+    let session = |r: &Rig| {
+        assert_eq!(r.m.start("virtual", Asker::Person, None), Ok(State::Ready));
+        r.runs("systemd-run").into_iter().find(|l| l.contains("-session.service")).expect("the session")
+    };
+    let folder = |r: &Rig| k2_core::paths::home_in_use(&r.home).join("desktop/virtual/icewm");
+
+    let r = Rig::new(true, true);
+    let line = session(&r);
+    assert!(line.contains(&format!(" ICEWM_PRIVCFG={} ", folder(&r).display())), "{line}");
+    assert!(folder(&r).join("logo.png").is_file() && folder(&r).join("prefoverride").is_file());
+
+    let r = Rig::new(true, true);
+    std::fs::create_dir_all(r.home.join(".icewm")).unwrap();
+    let line = session(&r);
+    assert!(!line.contains("ICEWM_PRIVCFG"), "their own settings: {line}");
+
+    let r = Rig::new(true, true);
+    std::fs::create_dir_all(folder(&r).parent().unwrap()).unwrap();
+    std::fs::write(folder(&r), b"a file where the folder goes").unwrap();
+    let line = session(&r);
+    assert!(!line.contains("ICEWM_PRIVCFG"), "{line}");
+
+    let r = Rig::new(true, true);
+    *r.host.programs.lock().unwrap() = vec!["Xvfb", "openbox-session", "dbus-run-session"];
+    let line = session(&r);
+    assert!(line.contains("openbox-session") && !line.contains("ICEWM_PRIVCFG"), "{line}");
+}
+
 /// L8 (§3.9): agent-desktop reads the accessibility tree over AT-SPI, so
 /// the session starts at-spi-bus-launcher on the desktop's own bus when it
 /// is installed (it publishes the bus on the display), and not otherwise.

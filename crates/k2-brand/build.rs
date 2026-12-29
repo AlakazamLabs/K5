@@ -83,8 +83,20 @@ fn main() {
             process::exit(1);
         }
     };
+    // The logo behind a virtual desktop's windows: the brand's own, or none.
+    let logo = brand_file::look_file::desktop_logo_file(&brand, &dir);
+    if let Some(f) = &logo {
+        brand_file::brand_path::print_file_watch(f, &dir, &manifest, root);
+    }
+    let logo_module = match brand_file::look_file::render_desktop_logo(logo.as_deref()) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("brand file {}: {e}", file.display());
+            process::exit(1);
+        }
+    };
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("brand.rs");
-    let rendered = format!("{}\n{tray_module}", brand_file::render(&brand));
+    let rendered = format!("{}\n{tray_module}\n{logo_module}", brand_file::render(&brand));
     if let Err(e) = brand_file::write_if_changed(&out, rendered.as_bytes()) {
         eprintln!("can't write {}: {e}", out.display());
         process::exit(1);

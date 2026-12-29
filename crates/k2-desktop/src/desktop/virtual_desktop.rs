@@ -681,7 +681,14 @@ impl Manager {
             }
         };
         let wm = self.window_manager().ok_or("no window manager")?;
-        let mut session_cmd = vd::clean_env_prefix(&vd::session_env(&home, Some(&display), &cookie_s));
+        let mut env = vd::session_env(&home, Some(&display), &cookie_s);
+        if wm.last().is_some_and(|p| p == "icewm-session") {
+            match super::virtual_look::prepare(&self.cfg.home, &dir.join("icewm"), k2_brand::desktop_logo::PNG) {
+                Ok(look) => env.extend(look),
+                Err(e) => k2_core::log_debug!("[vdesktop] {id}: its background stays the system's: {e}"),
+            }
+        }
+        let mut session_cmd = vd::clean_env_prefix(&env);
         session_cmd.extend(wm);
         let session = match mode {
             RunMode::Systemd => self.run_unit(&units.session, &units.slice, &session_cmd),
@@ -1190,7 +1197,7 @@ impl Manager {
 
 // ── files ────────────────────────────────────────────────────────────
 
-fn make_private_dir(p: &Path) -> io::Result<()> {
+pub(super) fn make_private_dir(p: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -1204,7 +1211,7 @@ fn make_private_dir(p: &Path) -> io::Result<()> {
 }
 
 /// Write `body` to `path` (0600), through a temp file and a rename.
-fn write_private(path: &Path, body: &[u8]) -> io::Result<()> {
+pub(super) fn write_private(path: &Path, body: &[u8]) -> io::Result<()> {
     use std::io::Write as _;
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
     {

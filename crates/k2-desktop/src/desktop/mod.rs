@@ -22,6 +22,7 @@ pub mod permission;
 pub mod routes;
 pub mod stream;
 pub mod virtual_desktop;
+mod virtual_look;
 pub mod virtual_routes;
 
 /// The `/boot-status` feature key: the routes exist (clients show + →
