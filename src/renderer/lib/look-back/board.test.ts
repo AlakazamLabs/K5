@@ -34,10 +34,10 @@ const CASES: Array<[string, LookBackDoc, string, string[]]> = [
   ['forty days', year({}, (s) => { Object.assign(s, { together: NONE, shipped: NONE, asked: NONE }); s.talk.total = 900 }), 'HERE AGAIN', ['night', 'you', 'hour', 'talk']],
   ['good company', year({}, (s) => { Object.assign(s, { together: NONE, shipped: NONE, asked: NONE }); s.talk.total = 900; s.you.days = 31 }), 'GOOD COMPANY', ['night', 'days', 'hour', 'you', 'talk']],
   ['one message', year({ agents: 1, member: true, quiet: true }, (s) => Object.assign(s.you, { messages: 1, days: 1 })), 'GOOD COMPANY', ['you']],
-  ['Apps and pages', year({ pages: 5 }), 'FULL CREW', ['night', 'shipped', 'hour', 'you', 'asked', 'talk']],
+  ['Apps and sites', year({ pages: 5 }), 'FULL CREW', ['night', 'shipped', 'hour', 'you', 'asked', 'talk']],
   ['many of both', year({ pages: 1240 }, (s) => { s.shipped.apps = 1187; s.night.percent = 58 }), 'UP LATE', ['shipped', 'together', 'hour', 'you', 'asked', 'talk']],
-  ['five agents, Apps and pages', year({ agents: 5, pages: 5 }), 'THEY TALK', ['night', 'together', 'hour', 'you', 'asked', 'shipped']],
-  ['pages only', year({ pages: 5 }, (s) => { s.shipped.apps = 0 }), 'FULL CREW', ['night', 'shipped', 'hour', 'you', 'asked', 'talk']],
+  ['five agents, Apps and sites', year({ agents: 5, pages: 5 }), 'THEY TALK', ['night', 'together', 'hour', 'you', 'asked', 'shipped']],
+  ['sites only', year({ pages: 5 }, (s) => { s.shipped.apps = 0 }), 'FULL CREW', ['night', 'shipped', 'hour', 'you', 'asked', 'talk']],
   ['only the nights', year({}, (s) => { Object.assign(s, { you: NONE, talk: NONE, asked: NONE, shipped: NONE, together: NONE }); s.night.percent = 58 }), 'UP LATE', []],
 ]
 const BOTH: Form[] = ['tall', 'wide']
@@ -199,17 +199,17 @@ describe('what the board tells', () => {
     expect(draws((s) => { s.talk.busiest = null })).not.toContain('pair')
     expect(draws((s) => { s.shipped.apps = 13 })).not.toContain('apps')
   })
-  it('tells Apps and pages on one tile, of one size, inside it', () => {
+  it('tells Apps and sites on one tile, of one size, inside it', () => {
     const tileOf = (apps: number, pages?: number) => boardOf(year({ pages }, (s) => { s.shipped.apps = apps }), 'tall').tiles.find((t) => t.fact.key === 'shipped')
-    expect(tileOf(3, 5)?.fact).toMatchObject({ value: '3', label: 'Apps', also: { value: '5', label: 'pages online' } })
-    expect(tileOf(1, 1)?.fact).toMatchObject({ value: '1', label: 'App', also: { value: '1', label: 'page online' } })
-    expect(tileOf(0, 5)?.fact).toMatchObject({ value: '5', label: 'pages online' })
+    expect(tileOf(3, 5)?.fact).toMatchObject({ value: '3', label: 'Apps', also: { value: '5', label: 'sites online' } })
+    expect(tileOf(1, 1)?.fact).toMatchObject({ value: '1', label: 'App', also: { value: '1', label: 'site online' } })
+    expect(tileOf(0, 5)?.fact).toMatchObject({ value: '5', label: 'sites online' })
     expect(tileOf(3, 5)?.draw).toBeNull()
     expect(tileOf(0, 5)?.draw).toBeNull()
     // None, or a server that doesn't say: as it always was.
     expect(tileOf(9, 0)).toEqual(tileOf(9))
     expect(tileOf(9)?.fact.also).toBeUndefined()
-    expect(yearTitle(year({ agents: 1, pages: 5 })).say).toBe('9 Apps and 5 pages online')
+    expect(yearTitle(year({ agents: 1, pages: 5 })).say).toBe('9 Apps and 5 sites online')
     for (const form of BOTH) for (const [apps, pages] of [[3, 5], [12, 48], [1187, 1240], [1, 12345]]) {
       const doc = year({ pages }, (s) => { s.shipped.apps = apps })
       const tile = boardOf(doc, form).tiles.find((t) => t.fact.key === 'shipped')
@@ -225,7 +225,7 @@ describe('what the board tells', () => {
           : k === 'translate' ? (x: number) => void (ox = x)
           : k === 'scale' ? (x: number) => void (sx = x)
           : k === 'fill' ? (p?: { d: string }) => { if (p && ox >= tile.x + 30 && ox < tile.x + tile.w) shapes.push({ x: ox, right: ox + sx * Math.max(...[...p.d.matchAll(/M(\d+) \d+h(\d+)/g)].map((m) => Number(m[1]) + Number(m[2]))) }) }
-          : k === 'fillText' ? (s: string, x: number) => { if (/^(Apps?|pages? online)$/.test(s)) words.push({ x, right: x + width(s), px: Number(/([\d.]+)px/.exec(String(c.font))?.[1]) }) }
+          : k === 'fillText' ? (s: string, x: number) => { if (/^(Apps?|sites? online)$/.test(s)) words.push({ x, right: x + width(s), px: Number(/([\d.]+)px/.exec(String(c.font))?.[1]) }) }
           : () => undefined,
         set: (o, k: string, v) => { o[k] = v; return true },
       })

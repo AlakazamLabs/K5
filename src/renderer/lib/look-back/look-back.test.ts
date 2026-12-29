@@ -90,7 +90,7 @@ describe('what it says', () => {
     expect(say('night')).toBe('42% of your agents’ work happened after hours. Between 6 PM and 8 AM. Night Watch did the most of it.')
     expect(wordsOf(doc, 'night', 'Acme').how).toBe('Counted by how often your agents were at work, in your time zone.')
     expect(say('together')).toBe('11 of your agents at work at once. Wednesday, November 18, 2:40 PM. Archive seems to have slept through it.')
-    // A server that counts no pages: as it always was.
+    // A server that counts no sites: as it always was.
     expect(say('shipped')).toBe('9 Apps went online. They belong to your agents. 214 releases went live. Not bad at all.')
   })
 
@@ -101,15 +101,15 @@ describe('what it says', () => {
     expect(say('talk')).not.toContain('busiest of your')
   })
 
-  it('tells Apps and pages apart, each with its number, and leaves out the one that is none', () => {
+  it('tells Apps and sites apart, each with its number, and leaves out the one that is none', () => {
     const shipped = (apps: number, pages: number, releases = 214): ReturnType<typeof wordsOf> => wordsOf(read(withScene('shipped', { state: 'ok', since: '2026-10-11', apps, releases, pages })), 'shipped', 'Acme')
-    expect(shipped(3, 5)).toMatchObject({ number: null, pair: [{ value: 3, word: 'Apps' }, { value: 5, word: 'pages' }], title: 'went online.', text: 'They belong to your agents. 214 App releases went live. Not bad at all.' })
-    expect(shipped(1, 1, 1)).toMatchObject({ pair: [{ value: 1, word: 'App' }, { value: 1, word: 'page' }], text: 'They belong to your agents. 1 App release went live. Not bad at all.' })
+    expect(shipped(3, 5)).toMatchObject({ number: null, pair: [{ value: 3, word: 'Apps' }, { value: 5, word: 'sites' }], title: 'went online.', text: 'They belong to your agents. 214 App releases went live. Not bad at all.' })
+    expect(shipped(1, 1, 1)).toMatchObject({ pair: [{ value: 1, word: 'App' }, { value: 1, word: 'site' }], text: 'They belong to your agents. 1 App release went live. Not bad at all.' })
     expect(shipped(9, 0)).toEqual(wordsOf(read(lookBackSample()), 'shipped', 'Acme'))
     expect(shipped(9, 0).pair).toBeUndefined()
-    // Only pages: no word of releases, which are an App's.
-    expect(shipped(0, 5)).toMatchObject({ number: { value: 5 }, title: 'pages went online.', text: 'They belong to your agents. Not bad at all.' })
-    expect(shipped(0, 1)).toMatchObject({ number: { value: 1 }, title: 'page went online.', text: 'It belongs to one of your agents. Not bad at all.' })
+    // Only sites: no word of releases, which are an App's.
+    expect(shipped(0, 5)).toMatchObject({ number: { value: 5 }, title: 'sites went online.', text: 'They belong to your agents. Not bad at all.' })
+    expect(shipped(0, 1)).toMatchObject({ number: { value: 1 }, title: 'site went online.', text: 'It belongs to one of your agents. Not bad at all.' })
     expect(read(withScene('shipped', { state: 'ok', since: '2026-10-11', apps: 0, releases: 4, pages: 0 })).scenes.shipped).toBeUndefined()
   })
   it('names an agent out of reach without its name', () => {

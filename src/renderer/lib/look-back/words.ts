@@ -97,7 +97,7 @@ export function yearFacts(doc: LookBackDoc): Fact[] {
   if (talk) out.push({ key: 'talk', value: formatCount(talk.total), label: plural(talk.total, 'message between my agents', 'messages between my agents'), since: talk.since })
   if (shipped) {
     const { apps, pages, since } = shipped
-    const page = { value: formatCount(pages), label: plural(pages, 'page online', 'pages online') }
+    const page = { value: formatCount(pages), label: plural(pages, 'site online', 'sites online') }
     if (apps > 0 && pages > 0) out.push({ key: 'shipped', value: formatCount(apps), label: plural(apps, 'App', 'Apps'), since, also: page })
     else out.push({ key: 'shipped', since, ...(apps > 0 ? { value: formatCount(apps), label: plural(apps, 'App online', 'Apps online') } : page) })
   }
@@ -211,8 +211,8 @@ export function wordsOf(doc: LookBackDoc, id: SceneId, product: string): SceneWo
         const both = apps > 0 && pages > 0
         return {
           number: both ? null : n(apps || pages),
-          ...(both ? { pair: [{ value: apps, word: plural(apps, 'App', 'Apps') }, { value: pages, word: plural(pages, 'page', 'pages') }] } : {}),
-          title: both ? 'went online.' : `${apps > 0 ? plural(apps, 'App', 'Apps') : plural(pages, 'page', 'pages')} went online.`,
+          ...(both ? { pair: [{ value: apps, word: plural(apps, 'App', 'Apps') }, { value: pages, word: plural(pages, 'site', 'sites') }] } : {}),
+          title: both ? 'went online.' : `${apps > 0 ? plural(apps, 'App', 'Apps') : plural(pages, 'site', 'sites')} went online.`,
           // An App may come from the catalog, and a release belong to an older App.
           text: [
             apps + pages === 1 ? 'It belongs to one of your agents.' : 'They belong to your agents.',

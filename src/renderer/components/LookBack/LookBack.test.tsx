@@ -380,13 +380,13 @@ describe('the picture', () => {
     expect(screen.queryByLabelText('Show agent names')).toBeNull()
     expect(page().textContent).not.toMatch(/names/i)
   })
-  it('shows Apps and pages as two numbers of one rank', async () => {
+  it('shows Apps and sites as two numbers of one rank', async () => {
     server.answers.ana = lookBackSample({ pages: 5 })
     await openIt()
     for (let i = 0; i < 5; i++) walk('ArrowRight')
     expect(page().dataset.lookBack).toBe('shipped')
     const pair = page().querySelector('.lb-pair')
-    expect([...(pair?.children ?? [])].map((n) => `${n.querySelector('svg')?.getAttribute('aria-label')} ${n.textContent}`)).toEqual(['9 Apps', '5 pages'])
+    expect([...(pair?.children ?? [])].map((n) => `${n.querySelector('svg')?.getAttribute('aria-label')} ${n.textContent}`)).toEqual(['9 Apps', '5 sites'])
     expect(page().querySelector('h1')?.textContent).toBe('went online.')
   })
   it('is saved like a download, tall or wide, with the brand’s name', async () => {
