@@ -474,6 +474,7 @@ fn script_rule_against_the_binary_s(script: &str) {
     use k2_client::k5_bridge::home_choice as hc;
     let pending = k2_client::k5_bridge::pending::PENDING_FILE;
     type Setup = fn(&Path);
+    type State = (&'static str, Box<dyn Fn(&Path)>);
     let fresh_choice: Setup = |h| {
         let p = hc::start_fresh_path(h).expect("a journal folder");
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -495,7 +496,7 @@ fn script_rule_against_the_binary_s(script: &str) {
         std::fs::create_dir_all(h.join(".k2")).unwrap();
         std::fs::write(h.join(".k2/.cli-install.lock"), b"").unwrap();
     };
-    let states: Vec<(&str, Box<dyn Fn(&Path)>)> = vec![
+    let states: Vec<State> = vec![
         ("nothing", Box::new(|_| {})),
         (
             "K2's home",
@@ -625,7 +626,7 @@ fn script_rule_against_the_binary_s(script: &str) {
         ),
         (
             "nothing, kept",
-            Box::new(move |h| kept(h)),
+            Box::new(kept),
         ),
         (
             "pending in ~/.k5 alone",

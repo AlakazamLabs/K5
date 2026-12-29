@@ -212,7 +212,7 @@ fn the_lines_say_the_brand_s_name() {
     for line in &lines {
         assert!(line.contains(&format!("{cli} compute")), "{line:?}");
         if cli != "k2" {
-            assert!(crate::shell_words::no_other_command(&line), "{line:?}");
+            assert!(crate::shell_words::no_other_command(line), "{line:?}");
             assert!(
                 crate::shell_words::other_names(&["[k2 ", "[k5 "])
                     .iter()

@@ -90,7 +90,7 @@ fn the_lines_say_the_brand_s_name() {
     let named = |line: &str| {
         assert!(line.contains(&format!("{CLI_NAME} ")), "{line}");
         if CLI_NAME != "k2" {
-            assert!(crate::shell_words::no_other_command(&line), "{line}");
+            assert!(crate::shell_words::no_other_command(line), "{line}");
         }
     };
     let lines: &[&[&str]] = &[
