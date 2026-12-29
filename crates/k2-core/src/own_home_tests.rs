@@ -188,7 +188,9 @@ fn every_name_the_server_writes_is_decided() {
     ];
     let found = names_in_the_sources();
     let elsewhere = |n: &str, f: &str| ELSEWHERE.iter().any(|(name, file)| *name == n && f.ends_with(file));
-    let open: Vec<String> = found.iter().filter(|(n, f)| !n.is_empty() && !n.starts_with('{') && !elsewhere(n, f) && decided(n).is_none()).map(|(n, f)| format!("{n} ({f})")).collect();
+    // The sources name them in every build; one without the switch has none of it.
+    let switch = |n: &str| !cfg!(any(k2_bridge_serve, k2_bridge_receive)) && ["takeover-pending.json", "takeover.json"].contains(&n);
+    let open: Vec<String> = found.iter().filter(|(n, f)| !n.is_empty() && !n.starts_with('{') && !elsewhere(n, f) && !switch(n) && decided(n).is_none()).map(|(n, f)| format!("{n} ({f})")).collect();
     assert!(open.is_empty(), "not decided in own_home::DECIDED: does it stay with the server, or is it an agent's? {open:#?}");
     // The reading itself works: the big ones by each way it knows.
     for name in ["k2.db", "jobs", "llm-accounts", "connect-users.json", "tunnel.json", "federation-outbox", "wiki", "agents", "owner-token-hosts"] {

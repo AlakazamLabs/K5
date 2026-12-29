@@ -178,7 +178,10 @@ pub const DECIDED: &[(&str, Goes)] = &[
     ("skin.db", Stays),
     ("stage", Stays),
     ("stores", Stays),
+    // Only a build with the switch writes these two, or names them.
+    #[cfg(any(k2_bridge_serve, k2_bridge_receive))]
     ("takeover-pending.json", Stays),
+    #[cfg(any(k2_bridge_serve, k2_bridge_receive))]
     ("takeover.json", Stays),
     ("templates", Travels),
     ("test-root-etc", Stays),
