@@ -123,7 +123,8 @@ export interface Spot {
 }
 /** The first agent large in the middle. Everybody else stands on the floor, on
  *  somebody's shoulders or, once, on the big one's head: nobody in the air,
- *  and no face behind the big one. `front`: the big one's figure. */
+ *  and no face behind the big one. The outermost keep room for the widest
+ *  figure, its tilt, its outline and its shadow. `front`: the big one's figure. */
 export function crewSpots(n: number, b: Box, front: number): { big: Spot; others: Spot[] } {
   const floor = b.y + b.h
   const rest = Math.max(0, n - 1)
@@ -142,25 +143,25 @@ export function crewSpots(n: number, b: Box, front: number): { big: Spot; others
     for (let k = 0; k < count; k++) others.push({ x: b.x + b.w * at[k % at.length], y: floor + 2 - Math.floor(k / at.length) * s * rise, s })
   }
   if (tower) others.push(onHead(Math.min(b.h * 0.42, b.w * 0.46)))
-  else if (n === 2) others.push({ x: b.x + b.w * 0.77, y: floor + 2, s: Math.min(b.h * 0.8, b.w * 0.4) })
+  else if (n === 2) others.push({ x: b.x + b.w * 0.77, y: floor + 2, s: Math.min(b.h * 0.8, b.w * 0.36) })
   else if (n > 2 && n <= 7) {
     const floors = Math.ceil(rest / 2)
-    columns([0.155, 0.845], Math.min((b.h * 0.97) / (1 + (floors - 1) * 0.82), b.w * 0.29), 0.82, rest)
+    columns([0.185, 0.815], Math.min((b.h * 0.97) / (1 + (floors - 1) * 0.82), b.w * 0.29), 0.82, rest)
   } else if (n > 7 && n <= 13) {
     const s = Math.min((b.h * 0.97) / 2.64, b.w * 0.2)
     const top = rest === 11 ? 1 : 0
-    columns([0.125, 0.875, 0.285, 0.715], s, 0.82, rest - top)
+    columns([0.13, 0.87, 0.285, 0.715], s, 0.82, rest - top)
     if (top) others.push(onHead(s))
   } else if (n > 13) {
     // A crowd: towers on both sides, as large as fits.
     const side = b.w * 0.5 - size * 0.55
     for (let per = 2; per < 16; per++) {
-      const wide = side / per
+      const wide = (side - 6) / (per + 0.12)
       const s = wide * 1.12
       const floors = Math.floor((b.h * 0.97 - s) / (s * 0.8)) + 1
       if (per * 2 * floors < rest - 1) continue
       columns(Array.from({ length: per * 2 }, (_, k) => {
-        const x = (((k >> 1) + 0.5) * wide) / b.w
+        const x = (6 + ((k >> 1) + 0.62) * wide) / b.w
         return k % 2 ? 1 - x : x
       }), s, 0.8, rest - 1)
       others.push(onHead(Math.min(b.h - step, s * 1.7)))

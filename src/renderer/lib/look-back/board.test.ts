@@ -237,6 +237,64 @@ describe('where the team stands', () => {
       }
     }
   })
+  /** The board of a Member with `n` agents, and how far the drawing of its team
+   *  reaches: every corner of every outline and shadow, turned as it is drawn. */
+  function reach(n: number, form: Form, ids: string): { room: number[]; left: number; right: number; top: number; strokes: number } {
+    const raw = lookBackSample({ agents: n, member: true })
+    const doc = parseLookBack({ ...raw, agents: (raw.agents as Array<{ id: string }>).map((a, i) => ({ ...a, id: `${ids}${i}` })) })
+    if (!doc) throw new Error('the sample was not read')
+    let m = [1, 0, 0, 1, 0, 0]
+    let line = 1
+    let room: number[] = []
+    const stack: Array<[number[], number]> = []
+    const out = { left: Infinity, right: -Infinity, top: Infinity, strokes: 0 }
+    const times = (a: number, b: number, c: number, d: number, e: number, f: number): void => {
+      m = [m[0] * a + m[2] * b, m[1] * a + m[3] * b, m[0] * c + m[2] * d, m[1] * c + m[3] * d, m[0] * e + m[2] * f + m[4], m[1] * e + m[3] * f + m[5]]
+    }
+    const does: Record<string, (...a: never[]) => unknown> = {
+      save: () => stack.push([m, line]),
+      restore: () => ([m, line] = stack.pop() ?? [m, line]),
+      translate: (x: number, y: number) => times(1, 0, 0, 1, x, y),
+      scale: (x: number, y: number) => times(x, 0, 0, y, 0, 0),
+      rotate: (r: number) => times(Math.cos(r), Math.sin(r), -Math.sin(r), Math.cos(r), 0, 0),
+      rect: (...box: number[]) => (room = room.length ? room : box),
+      measureText: (s: string) => ({ width: s.length * 10 }),
+      stroke: (path: { d: string }) => {
+        // Only the team is drawn with outlines after the clip of its room.
+        if (room.length === 0) return
+        out.strokes++
+        for (const [, x, y, way] of path.d.matchAll(/M(\d+) (\d+)([hv])1/g)) {
+          const [x0, y0] = [Number(x), Number(y)]
+          for (const px of [x0 - line / 2, x0 + (way === 'h' ? 1 : 0) + line / 2]) for (const py of [y0 - line / 2, y0 + (way === 'v' ? 1 : 0) + line / 2]) {
+            const at = m[0] * px + m[2] * py + m[4]
+            out.left = Math.min(out.left, at)
+            out.right = Math.max(out.right, at)
+            out.top = Math.min(out.top, m[1] * px + m[3] * py + m[5])
+          }
+        }
+      },
+    }
+    const c = new Proxy({ globalAlpha: 1 } as Record<string, unknown>, {
+      get: (o, k: string) => does[k] ?? o[k] ?? (() => undefined),
+      set: (o, k: string, v) => {
+        if (k === 'lineWidth') line = v as number
+        o[k] = v
+        return true
+      },
+    })
+    drawBoard(c as unknown as CanvasRenderingContext2D, doc, LOOK, form)
+    return { room, ...out }
+  }
+  // The feet are cut by the tile's edge on purpose: they stand behind it.
+  it.each(BOTH)('cuts nobody at the side or the top, from one to sixty, %s', (form) => {
+    for (const n of COUNTS) for (const ids of n <= 13 ? ['a', 'b', 'c', 'd', 'e', 'f'] : ['a']) {
+      const { room: [x, y, w], left, right, top, strokes } = reach(n, form, ids)
+      expect(strokes, `${n} ${ids}`).toBe(n * 2)
+      expect(left, `${n} ${ids}: left`).toBeGreaterThanOrEqual(x)
+      expect(right, `${n} ${ids}: right`).toBeLessThanOrEqual(x + w)
+      expect(top, `${n} ${ids}: top`).toBeGreaterThanOrEqual(y)
+    }
+  })
   it('stands on the head beside a periscope, never behind it', () => {
     expect(headOf(11)).toEqual({ side: -1, high: 0.7 })
     expect(headOf(0)).toEqual({ side: 1, high: 0.8 })
