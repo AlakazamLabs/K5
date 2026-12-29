@@ -52,6 +52,7 @@ k2-core	lib	cli_folder_trust::gate::tests::a5_child_tracked_with_a_failing_git	u
 k2-core	lib	git::write_tests::child_commit_without_identity	any	child-helper	commit_matches_git_and_needs_an_identity	-	-	child process verifying git commit identity requirement
 k2-core	lib	git::write_tests::child_writes_without_git	unix	child-helper	every_write_refuses_without_git_and_runs_nothing	-	-	child process verifying git writes run no external git binary
 k2-core	lib	gitx::tests::tripwire_child_reads_with_a_fake_git	unix	child-helper	the_door_never_runs_a_git_program	-	-	child process verifying gitx reads never invoke git binary
+k2-core	lib	look_back::tests::measure_a_big_server	any	bench	-	k2-core	2026-12-29	manual look back speed measurement on a large made-up server
 k2-core	lib	overlay::store::store_open_tests::hold_lock_child	any	child-helper	a_second_process_holding_the_lock_fails_then_heals_without_a_restart	-	-	child process holding redb lock for overlay store recovery test
 k2-core	lib	skin::tests::resolve_timing_on_a_busy_room_shape	any	bench	-	k2-core	2026-12-12	manual skin room resolve timing benchmark
 k2-core	lib	terminal::ptyd::legacy_snapshot::tests::print_the_fixture	any	tool	-	-	-	makes the 0.47.7 saved-screen fixture; run by hand with --ignored --nocapture

@@ -8908,9 +8908,8 @@ async fn handle_one_request(
             .unwrap_or_else(|e| crate::cli_response::CliResponse::internal_error(format!("worker join: {e}")));
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         }
-        // Usage v2 (prd-usage-v2): ledger report, activity log, limits.
-        // The handler classifies the caller (Owner/Admin full, a passport
-        // its own workspace, Members refused).
+        // Usage v2 (prd-usage-v2): ledger report, activity log, limits. The handler classifies
+        // the caller (Owner/Admin full, a passport its own workspace, Members refused).
         p if crate::usage_routes::is_route(p) => {
             if crate::usage_routes::is_post_route(p) && !super::http::require_post(&mut *stream, &mut buf, is_post).await {
                 return DispatchOutcome::Done;
@@ -8938,6 +8937,7 @@ async fn handle_one_request(
             .unwrap_or_else(|e| crate::cli_response::CliResponse::internal_error(format!("worker join: {e}")));
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
         }
+        p if crate::look_back_routes::is_route(p) => if !crate::look_back_routes::serve(&mut *stream, &mut buf, p, &path, &query, is_post, bearer_token.as_deref(), state.token.as_str()).await { return DispatchOutcome::Done },
         // People and channels on Home (prd-home-people-channels-v1 S3): the
         // family answers itself (dark, POST guards, the person check, WS).
         p if crate::home_chat::routes::is_route(p) => {

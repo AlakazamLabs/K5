@@ -2116,6 +2116,73 @@ pub fn thread_conversations_with_prefix(prefix: &str) -> Result<Vec<String>, Str
     Ok(out)
 }
 
+/// Thread pointers one read transaction of [`walk_stamped`] covers.
+const WALK_PIECE: usize = 20_000;
+
+/// The Thread lines that name a person, for a person's look back: every line
+/// a login or the owner token wrote, and every card somebody answered. Each
+/// once, with its conversation and its facts, never its text.
+/// In pieces, so no long read keeps the store's old pages. The other lines
+/// are only looked over, not parsed.
+///
+/// `Ok(n)`: `n` lines are damaged: no document behind a pointer, no UTF-8, or
+/// JSON that breaks off. Nothing makes those in the ordinary run of things: a
+/// document and its pointer are written, and [`purge_thread`] takes them away,
+/// in one transaction; a post a person deletes stays as a line without its text
+/// (`deleted`); Threads have no time limit.
+pub fn walk_stamped(mut visit: impl FnMut(&str, super::doc::Stamped)) -> Result<usize, String> {
+    const NAMES_A_PERSON: &[&str] =
+        &[r#""author":{"kind":"user""#, r#""author":{"kind":"owner""#, r#""answeredBy":"#, r#""approval":{"#];
+    let db = db()?;
+    let mut after = String::new();
+    let mut unread = 0;
+    loop {
+        let txn = db.begin_read().map_err(|e| format!("overlay redb read: {e}"))?;
+        let (thread, docs) = match (txn.open_table(THREAD), txn.open_table(DOCS)) {
+            (Ok(t), Ok(d)) => (t, d),
+            (Err(redb::TableError::TableDoesNotExist(_)), _) | (_, Err(redb::TableError::TableDoesNotExist(_))) => return Ok(unread),
+            (Err(e), _) | (_, Err(e)) => return Err(format!("overlay open for the walk: {e}")),
+        };
+        let mut seen = 0;
+        let mut last = after.clone();
+        // From the last pointer of the piece before, which was read already.
+        for entry in thread.range(after.as_str()..).map_err(|e| format!("overlay walk: {e}"))?.take(WALK_PIECE) {
+            let (k, v) = entry.map_err(|e| format!("overlay walk: {e}"))?;
+            seen += 1;
+            if k.value() == after {
+                continue;
+            }
+            last = k.value().to_string();
+            let Some((conv, _seq)) = k.value().rsplit_once('/') else { continue };
+            let Some(body) = docs.get(v.value()).map_err(|e| format!("overlay get doc: {e}"))? else {
+                unread += 1;
+                continue;
+            };
+            let Ok(text) = std::str::from_utf8(body.value()) else {
+                unread += 1;
+                continue;
+            };
+            if !text.starts_with('{') || !text.ends_with('}') {
+                unread += 1;
+                continue;
+            }
+            if !NAMES_A_PERSON.iter().any(|n| text.contains(n)) {
+                continue;
+            }
+            read_counts::note(|c| c.doc_parses += 1);
+            // One line this build can't read is left out, never the whole walk.
+            match serde_json::from_str::<super::doc::Stamped>(text) {
+                Ok(line) => visit(conv, line),
+                Err(_) => unread += 1,
+            }
+        }
+        if seen < WALK_PIECE {
+            return Ok(unread);
+        }
+        after = last;
+    }
+}
+
 /// ticket-thread-v1: remove a conversation's Thread whole, in one write:
 /// its pointers, the docs they point at (a ticket's docs are pointed at
 /// from its own Thread only), their `doc_meta` rows and its
@@ -2430,6 +2497,21 @@ pub mod doc_meta_test {
             let mut meta = txn.open_table(DOC_META).map_err(|e| format!("overlay open doc_meta: {e}"))?;
             for id in ids {
                 meta.remove(*id).map_err(|e| format!("overlay remove doc_meta: {e}"))?;
+            }
+        }
+        txn.commit().map_err(|e| format!("overlay redb commit: {e}"))
+    }
+
+    /// A Thread line whose document is `body` as given; None: none at all.
+    pub fn write_raw_line(conversation_id: &str, seq: i64, id: &str, body: Option<&[u8]>) -> Result<(), String> {
+        let db = db()?;
+        let txn = db.begin_write().map_err(|e| format!("overlay redb write: {e}"))?;
+        {
+            let mut thread = txn.open_table(THREAD).map_err(|e| format!("overlay open thread: {e}"))?;
+            thread.insert(conv_key(conversation_id, seq).as_str(), id).map_err(|e| format!("overlay insert thread: {e}"))?;
+            let mut docs = txn.open_table(DOCS).map_err(|e| format!("overlay open docs: {e}"))?;
+            if let Some(body) = body {
+                docs.insert(id, body).map_err(|e| format!("overlay insert docs: {e}"))?;
             }
         }
         txn.commit().map_err(|e| format!("overlay redb commit: {e}"))

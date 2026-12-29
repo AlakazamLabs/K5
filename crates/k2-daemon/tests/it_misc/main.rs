@@ -45,6 +45,7 @@ mod first_start_homes;
 #[cfg(unix)]
 mod homes_sync_cell_integration;
 mod homes_sync_integration;
+mod look_back_integration;
 mod keep_alive_power_status_integration;
 #[cfg(windows)]
 mod keep_alive_windows_integration;

@@ -684,6 +684,9 @@ fn save_store_with(store: &Store, durable: bool) -> Result<(), String> {
         sync_dir(&dir)?;
     }
     AUTH_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // A role, a login turned off or gone can change who the owner's connection
+    // is. Here, where every change to the logins is written.
+    crate::look_back::link::note();
     Ok(())
 }
 

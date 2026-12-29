@@ -16,25 +16,25 @@ use k2_daemon::test_harness;
 use rusqlite::params;
 use serde_json::{json, Value as J};
 
-const OWNER_TOKEN: &str = "owner-token-homes-sync-0461";
+pub(crate) const OWNER_TOKEN: &str = "owner-token-homes-sync-0461";
 
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 
-struct Resp {
-    status: u16,
-    body: String,
+pub(crate) struct Resp {
+    pub(crate) status: u16,
+    pub(crate) body: String,
 }
 
 impl Resp {
-    fn json(&self) -> J {
+    pub(crate) fn json(&self) -> J {
         serde_json::from_str(&self.body).unwrap_or_else(|e| panic!("not JSON ({e}): {:?}", self.body))
     }
-    fn code(&self) -> String {
+    pub(crate) fn code(&self) -> String {
         self.json()["error"]["code"].as_str().unwrap_or_else(|| panic!("no error code: {}", self.body)).to_string()
     }
 }
 
-fn http(port: u16, method: &str, path: &str, body: Option<&str>) -> Resp {
+pub(crate) fn http(port: u16, method: &str, path: &str, body: Option<&str>) -> Resp {
     let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect");
     s.set_read_timeout(Some(Duration::from_secs(20))).expect("timeout");
     let b = body.unwrap_or("");
@@ -60,18 +60,18 @@ fn http(port: u16, method: &str, path: &str, body: Option<&str>) -> Resp {
     Resp { status, body }
 }
 
-fn ok(port: u16, method: &str, path: &str, body: Option<J>) -> J {
+pub(crate) fn ok(port: u16, method: &str, path: &str, body: Option<J>) -> J {
     let b = body.map(|b| b.to_string());
     let r = http(port, method, path, b.as_deref());
     assert_eq!(r.status, 200, "{method} {path}: {}", r.body);
     r.json()
 }
 
-fn futures_block<F: std::future::Future>(fut: F) -> F::Output {
+pub(crate) fn futures_block<F: std::future::Future>(fut: F) -> F::Output {
     tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(fut))
 }
 
-fn with_temp_home<F: FnOnce(&Path)>(f: F) {
+pub(crate) fn with_temp_home<F: FnOnce(&Path)>(f: F) {
     struct Restore {
         _g: k2_core::test_env::SerialGuard,
         prev_home: Option<std::ffi::OsString>,
@@ -136,7 +136,7 @@ fn login(port: u16, username: &str) -> String {
     r["token"].as_str().expect("token").to_string()
 }
 
-fn seed_workspace(home: &Path, handle: &str) -> String {
+pub(crate) fn seed_workspace(home: &Path, handle: &str) -> String {
     let path = home.join("ws").join(handle);
     std::fs::create_dir_all(&path).expect("workspace dir");
     let db = k2_core::db::shared();
@@ -150,7 +150,7 @@ fn seed_workspace(home: &Path, handle: &str) -> String {
     id
 }
 
-fn passport(workspace_uuid: &str) -> String {
+pub(crate) fn passport(workspace_uuid: &str) -> String {
     let sid = SessionId::new();
     k2_daemon::session_token::mint_session_token(
         &sid,
@@ -161,7 +161,7 @@ fn passport(workspace_uuid: &str) -> String {
     )
 }
 
-fn app_pass(port: u16, name: &str, room: &str) -> String {
+pub(crate) fn app_pass(port: u16, name: &str, room: &str) -> String {
     let r = http(port, "POST", &format!("/cli/skin/users?token={OWNER_TOKEN}"), Some(&format!(r#"{{"username":"{name}"}}"#)));
     assert_eq!(r.status, 200, "skin user add: {}", r.body);
     let r = http(

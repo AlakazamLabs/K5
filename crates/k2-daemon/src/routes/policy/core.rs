@@ -956,6 +956,9 @@ pub(super) const ROWS: &[Route] = &[
     // checks the owner token or an Owner login too).
     get("/cli/llm/accounts/warnings", Member),
     post("/cli/llm/accounts/warnings/dismiss", Owner),
+    // A person's own look back at their year, about the caller only.
+    get("/cli/look-back", Member),
+    both("/cli/look-back/choice", Member),
     post("/cli/mail-manage", Admin),
     // homes-sync-v1 (0.46.1): a person's own Homes and devices. Any login
     // (and the owner token); the handler binds the person from the

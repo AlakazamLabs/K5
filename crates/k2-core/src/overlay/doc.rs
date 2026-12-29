@@ -542,6 +542,48 @@ impl PostAuthor {
     }
 }
 
+/// The part of an [`OverlayDoc`] that says who did what and when, without its
+/// text ([`super::store::walk_stamped`]).
+#[derive(Debug, Clone, Deserialize)]
+pub struct Stamped {
+    pub id: String,
+    pub kind: String,
+    pub from: String,
+    pub created_at: i64,
+    #[serde(default)]
+    pub via: Option<String>,
+    #[serde(default)]
+    pub widget: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    pub design: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    pub author: Option<PostAuthor>,
+    #[serde(default)]
+    pub choice: Option<StampedCard>,
+    #[serde(default)]
+    pub secret: Option<StampedCard>,
+    #[serde(default)]
+    pub handoff: Option<StampedCard>,
+    #[serde(default)]
+    pub approval: Option<super::approval::ApprovalCardBody>,
+    #[serde(default)]
+    pub external: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    pub imported: Option<serde::de::IgnoredAny>,
+    #[serde(default)]
+    pub deleted: bool,
+}
+
+/// How a card ended ([`Stamped`]).
+#[derive(Debug, Clone, Deserialize)]
+pub struct StampedCard {
+    pub status: String,
+    #[serde(default, rename = "answeredBy")]
+    pub answered_by: Option<PostAuthor>,
+    #[serde(default, rename = "answeredAt")]
+    pub answered_at: Option<i64>,
+}
+
 /// One overlay document body. Secret **value** never lives here.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct OverlayDoc {

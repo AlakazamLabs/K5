@@ -82,6 +82,10 @@ async fn the_agent_cell_socket_refuses_every_homes_route() {
         ("GET", "/cli/me/homes/push", ""),
         ("POST", "/cli/me/homes/view", r#"{"home":"list"}"#),
         ("GET", "/cli/me/homes/view", ""),
+        // Nor their look back.
+        ("GET", "/cli/look-back?year=2026&tz=UTC", ""),
+        ("GET", "/cli/look-back/choice?year=2026", ""),
+        ("POST", "/cli/look-back/choice", r#"{"year":2026,"choice":"seen"}"#),
     ] {
         let raw = format!(
             "{method} {path} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\n\

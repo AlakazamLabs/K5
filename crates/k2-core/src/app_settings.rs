@@ -2245,6 +2245,7 @@ fn write_settings_file(json: &str) -> Result<(), String> {
     let file = settings_file();
     crate::fs_atomic::atomic_write_mode(&file, json.as_bytes(), 0o600).map_err(|e| format!("write {file:?}: {e}"))?;
     restrict_mode(&file);
+    crate::look_back::link::note(); // `ownerAccounts`: every write of the settings comes by here
     Ok(())
 }
 

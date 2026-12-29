@@ -193,3 +193,26 @@ impl Shares {
         Ok(self)
     }
 }
+
+/// One login, as a person's own look back needs it ([`crate::look_back`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginFact {
+    pub id: String,
+    pub username: String,
+    pub role: Role,
+    /// Turned off: still somebody who was here, but nobody's connection.
+    pub disabled: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Every login on this server, and how many were removed. Read only: a login
+/// without an id yet has an empty one.
+pub fn login_facts() -> Result<(Vec<LoginFact>, usize), String> {
+    let store = load_store()?;
+    let now = store
+        .users
+        .iter()
+        .map(|u| LoginFact { id: u.id.clone(), username: u.username.clone(), role: u.role, disabled: u.disabled, created_at: u.created_at })
+        .collect();
+    Ok((now, store.retired_ids.len()))
+}

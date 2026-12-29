@@ -133,6 +133,7 @@ pub const DECIDED: &[(&str, Goes)] = &[
     ("llm-accounts", Stays),
     ("login-reset-links.json", Stays),
     ("logs", Stays),
+    ("look-back", Stays),
     ("mail-outbound", Stays),
     ("mail-secrets.json", Stays),
     ("mail-sieve-flagged.json", Stays),

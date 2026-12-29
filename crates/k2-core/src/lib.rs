@@ -385,6 +385,8 @@ pub mod feedback_brief;
 pub mod html_tokens;
 // Link previews: a page head's Open Graph / Twitter / <title> fields.
 pub mod link_meta;
+// A person's own look back at the year: their numbers, counted when they ask.
+pub mod look_back;
 // The mail reader's HTML cleaner (prd-ocmail-admin-in-k2-v1 §5.4/§7.5):
 // no script, no remote content, links kept only as inert data.
 pub mod mail_html;

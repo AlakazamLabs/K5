@@ -230,6 +230,8 @@ mod tests {
         ("POST", "/cli/llm/accounts/for/refresh"),
         ("GET", "/cli/me/homes"),
         ("POST", "/cli/me/homes/view"),
+        ("GET", "/cli/look-back"),
+        ("POST", "/cli/look-back/choice"),
         ("GET", "/cli/me/stash"),
         ("POST", "/cli/me/stash/push"),
         ("GET", "/cli/settings/get"),

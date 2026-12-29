@@ -2039,6 +2039,29 @@ fn a_home_workspace_takes_its_own_things_along() {
     }
 }
 
+/// What people here answered about their look back, and whose the owner's
+/// connection is, stays with this server when its home folder is cloned.
+#[test]
+fn a_home_workspace_leaves_peoples_look_back_behind() {
+    let home = crate::test_env::TempHome::new();
+    let own = crate::paths::k2_home();
+    write(&own.join("agent/ROLE.md"), "mine");
+    crate::look_back::choice::set("id-ada", 2026, "declined", &["id-ada".into()]).expect("a choice");
+    let _db = crate::db::scoped_for_test();
+    crate::look_back::link::note_start();
+    let mut made: Vec<String> = fs::read_dir(own.join("look-back")).expect("the folder").map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    made.sort();
+    assert_eq!(made, ["choices.json", "link.json"], "both files are there to be left");
+    for carry in [false, true] {
+        let mut o = opts(home.path());
+        o.carry_secrets = carry;
+        let inv = inventory(&home.path().to_string_lossy(), o).expect("the inventory");
+        let all: Vec<&str> = inv.entries.iter().map(|e| e.rel_path.as_str()).collect();
+        assert!(all.iter().any(|p| p.ends_with("agent/ROLE.md")), "{all:?}");
+        assert!(!all.iter().any(|p| p.contains("look-back")), "carry={carry}: {all:?}");
+    }
+}
+
 // ── 0.46.0: a clone carries its Threads (slice B) ──────────────────────
 
 /// A clone id + `threads/threads.json` ride the bundle; a bundle built the

@@ -1066,6 +1066,8 @@ async fn async_main() {
         Ok(n) => log_debug!("[daemon/users] gave {n} Connect account(s) a stable id"),
         Err(e) => log_debug!("[daemon/users] ERROR: Connect account id backfill: {e}"),
     }
+    // Who is linked to this connection as of now (a person's look back).
+    k2_core::look_back::link::note_start();
     // 0.46.20, once (a marker): typed sign-in names in the existing
     // auth-audit lines that match no current or former account become
     // unknown_username (a password pasted into the username box), and one

@@ -345,6 +345,8 @@ pub mod notify_sound;
 pub mod people_picture_routes;
 /// homes-sync-v1 (0.46.1): `/cli/me/homes*`, a person's Homes between devices.
 pub mod homes_routes;
+/// `/cli/look-back*`, a person's own look back at their year.
+pub mod look_back_routes;
 /// stash-sync-v1 (0.46.7): `/cli/me/stash*`, a person's prompt stash between devices.
 pub mod stash_routes;
 /// The setup checklist (prd-setup-checklist-v1 C1): `/cli/first-run/*`.
