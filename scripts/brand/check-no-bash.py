@@ -26,9 +26,10 @@ shell CLI could be there these ways, and each is looked for:
     case) is refused on its own, with no copy beside it.
   - the copy a brand other than k2 embeds: k5's build replaces the
     script's `# >>> k5-bridge` ... `# <<< k5-bridge` section with its
-    one-line stand-in, then puts the brand's words in it (K2 its product,
-    k2 its command: scripts/brand/shell_words.py, with each brand/<id>'s
-    names and K2_BRAND_DIR's; k2_brand::bridge::shell_for, which the k5
+    one-line stand-in, then puts the brand's words, machine names and
+    hosts in it (scripts/brand/shell_words.py and page_slots.py, with each
+    brand/<id>'s values and K2_BRAND_DIR's;
+    k2_brand::bridge::shell_for_this_brand, which the k5
     program and the daemon apply), so that copy and its hashes count as
     the shell CLI too, byte for byte.
   - packed: every packed stream in a file is unpacked, and it counts when
@@ -201,22 +202,24 @@ def without_k5_bridge(cli):
     return (text[:a] + "\n" + "\n".join(lines) + "\n" + text[b + len(closing):]).encode("utf-8", "surrogateescape")
 
 
-def _shell_words():
-    """scripts/brand/shell_words.py, beside this file: the brand's words in
-    its copy of the shell."""
+def _beside(name):
+    """The module `name`.py beside this file: shell_words (the brand's
+    words, machine names and hosts in its copy of the shell) or page_slots
+    (how it says the k5 program's switch)."""
     import importlib.util
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shell_words.py")
-    spec = importlib.util.spec_from_file_location("shell_words", path)
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), name + ".py")
+    spec = importlib.util.spec_from_file_location(name, path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
 def brand_names():
-    """The (product, command, ids prefix, zone, sign-in name) of every brand a copy
-    could be built for other than k2: each brand/<id>/brand.toml of this repo, and the brand
-    K2_BRAND_DIR names (a partner's folder elsewhere)."""
-    words = _shell_words()
+    """The (product, command, ids prefix, zone, sign-in name, whether the k5
+    program is its default, its pages' hosts) of every brand a copy could be
+    built for other than k2: each brand/<id>/brand.toml of this repo, and
+    the brand K2_BRAND_DIR names (a partner's folder elsewhere)."""
+    words, slots = _beside("shell_words"), _beside("page_slots")
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
     dirs = []
     brands = os.path.join(root, "brand")
@@ -229,7 +232,8 @@ def brand_names():
     for d in dirs:
         if not os.path.isfile(os.path.join(d, "brand.toml")):
             continue
-        names = words.brand_names(d) + words.brand_ids(d) + (words.brand_login(d),)
+        names = words.brand_names(d) + words.brand_ids(d) + (
+            words.brand_login(d), slots.k5_cli_default(d), words.brand_prose(d))
         if names[:4] != ("K2", "k2", "dev.k2", "k2.dev") and names not in out:
             out.append(names)
     return out
@@ -239,16 +243,20 @@ def brand_names():
 def copies(cli):
     """The byte-for-byte forms of the shell CLI a build can carry: brand
     k2's (<cli/k2> itself), and every other brand's (the k5-bridge section
-    swapped for its stand-in, then the brand's words: shell_words.py, the
-    rule of k2_brand::bridge::shell_for)."""
+    swapped for its stand-in, then the k5 program's switch as the brand
+    says it, the brand's words, its machine names and its pages' hosts: the
+    steps of scripts/build-cli.sh --brand, in its order, and the rule of
+    k2_brand::bridge::shell_for_this_brand). tests/garden/no-bash-check.sh
+    holds them to the bytes build-cli.sh writes."""
     other = without_k5_bridge(cli)
     if other is None:
         return (cli,)
-    words = _shell_words()
+    words, slots = _beside("shell_words"), _beside("page_slots")
     text = other.decode("utf-8", "surrogateescape")
     forms = [cli]
-    for product, name, prefix, zone, login in brand_names():
-        form = words.shell_ids(words.shell_words(text, product, name, login), prefix, zone).encode("utf-8", "surrogateescape")
+    for product, name, prefix, zone, login, k5_default, prose in brand_names():
+        form = words.shell_words(slots.k5_words(text, k5_default), product, name, login)
+        form = words.shell_hosts(words.shell_ids(form, prefix, zone), prose).encode("utf-8", "surrogateescape")
         if form not in forms:
             forms.append(form)
     return tuple(forms)

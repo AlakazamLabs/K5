@@ -224,6 +224,40 @@ check --cli "$REAL" "$T/worded/k2-daemon"
 [ "$rc" = 1 ] && [[ "$out" == *"worded/k2-daemon: at byte 4096: the shell CLI's first two lines, as text"* ]] \
     || die "another brand's worded copy, as text: $rc $out"; ok
 
+# The check knows each brand's copy byte for byte as build-cli.sh --brand
+# writes it, with every step of the rule: packed as the root helper packs
+# it, it is the shell CLI and not only another copy, and its hashes alone
+# are refused.
+for b in k5 xy; do
+    mkdir -p "$T/copy-$b"
+    bash "$HERE/scripts/build-cli.sh" --brand "$b" --out "$T/copy-$b.sh" > /dev/null || die "build-cli.sh wrote no copy for brand $b"
+    python3 - "$C" "$T/copy-$b.sh" "$T/copy-$b" <<'PY'
+import hashlib, importlib.util, os, sys, zlib
+spec = importlib.util.spec_from_file_location("check_no_bash", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+with open(sys.argv[2], "rb") as f:
+    copy = f.read()
+out = sys.argv[3]
+junk = b"a program's own text, which says nothing\0" * 200
+c = zlib.compressobj(9, zlib.DEFLATED, -15)
+files = {
+    "k2-root-helper": c.compress(copy) + c.flush(),
+    "sha256": hashlib.sha256(copy).hexdigest().encode(),
+    "blake3": m.blake3_hex(copy).encode(),
+}
+for name, data in files.items():
+    with open(os.path.join(out, name), "wb") as f:
+        f.write(junk + data + junk)
+PY
+    check --cli "$REAL" "$T/copy-$b"
+    [ "$rc" = 1 ] \
+        && [[ "$out" == *"copy-$b/k2-root-helper: at byte "*": a raw deflate stream that inflates to the shell CLI, byte for byte"* ]] \
+        && [[ "$out" == *"copy-$b/sha256: at byte "*": the shell CLI's sha256 (hex), as text"* ]] \
+        && [[ "$out" == *"copy-$b/blake3: at byte "*": the shell CLI's BLAKE3 (hex), as text"* ]] \
+        || die "brand $b's copy, as build-cli.sh writes it: $rc $out"; ok
+done
+
 check --cli "$CLI" "$T/nowhere"
 [ "$rc" = 1 ] && [[ "$out" == *"nowhere: can't read it"* ]] \
     && [[ "$out" == *"REFUSED: a file could not be read, so the build was not checked"* ]] || die "a missing file: $out"; ok
