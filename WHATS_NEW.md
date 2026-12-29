@@ -21,6 +21,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **Closing the app shows its question about running agents on top,** also with Needs you open.
 - **A Linux server's virtual desktop has a plain background** with the logo in the middle. A desktop you've set up yourself stays as it is.
 - **Fixed: on Windows, New Window and opening a ticket in its own window** no longer freeze the app.
+- **Known issue, as in 0.47.7:** if you quit K5 with Cmd+Q, or close an extra window with its red button, K5 doesn't ask about text you haven't saved. Save it first. Cmd+Q doesn't save a running timer's time either: stop the timer first.
 
 ### Your agents
 - **Your Admin Agent hears when an agent it looks after stops to ask something,** in Claude, Codex, Gemini or Grok, if you've turned on "Answer other agents' questions for me". It's told to leave passwords, sign-ins and payments to you, and K5 refuses the ones it recognises.
