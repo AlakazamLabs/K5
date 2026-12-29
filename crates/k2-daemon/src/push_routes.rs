@@ -2125,8 +2125,14 @@ mod tests {
             "bell-off gina and disabled dis are skipped; the linked login is the owner"
         );
         // Assignee targeting still narrows, and still follows the bell.
+        {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            conn.execute("INSERT INTO projects (id, name, path, handle) VALUES ('bellws', 'bellws', '/tmp/bellws', 'bellws')", []).expect("a workspace");
+        }
+        let ticket = k2_core::feedback::create(k2_core::feedback::NewFeedback { project_id: "bellws".into(), agent_name: "a".into(), kind: "fyi".into(), title: "A title".into(), ..Default::default() }).expect("a ticket").id;
         let groups = ticket_or_project_targets(&PushEvent::FeedbackCommented {
-            feedback_id: "f".into(),
+            feedback_id: ticket,
             assignees: vec!["bellgina".into(), "bellmo".into()],
         });
         assert_eq!(groups.len(), 1);

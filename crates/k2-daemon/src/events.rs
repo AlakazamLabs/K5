@@ -523,7 +523,9 @@ mod tests {
         ];
         for (hook, want_reason) in cases {
             let mut rx = crate::session_events::subscribe();
-            sink.emit(hook.clone(), serde_json::json!({}));
+            // A ticket's word names its project, as the product's does.
+            let payload = if hook.event_name().starts_with("feedback:") { serde_json::json!({ "projectPath": "/x/agent" }) } else { serde_json::json!({}) };
+            sink.emit(hook.clone(), payload);
             let mut found = false;
             while let Ok(got) = rx.try_recv() {
                 let hit = match (&got, hook) {
