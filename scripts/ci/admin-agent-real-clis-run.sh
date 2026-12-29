@@ -5,7 +5,7 @@
 # crates/k2-daemon/tests/data/bell/standin_clis.py), checks that all
 # five ignored tests are there, then runs them one after the other.
 #
-# K2_BELL_ONLY=<part of a name> runs only those.
+# K2_BELL_ONLY=<pattern> runs only the tests it finds in their names.
 #
 # Needs: Linux or macOS, node and npm, python3, curl, the npm registry and
 # x.ai, cargo and cargo-nextest. Another version: K2_BELL_CLAUDE=…,
@@ -35,6 +35,6 @@ n="$(grep -c '_rings_and_is_answered' <<<"$listed" || true)"
 if [ "$n" -ne 5 ]; then
     echo "admin-agent-real-clis-run: $n of the 5 tests listed:"; printf '%s\n' "$listed"; exit 1
 fi
-[ -z "${K2_BELL_ONLY:-}" ] || FILTER="$FILTER and test($K2_BELL_ONLY)"
+[ -z "${K2_BELL_ONLY:-}" ] || FILTER="$FILTER and test(/$K2_BELL_ONLY/)"
 cargo nextest run --locked -p k2-daemon --test it_sessions --run-ignored only -E "$FILTER" \
     --no-fail-fast --status-level all --final-status-level all --success-output final --test-threads "${K2_BELL_AT_ONCE:-1}"

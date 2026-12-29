@@ -108,6 +108,8 @@ def start(tool, program, home, ws, port):
         env |= {"GEMINI_API_KEY": KEY, "GOOGLE_GEMINI_BASE_URL": f"http://127.0.0.1:{port}"}
     else:
         open(there + "/config.toml", "w").write(f'[models]\ndefault = "s"\n[model.s]\nmodel = "s"\nbase_url = "http://127.0.0.1:{port}/v1"\nname = "s"\napi_key = "{KEY}"\ncontext_window = 200000\n')
+        # As K5 writes it for a workspace it knows (`cli_folder_trust`).
+        open(there + "/trusted_folders.toml", "w").write(f'[folders."{ws}"]\ntrusted = true\ndecided_at = {int(time.time())}\n')
         env["XAI_API_KEY"] = KEY
         args = ["--permission-mode", "default"]
     sets = "".join(f"export {k}={shlex.quote(v)}\n" for k, v in env.items())
