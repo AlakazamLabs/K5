@@ -49,6 +49,23 @@ fn the_join_script_parses_and_refuses_an_unknown_option() {
     assert!(err.contains("Unknown option: --binary"), "{err}");
 }
 
+/// A shell may take a byte above 0x7f for part of the name before it: in the
+/// scripts for a node such a name stands in braces.
+#[test]
+fn a_name_before_a_byte_that_is_not_ascii_stands_in_braces() {
+    let join = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/node/join.sh");
+    for p in scripts().into_iter().chain([join]) {
+        let text = std::fs::read(&p).unwrap();
+        for (n, line) in text.split(|b| *b == b'\n').enumerate() {
+            for (at, _) in line.iter().enumerate().filter(|(_, b)| **b == b'$') {
+                let name = line[at + 1..].iter().take_while(|b| b.is_ascii_alphanumeric() || **b == b'_').count();
+                let next = line.get(at + 1 + name).copied().unwrap_or(b'\n');
+                assert!(name == 0 || next.is_ascii(), "{}:{}: {}", p.display(), n + 1, String::from_utf8_lossy(line));
+            }
+        }
+    }
+}
+
 /// `k2-node tools install`, typed at the machine, takes every registry
 /// package (a stand-in mise notes what it was asked); root is told to run it
 /// as the node's user, and nothing is installed.

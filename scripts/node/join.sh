@@ -126,7 +126,7 @@ curl -fsSL --proto '=https' -o "$TMP/k2-node" "$URL" || die "The download didn't
 GOT="$(sha "$TMP/k2-node")"
 # The SHA-256 must be the one the server checked (its release signature).
 [ "$GOT" = "$WANT" ] || die "The download didn't match the server's checksum, so nothing was installed. Try again later."
-say "Getting the job runner $VERSION from $SERVER… checksum matches"
+say "Getting the job runner $VERSION from ${SERVER}… checksum matches"
 chmod 755 "$TMP/k2-node"
 
 # 4. What this machine says about itself (shown on the owner's card as
