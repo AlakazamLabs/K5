@@ -69,7 +69,7 @@ ignore = [
     { id = "RUSTSEC-2026-0368", reason = "Advisories are in ZipArchive::extract()/ZipStreamReader::extract(); K2 never calls them (own extractor fs_extract.rs masks modes to 0o777 since 0.46.3; tauri-plugin-updater's zip 4.6 is Windows-installer only). k2-core is on zip 9.0.5 (fixed); left: the updater's zip 4.6.1. Fix: tauri-plugin-updater 2.14.1 (zip 9), parked for 0.46.16 behind a signed self-update test." },
     # zip 4.6.1
     { id = "RUSTSEC-2026-0369", reason = "Advisories are in ZipArchive::extract()/ZipStreamReader::extract(); K2 never calls them (own extractor fs_extract.rs masks modes to 0o777 since 0.46.3; tauri-plugin-updater's zip 4.6 is Windows-installer only). k2-core is on zip 9.0.5 (fixed); left: the updater's zip 4.6.1. Fix: tauri-plugin-updater 2.14.1 (zip 9), parked for 0.46.16 behind a signed self-update test." },
-    # zvariant 5.15.1
+    # zvariant 5.15.2
     { id = "RUSTSEC-2026-0370", reason = "Unmaintained zbus sub-crate split; Linux desktop D-Bus (notify-rust, opener), and zbus is also a direct dependency of k2-deskd and kessel-video. No known vulnerability. Revisit with zbus 6." },
     # zbus_names 4.3.5
     { id = "RUSTSEC-2026-0371", reason = "Unmaintained zbus sub-crate split; Linux desktop D-Bus (notify-rust, opener), and zbus is also a direct dependency of k2-deskd and kessel-video. No known vulnerability. Revisit with zbus 6." },

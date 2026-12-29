@@ -440,7 +440,7 @@ id = "GHSA-mrhx-c7xc-m3w5"
 ignoreUntil = 2027-01-15T00:00:00Z
 reason = "zod 3.25.76 is listed in package.json dependencies but nothing in src/ or sdk/ imports it (grep), so it isn't in any bundle. Fix: drop the unused dependency or bump it."
 
-# zvariant 5.15.1
+# zvariant 5.15.2
 [[IgnoredVulns]]
 id = "RUSTSEC-2026-0370"
 ignoreUntil = 2027-01-15T00:00:00Z
