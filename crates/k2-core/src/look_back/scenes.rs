@@ -23,7 +23,7 @@ mod least {
     pub const ASKED: usize = 5;
     /// Requests, and the days they were on.
     pub const NIGHT: (i64, usize) = (50, 5);
-    /// Apps online.
+    /// Apps and pages online, together.
     pub const SHIPPED: i64 = 1;
     /// Agents at work at once.
     pub const TOGETHER: usize = 3;
@@ -239,12 +239,12 @@ impl View<'_> {
 
     fn shipped(&self) -> Value {
         let Some(shipped) = &self.found.shipped else { return state(false) };
-        if shipped.apps < least::SHIPPED {
+        if shipped.apps + shipped.pages < least::SHIPPED {
             return state(shipped.releases > 0);
         }
         json!({
             "state": "ok", "since": self.since(shipped.since),
-            "apps": shipped.apps, "releases": shipped.releases,
+            "apps": shipped.apps, "releases": shipped.releases, "pages": shipped.pages,
         })
     }
 

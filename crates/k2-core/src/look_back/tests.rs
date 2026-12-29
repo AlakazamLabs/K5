@@ -1031,6 +1031,67 @@ fn shipped_counts_their_agents_apps_that_are_online() {
     assert_eq!((&got["apps"], &got["releases"]), (&2.into(), &6.into()), "{v:#}");
 }
 
+/// What an agent published with `publish` counts beside the Apps: only what is
+/// theirs, from this year, running and open to the web, and no App twice.
+#[test]
+fn shipped_counts_the_pages_their_agents_published() {
+    let s = Server::new();
+    let ada = s.login("ada", Role::Member, "2026-01-01");
+    s.login("bo", Role::Owner, "2026-01-01");
+    for a in ["a", "x"] {
+        s.agent(a);
+    }
+    s.wrote(user("ada"), "a", at("2026-11-20", "10:00"));
+    let t = at("2026-11-21", "10:00");
+    let publish = |id: &str, made: i64| {
+        s.sql(
+            "INSERT INTO published_services (id, project_id, name, cmd, cwd, port, expose, desired, pid, created_at) \
+             VALUES (?1, 'a', ?1, 'node s.js', '/w/a', 4700, 'tunnel', 'running', 77, ?2)",
+            params![id, made],
+        );
+    };
+    let but = |id: &str, set: &str| {
+        publish(id, t);
+        s.sql(&format!("UPDATE published_services SET {set} WHERE id = ?1"), params![id]);
+    };
+    let shipped = || year(&ada, LA, false)["scenes"]["shipped"].clone();
+
+    // None of these: each would count but for one thing.
+    but("somebody-elses", "project_id = 'x'");
+    but("stopped", "desired = 'stopped'");
+    but("not-up", "pid = NULL");
+    but("local", "expose = 'local'");
+    but("no-address-yet", "hostname_pending = 1");
+    but("dev-server", "dev_mem_mb = 4096");
+    but("app-without-its-row", "cmd = '(app)'");
+    publish("last-year", at("2025-11-21", "10:00"));
+    assert_eq!(shipped(), serde_json::json!({ "state": "none" }));
+
+    // Only pages.
+    publish("site", t);
+    publish("docs", t + 86_400);
+    let pages = |apps: i64, releases: i64, since: &str| {
+        serde_json::json!({ "state": "ok", "since": since, "apps": apps, "releases": releases, "pages": 2 })
+    };
+    assert_eq!(shipped(), pages(0, 0, "2026-11-21"));
+
+    // An App beside them, whose own service is in the same table.
+    publish("shop-service", t);
+    s.sql(
+        "INSERT INTO apps (app_id, service_id, owner_workspace, state, created_by, created_at, updated_at) VALUES ('shop', 'shop-service', 'a', 'running', 'owner', ?1, ?1)",
+        params![t - 86_400],
+    );
+    s.sql(
+        "INSERT INTO deployments (id, app_id, kind, actor, result, started_at, live_at) VALUES ('d', 'shop', 'deploy', 'owner', 'live', ?1, ?1)",
+        params![t],
+    );
+    assert_eq!(shipped(), pages(1, 1, "2026-11-20"), "the first of all is the App's");
+
+    // Only the App: the field stays, at 0.
+    s.sql("UPDATE published_services SET desired = 'stopped' WHERE id IN ('site', 'docs')", []);
+    assert_eq!(shipped(), serde_json::json!({ "state": "ok", "since": "2026-11-20", "apps": 1, "releases": 1, "pages": 0 }));
+}
+
 #[test]
 fn an_empty_and_a_thin_server_say_so_without_numbers() {
     let s = Server::new();

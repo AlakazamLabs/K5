@@ -57,6 +57,8 @@ pub(super) struct Talk {
 pub(super) struct Shipped {
     pub apps: i64,
     pub releases: i64,
+    /// What they published with `publish`, beside the Apps.
+    pub pages: i64,
     pub since: Option<i64>,
 }
 
@@ -408,9 +410,11 @@ pub(super) fn one_piece_for_test(span: &Span, after: i64) {
 }
 
 /// Apps their agents made from `begin` on that are online now, the releases
-/// that went live since, and the first of either.
+/// that went live since, what they published themselves and is online now, and
+/// the first of any.
 fn apps(conn: &Connection, begin: i64, until: i64, cast: &HashSet<String>) -> rusqlite::Result<Shipped> {
     use crate::deploy::store::{KIND_DEPLOY, STATE_PARKED, STATE_RUNNING};
+    use crate::published_services::{CMD_APP_SENTINEL, DESIRED_RUNNING, EXPOSE_TUNNEL};
     let mut made = conn.prepare(
         "SELECT COUNT(*), MIN(created_at) FROM apps WHERE owner_workspace = ?1 AND created_at >= ?2 AND created_at < ?3 \
          AND state IN (?4, ?5) AND suspended_at IS NULL",
@@ -419,14 +423,24 @@ fn apps(conn: &Connection, begin: i64, until: i64, cast: &HashSet<String>) -> ru
         "SELECT COUNT(*), MIN(d.live_at) FROM deployments d JOIN apps a ON a.app_id = d.app_id \
          WHERE a.owner_workspace = ?1 AND d.kind = ?4 AND d.live_at >= ?2 AND d.live_at < ?3",
     )?;
+    // Running, and open to the web: not an App's own service (its row there says
+    // so, or the App does), nor a dev server.
+    let mut published = conn.prepare(
+        "SELECT COUNT(*), MIN(created_at) FROM published_services WHERE project_id = ?1 AND created_at >= ?2 AND created_at < ?3 \
+         AND desired = ?4 AND pid IS NOT NULL AND expose = ?5 AND hostname_pending = 0 AND dev_mem_mb IS NULL \
+         AND cmd != ?6 AND id NOT IN (SELECT service_id FROM apps)",
+    )?;
     let mut out = Shipped::default();
     let two = |r: &rusqlite::Row<'_>| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?));
     for id in cast {
         let (apps, first_app) = made.query_row(params![id, begin, until, STATE_RUNNING, STATE_PARKED], two)?;
         let (releases, first_live) = live.query_row(params![id, begin, until, KIND_DEPLOY], two)?;
+        let (pages, first_page) =
+            published.query_row(params![id, begin, until, DESIRED_RUNNING, EXPOSE_TUNNEL, CMD_APP_SENTINEL], two)?;
         out.apps += apps;
         out.releases += releases;
-        out.since = [out.since, first_app, first_live].into_iter().flatten().min();
+        out.pages += pages;
+        out.since = [out.since, first_app, first_live, first_page].into_iter().flatten().min();
     }
     Ok(out)
 }
