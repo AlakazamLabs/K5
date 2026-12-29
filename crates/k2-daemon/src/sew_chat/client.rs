@@ -82,6 +82,10 @@ pub const DEFAULT_SPACE_KEY: &str = k2_core::sew_chat::store::DEFAULT_SPACE_KEY;
 const WAIT_MS_MAX: u64 = 25_000;
 /// Pages read per listing before giving up (100 items each).
 const MAX_PAGES: usize = 50;
+/// Ids asked for in one call.
+const IDS_MAX: usize = 100;
+/// The longest a question right before a handover waits for its answer.
+const ASK_NOW_TIMEOUT: Duration = Duration::from_secs(5);
 const SPACES_TTL: Duration = Duration::from_secs(60);
 const MEMBERS_TTL: Duration = Duration::from_secs(300);
 
@@ -368,6 +372,43 @@ impl SewClientChat {
         })
     }
 
+    /// [`Self::get_as`] for what is asked right before a handover: one try, and
+    /// a short one.
+    fn get_now<T: DeserializeOwned + Send>(&self, a: &ActAs, path: String, q: Vec<(&'static str, String)>) -> R<T> {
+        let a2 = a.clone();
+        self.run(move |m| {
+            let (a, path, q) = (a2.clone(), path.clone(), q.clone());
+            async move {
+                let c = act(&m, &a)?;
+                get_opts(&c, &path, &q, RequestOptions::new().timeout(ASK_NOW_TIMEOUT).no_retry()).await
+            }
+        })
+    }
+
+    /// Every page of a list, within [`ASK_NOW_TIMEOUT`] in all.
+    fn pages_now<T: DeserializeOwned + Send>(&self, a: &ActAs, path: String, q: &[(&'static str, &str)], id: impl Fn(&T) -> String) -> R<Vec<T>> {
+        let until = Instant::now() + ASK_NOW_TIMEOUT;
+        let (mut out, mut after) = (Vec::new(), None::<String>);
+        while Instant::now() < until {
+            let mut q: Vec<(&'static str, String)> = q.iter().map(|(k, v)| (*k, v.to_string())).collect();
+            q.push(("limit", "100".into()));
+            q.extend(after.take().map(|x| ("after", x)));
+            let p: PPage<T> = self.get_now(a, path.clone(), q)?;
+            after = p.items.last().map(&id);
+            out.extend(p.items);
+            if !p.has_more || after.is_none() {
+                return Ok(out);
+            }
+        }
+        Err(SewError::new(503, "unavailable", "the list took too long"))
+    }
+
+    fn space_member_ids_now(&self, a: &ActAs, space_id: &str) -> R<Vec<String>> {
+        let path = r::with_id(r::SPACE_MEMBERS, parse_id(space_id)?);
+        let all: Vec<SpaceMember> = self.pages_now(a, path, &[], |m: &SpaceMember| m.member_id.to_string())?;
+        Ok(all.iter().map(|m| m.member_id.to_string()).collect())
+    }
+
     fn default_space_slug() -> Option<String> {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -471,6 +512,55 @@ impl SewChat for SewClientChat {
         let p: PPage<PMessage> = self.get_as(a, r::MESSAGES_BY_IDS.to_string(), vec![("ids", id.to_string())])?;
         let m = p.items.into_iter().find(|m| m.id == id).ok_or_else(|| SewError::not_found("message not found"))?;
         Ok(self.map_messages(a, std::slice::from_ref(&m))?.remove(0))
+    }
+
+    fn channel_now(&self, a: &ActAs, id: &str) -> R<Channel> {
+        let c: PChannel = self.get_now(a, r::with_id(r::CHANNEL, parse_id(id)?), vec![])?;
+        Ok(map_channel(&c, None))
+    }
+
+    fn default_space_now(&self, a: &ActAs) -> R<Option<Space>> {
+        let Some(slug) = Self::default_space_slug() else {
+            return Ok(None);
+        };
+        let known = self.spaces.lock().unwrap_or_else(|p| p.into_inner()).get(&a.external_id()).and_then(|(_, v)| v.iter().find(|s| s.slug == slug).cloned());
+        if known.is_some() {
+            return Ok(known);
+        }
+        let mine: Vec<Space> = self.pages_now(a, r::SPACES.to_string(), &[("scope", "mine")], |s: &PSpace| s.id.to_string())?.iter().map(map_space).collect();
+        Ok(mine.into_iter().find(|s| s.slug == slug))
+    }
+
+    fn messages_by_ids(&self, a: &ActAs, ids: &[String]) -> R<Vec<Message>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(IDS_MAX) {
+            let p: PPage<PMessage> = self.get_now(a, r::MESSAGES_BY_IDS.to_string(), vec![("ids", id_list(chunk)?)])?;
+            // Nobody reads the names here.
+            out.extend(p.items.iter().map(|m| map_message(m, &HashMap::new())));
+        }
+        Ok(out)
+    }
+
+    fn members_now(&self, a: &ActAs, space_id: Option<&str>, ids: &[String]) -> R<Vec<String>> {
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(IDS_MAX) {
+            let list = id_list(chunk)?;
+            let p: PPage<PMember> = self.get_now(a, r::MEMBERS.to_string(), vec![("ids", list.clone())])?;
+            let here: Vec<String> = p.items.iter().filter(|m| !m.deactivated).map(|m| m.id.to_string()).collect();
+            let Some(space) = space_id else {
+                out.extend(here);
+                continue;
+            };
+            let path = r::with_id(r::SPACE_MEMBERS, parse_id(space)?);
+            let there: Vec<String> = match self.get_now::<PPage<SpaceMember>>(a, path, vec![("ids", list)]) {
+                Ok(p) => p.items.iter().map(|m| m.member_id.to_string()).collect(),
+                // An older Sew takes no `ids` here: its whole list.
+                Err(e) if e.status == 400 => self.space_member_ids_now(a, space)?,
+                Err(e) => return Err(e),
+            };
+            out.extend(here.into_iter().filter(|m| there.contains(m)));
+        }
+        Ok(out)
     }
 
     fn wait(&self, a: &ActAs, channel_id: &str, after: Option<&str>, wait_ms: u64) -> R<Vec<Message>> {
@@ -1028,6 +1118,11 @@ pub(crate) fn map_space(s: &PSpace) -> Space {
 
 pub(crate) fn map_role(r: &PRole) -> Role {
     Role { id: r.id.to_string(), name: if r.is_everyone { "everyone".to_string() } else { r.name.clone() }, position: r.position }
+}
+
+/// `ids` as Sew's list query takes them.
+fn id_list(ids: &[String]) -> R<String> {
+    Ok(ids.iter().map(|i| parse_id(i).map(|i| i.to_string())).collect::<R<Vec<_>>>()?.join(","))
 }
 
 pub(crate) fn map_member(m: &PMember) -> MemberRef {

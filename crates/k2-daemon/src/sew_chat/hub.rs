@@ -19,6 +19,11 @@
 //! jumps to the head and says so in one status line, never re-injecting.
 //! No chat text is written to disk: held deliveries live in memory only.
 //!
+//! **Asked again directly before the handover** ([`Asker::ask`]), to a `wait`
+//! and to the terminal: is the poller still on, does the agent still have this
+//! Space, is the message there and its writer still a member? No, or nobody can
+//! tell: not handed over, and counted as missed.
+//!
 //! **The injector** ([`LiveInjector`]) is `k2 msg`'s throat,
 //! `deliver_live_with_via(.., via = "chat")`, behind [`INJECT_SLOTS`]
 //! box-wide slots. `via = chat` records no Chatter line (that would put
@@ -37,7 +42,7 @@ use serde_json::{json, Value};
 
 use k2_core::sew_chat::hub::{self as core, Cursor, Delivery, Notice, Step};
 
-use super::sew::{ActAs, SewChat};
+use super::sew::{ActAs, Channel, Message, SewChat, SewError};
 
 /// The `via` the hub stamps (and the Chatter skip keys on).
 pub const VIA: &str = "chat";
@@ -67,6 +72,11 @@ pub struct Outcome {
 
 /// Types text into an agent's terminal.
 pub trait Injector: Send + Sync {
+    /// Waited for before the last question is asked, and kept for the inject.
+    fn slot(&self) -> Option<InjectSlot> {
+        None
+    }
+
     fn inject(&self, project_path: &str, text: &str, wake: bool) -> Outcome;
 }
 
@@ -104,8 +114,11 @@ impl Drop for InjectSlot {
 pub struct LiveInjector;
 
 impl Injector for LiveInjector {
+    fn slot(&self) -> Option<InjectSlot> {
+        Some(InjectSlot::take())
+    }
+
     fn inject(&self, project_path: &str, text: &str, wake: bool) -> Outcome {
-        let _slot = InjectSlot::take();
         // Chat text never goes on disk, so it is never held there: an open
         // prompt refuses it and this hub tries again (`Failure::Retry`).
         let r = crate::held_messages::refusing(|| crate::workspace_msg::deliver_live_with_via(project_path, text, FROM, "", wake, WAKE_TIMEOUT, VIA));
@@ -232,6 +245,10 @@ fn offer_to_waiters(pid: &str, entries: Vec<Delivery>) -> Vec<Delivery> {
     entries.into_iter().filter(|d| !taken.contains(&d.seq)).collect()
 }
 
+fn has_waiter(pid: &str) -> bool {
+    WAITERS.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|m| m.get(pid)).is_some_and(|w| !w.is_empty())
+}
+
 /// A delivery as `wait` prints it (the CLI wraps `body` in UNTRUSTED
 /// markers, like `messages`).
 pub fn delivery_json(d: &Delivery) -> Value {
@@ -266,6 +283,99 @@ pub fn delivery_json(d: &Delivery) -> Value {
     v
 }
 
+// ── asked again before the handover ──────────────────────────────────
+
+/// May a delivery be handed over now?
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Now {
+    Yes,
+    No,
+    /// Something couldn't be read: not handed over either.
+    CantTell,
+}
+
+/// What can say so, for one agent.
+#[derive(Clone)]
+pub(crate) struct Asker {
+    pid: String,
+    sew: Arc<dyn SewChat>,
+    act: ActAs,
+    /// Its poller was stopped.
+    stop: Arc<AtomicBool>,
+}
+
+fn answer<T>(r: Result<T, SewError>) -> Result<T, Now> {
+    r.map_err(|e| if matches!(e.status, 403 | 404 | 410) { Now::No } else { Now::CantTell })
+}
+
+impl Asker {
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    /// The one question, for each of `items`: everything is read now, nothing
+    /// is taken from when the delivery came.
+    pub(crate) fn ask(&self, items: &[Delivery]) -> Vec<Now> {
+        if items.is_empty() {
+            return Vec::new();
+        }
+        if self.stopped() {
+            return vec![Now::No; items.len()];
+        }
+        let ids: Vec<String> = items.iter().map(|d| d.message_id.clone()).collect();
+        // First, and quick to give up: while Sew doesn't answer nothing else is asked.
+        let messages = match answer(self.sew.messages_by_ids(&self.act, &ids)) {
+            Ok(m) => m,
+            Err(not) => return vec![not; items.len()],
+        };
+        let mut channels: HashMap<String, Result<Channel, Now>> = HashMap::new();
+        let mut writers: HashMap<(Option<String>, String), Result<bool, Now>> = HashMap::new();
+        let mut out: Vec<Now> = items.iter().map(|d| self.one(d, &messages, &mut channels, &mut writers).err().unwrap_or(Now::Yes)).collect();
+        // Turned off while Sew was asked.
+        if self.stopped() {
+            out.fill(Now::No);
+        }
+        out
+    }
+
+    /// `Err`: why not.
+    fn one(
+        &self,
+        d: &Delivery,
+        messages: &[Message],
+        channels: &mut HashMap<String, Result<Channel, Now>>,
+        writers: &mut HashMap<(Option<String>, String), Result<bool, Now>>,
+    ) -> Result<(), Now> {
+        let yes = |b: bool| if b { Ok(()) } else { Err(Now::No) };
+        yes(super::home_gate::hub_keeps(d))?;
+        // Its Space: its own, or the default one for a DM outside every Space.
+        let channel = match &d.space_id {
+            Some(_) => None,
+            None => Some(channels.entry(d.channel_id.clone()).or_insert_with(|| answer(self.sew.channel_now(&self.act, &d.channel_id))).clone()?),
+        };
+        let own = d.space_id.clone().or_else(|| channel.as_ref().and_then(|c| c.space_id.clone()));
+        let space = match &own {
+            Some(s) => s.clone(),
+            None => answer(self.sew.default_space_now(&self.act))?.ok_or(Now::No)?.id,
+        };
+        let access = {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            k2_core::sew_chat::store::get_access(&conn, &self.pid, &space).map_err(|_| Now::CantTell)?
+        };
+        yes(access.is_some())?;
+        let there = messages.iter().any(|m| m.id == d.message_id && !m.deleted);
+        yes(there)?;
+        if let Some(c) = channel.as_ref().filter(|c| c.kind.is_dm()) {
+            yes(c.dm_member_ids.contains(&d.author_id))?;
+        }
+        let member = writers
+            .entry((own.clone(), d.author_id.clone()))
+            .or_insert_with(|| answer(self.sew.members_now(&self.act, own.as_deref(), std::slice::from_ref(&d.author_id))).map(|m| m.contains(&d.author_id)));
+        yes((*member)?)
+    }
+}
+
 // ── the poller (K22) ─────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -282,6 +392,7 @@ pub struct Poller {
     pub(crate) sew: Arc<dyn SewChat>,
     inj: Arc<dyn Injector>,
     act: ActAs,
+    asker: Asker,
     cursor: Option<Cursor>,
     held: Vec<Held>,
     /// Status lines waiting to lead the next inject.
@@ -307,17 +418,19 @@ impl Poller {
             let conn = db.lock();
             core::load_cursor(&conn, pid).map_err(db_err)?
         };
+        let act = ActAs {
+            workspace_uuid: pid.to_ascii_lowercase(),
+            k2_session: core::HUB_SESSION.into(),
+            on_behalf_of: None,
+            actor: None,
+        };
         let mut p = Poller {
             pid: pid.to_string(),
             path: path.to_string(),
+            asker: Asker { pid: pid.to_string(), sew: sew.clone(), act: act.clone(), stop: Arc::default() },
             sew,
             inj,
-            act: ActAs {
-                workspace_uuid: pid.to_ascii_lowercase(),
-                k2_session: core::HUB_SESSION.into(),
-                on_behalf_of: None,
-                actor: None,
-            },
+            act,
             cursor,
             held: Vec::new(),
             notices: Vec::new(),
@@ -339,11 +452,22 @@ impl Poller {
         Ok(p)
     }
 
+    /// This poller, over once `stop` is set.
+    pub fn stopped_by(mut self, stop: Arc<AtomicBool>) -> Self {
+        self.asker.stop = stop;
+        self
+    }
+
     fn save(&mut self, at: i64) -> Result<(), String> {
         let Some(c) = self.cursor.as_mut() else { return Ok(()) };
         c.held = self.held.len();
         let db = k2_core::db::shared();
         let conn = db.lock();
+        // Whoever stops it clears the cursor next, under the same lock: a later
+        // grant starts at the head, not here.
+        if self.asker.stopped() {
+            return Ok(());
+        }
         core::save_cursor(&conn, &self.pid, c, at).map_err(db_err)?;
         let (after, held, member) = (c.after, c.held, c.member.clone());
         with_status(&self.pid, |s| {
@@ -439,7 +563,7 @@ impl Poller {
                     // Sew chat is for people (D17, HP-31): nothing from a K5
                     // channel and no DM from a box person reaches an agent.
                     let entries: Vec<Delivery> = entries.into_iter().filter(super::home_gate::hub_keeps).collect();
-                    let left = offer_to_waiters(&self.pid, entries);
+                    let left = self.offer(entries);
                     if !left.is_empty() {
                         let (prefs, follows) = {
                             let db = k2_core::db::shared();
@@ -471,10 +595,88 @@ impl Poller {
         self.flush(at)
     }
 
+    /// [`offer_to_waiters`] with what may be handed over now; the rest is left.
+    fn offer(&self, entries: Vec<Delivery>) -> Vec<Delivery> {
+        if !has_waiter(&self.pid) {
+            return entries;
+        }
+        let now = self.asker.ask(&entries);
+        let (yes, not): (Vec<_>, Vec<_>) = entries.into_iter().zip(now).partition(|(_, n)| *n == Now::Yes);
+        let mut left = offer_to_waiters(&self.pid, yes.into_iter().map(|(d, _)| d).collect());
+        left.extend(not.into_iter().map(|(d, _)| d));
+        left.sort_by_key(|d| d.seq);
+        left
+    }
+
+    /// `n` messages are missed. One line about everything missed so far rides
+    /// the next delivery (an asleep agent isn't woken for it alone).
+    fn miss(&mut self, n: usize) {
+        if n > 0 {
+            self.missed += n;
+            self.notices_tried = true;
+            with_status(&self.pid, |s| s.missed += n as u64);
+        }
+    }
+
+    /// One that is tried again isn't overtaken: what came later goes with
+    /// it. A batch window or quiet hours hold back nobody else's.
+    fn keep_the_order(&mut self, at: i64) {
+        let first = self.held.iter().filter(|h| h.due > at && h.tries > 0).min_by_key(|h| h.d.seq);
+        if let Some((seq, due)) = first.map(|h| (h.d.seq, h.due)) {
+            for h in self.held.iter_mut().filter(|h| h.d.seq > seq) {
+                h.due = h.due.max(due);
+            }
+        }
+    }
+
+    /// Those of `due` that may be handed over now, up to the first nobody can
+    /// tell about: that one is asked about again shortly, a few times, and what
+    /// came after it waits with it.
+    fn may_go(&mut self, due: Vec<Held>, at: i64) -> Vec<Held> {
+        let items: Vec<Delivery> = due.iter().map(|h| h.d.clone()).collect();
+        let now = self.asker.ask(&items);
+        let (mut go, mut missed, mut wait) = (Vec::new(), 0, false);
+        for (mut h, now) in due.into_iter().zip(now) {
+            match now {
+                Now::No => missed += 1,
+                Now::CantTell if h.tries + 1 >= core::INJECT_TRIES => missed += 1,
+                Now::CantTell => {
+                    wait = true;
+                    h.tries += 1;
+                    h.due = at + core::RETRY_SECS;
+                    self.held.push(h);
+                }
+                Now::Yes if wait => {
+                    h.due = at + core::RETRY_SECS;
+                    self.held.push(h);
+                }
+                Now::Yes => go.push(h),
+            }
+        }
+        self.miss(missed);
+        go
+    }
+
     /// Inject what is due (and any status lines).
     pub fn flush(&mut self, at: i64) -> Result<(), String> {
-        let (due, later): (Vec<Held>, Vec<Held>) = self.held.drain(..).partition(|h| h.due <= at);
+        self.keep_the_order(at);
+        let (mut due, later): (Vec<Held>, Vec<Held>) = self.held.drain(..).partition(|h| h.due <= at);
         self.held = later;
+        due.sort_by_key(|h| h.d.seq);
+        let something = !due.is_empty() || (!self.notices_tried && self.lead().is_some());
+        let _slot = if something { self.inj.slot() } else { None };
+        let asked = !due.is_empty();
+        let due = self.may_go(due, at);
+        if self.asker.stopped() {
+            // Nothing more goes to this agent, no status line either.
+            let n = self.held.len();
+            self.held.clear();
+            self.miss(n);
+            return Ok(());
+        }
+        if asked && due.is_empty() {
+            return self.save(at);
+        }
         if due.is_empty() {
             let Some(lead) = self.lead().filter(|_| !self.notices_tried) else {
                 return Ok(());
@@ -516,13 +718,7 @@ impl Poller {
                 }
                 Failure::Asleep | Failure::Gone => dropped = due.len(),
             }
-            if dropped > 0 {
-                // One line about everything missed so far rides the next
-                // delivery (an asleep agent isn't woken for it alone).
-                self.missed += dropped;
-                self.notices_tried = true;
-                with_status(&self.pid, |s| s.missed += dropped as u64);
-            }
+            self.miss(dropped);
         }
         self.save(at)
     }
@@ -647,7 +843,7 @@ fn reconcile(running: &mut HashMap<String, Running>) {
         let stop = Arc::new(AtomicBool::new(false));
         let s2 = stop.clone();
         let p2 = pid.clone();
-        match std::thread::Builder::new().name("sew-hub-poll".into()).spawn(move || run(&p2, &path, &s2)) {
+        match std::thread::Builder::new().name("sew-hub-poll".into()).spawn(move || run(&p2, &path, s2)) {
             Ok(handle) => {
                 running.insert(pid, Running { stop, handle });
             }
@@ -656,7 +852,7 @@ fn reconcile(running: &mut HashMap<String, Running>) {
     }
 }
 
-fn run(pid: &str, path: &str, stop: &AtomicBool) {
+fn run(pid: &str, path: &str, stop: Arc<AtomicBool>) {
     let inj: Arc<dyn Injector> = Arc::new(LiveInjector);
     let mut poller: Option<Poller> = None;
     let mut backoff = Duration::from_secs(2);
@@ -665,7 +861,7 @@ fn run(pid: &str, path: &str, stop: &AtomicBool) {
         let Some(sew) = super::sew::backend() else { break };
         if poller.as_ref().is_none_or(|p| !Arc::ptr_eq(&p.sew, &sew)) {
             match Poller::new(pid, path, sew, inj.clone()) {
-                Ok(p) => poller = Some(p),
+                Ok(p) => poller = Some(p.stopped_by(stop.clone())),
                 Err(e) => {
                     with_status(pid, |s| s.last_error = Some(e));
                     std::thread::sleep(backoff);

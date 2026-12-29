@@ -57,6 +57,8 @@ struct State {
     idem: HashMap<(String, String), String>,
     fail_next: Option<SewError>,
     lose_next_response: bool,
+    /// Every call of this op fails, until it is taken back.
+    fail_op: Option<(String, SewError)>,
     /// Space id → member ids.
     space_members: HashMap<String, HashSet<String>>,
     /// Space id → managers (Sew's MANAGE_* holders).
@@ -400,6 +402,11 @@ impl FakeSew {
         self.s.lock().unwrap().fail_next = Some(e);
     }
 
+    /// Every `op` fails with `e` (`None`: works again).
+    pub fn fail_op(&self, op: &str, e: Option<SewError>) {
+        self.s.lock().unwrap().fail_op = e.map(|e| (op.to_string(), e));
+    }
+
     /// The next write is applied but its response is lost (503).
     pub fn lose_next_response(&self) {
         self.s.lock().unwrap().lose_next_response = true;
@@ -422,6 +429,9 @@ impl FakeSew {
         });
         if let Some(e) = s.fail_next.take() {
             return Err(e);
+        }
+        if let Some((_, e)) = s.fail_op.as_ref().filter(|(o, _)| o == op) {
+            return Err(e.clone());
         }
         s.agents
             .get(&a.external_id())
@@ -523,6 +533,22 @@ impl SewChat for FakeSew {
         let mut s = self.s.lock().unwrap();
         let me = self.enter(&mut s, "message", a, None, id)?;
         Self::find_msg(&s, &me, id)
+    }
+
+    fn messages_by_ids(&self, a: &ActAs, ids: &[String]) -> Result<Vec<Message>, SewError> {
+        let mut s = self.s.lock().unwrap();
+        let me = self.enter(&mut s, "messages_by_ids", a, None, &ids.join(","))?;
+        Ok(ids.iter().filter_map(|id| Self::find_msg(&s, &me, id).ok()).collect())
+    }
+
+    fn members_now(&self, a: &ActAs, space_id: Option<&str>, ids: &[String]) -> Result<Vec<String>, SewError> {
+        let mut s = self.s.lock().unwrap();
+        self.enter(&mut s, "members_now", a, None, space_id.unwrap_or(""))?;
+        let there = |id: &String| match space_id {
+            Some(sp) => s.space_members.get(sp).is_some_and(|m| m.contains(id)),
+            None => s.members.contains_key(id),
+        };
+        Ok(ids.iter().filter(|id| there(id)).cloned().collect())
     }
 
     fn wait(&self, a: &ActAs, channel_id: &str, after: Option<&str>, wait_ms: u64) -> Result<Vec<Message>, SewError> {

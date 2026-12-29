@@ -81,7 +81,16 @@ fn env() -> Env {
     fake.add_channel("sp-hearth", "c-general", "general", None, true);
     fake.add_channel("sp-hearth", "c-random", "random", None, true);
     fake.add_dm("c-dm-ar", &[alpha.as_str(), rosita.as_str()]);
+    grant(&pid, "sp-hearth", "hearth");
     Env { _db: db, rec: Rec::new(&pid), pid, fake, alpha, rosita }
+}
+
+fn grant(pid: &str, space: &str, slug: &str) {
+    use k2_core::sew_chat::{store, ApprovalMode, Level};
+    let db = k2_core::db::shared();
+    let conn = db.lock();
+    let a = store::Access { project_id: pid.into(), space_id: space.into(), space_slug: slug.into(), level: Level::Read, approval: ApprovalMode::None, updated_by: "test".into(), updated_at: 1 };
+    store::set_access(&conn, &a).unwrap();
 }
 
 fn poller(e: &Env) -> Poller {
@@ -366,6 +375,57 @@ fn a_busy_session_is_retried_then_counted_missed_and_said_once() {
     mention(&e, "after");
     p.step(T0 + 300, 0).unwrap();
     assert!(!e.rec.take()[0].text.contains("couldn't reach"), "said once");
+}
+
+fn missed(e: &Env) -> u64 {
+    status_of(&e.pid).unwrap().missed
+}
+
+/// Nobody can tell: it isn't handed over, nothing overtakes it, and after a few
+/// tries it is missed.
+#[test]
+fn what_nobody_can_tell_about_is_not_handed_over() {
+    for back in [true, false] {
+        let e = env();
+        let mut p = poller(&e);
+        p.step(T0, 0).unwrap();
+        e.fake.fail_op("members_now", Some(super::super::sew::SewError::new(503, "unavailable", "restarting")));
+        mention(&e, "asked in vain");
+        p.step(T0, 0).unwrap();
+        assert_eq!((e.rec.take().len(), p.held_count(), missed(&e)), (0, 1, 0), "it waits");
+        if back {
+            e.fake.fail_op("members_now", None);
+            p.step(T0 + core::RETRY_SECS, 0).unwrap();
+            assert!(e.rec.take()[0].text.contains(" asked in vain "));
+            assert_eq!(missed(&e), 0);
+        } else {
+            p.step(T0 + core::RETRY_SECS, 0).unwrap();
+            p.step(T0 + 2 * core::RETRY_SECS, 0).unwrap();
+            assert_eq!((e.rec.take().len(), p.held_count(), missed(&e)), (0, 0, 1), "given up");
+        }
+    }
+}
+
+/// A newer one doesn't go in ahead of one that waits for the agent.
+#[test]
+fn a_newer_one_does_not_overtake_one_that_waits() {
+    for reason in ["pty_stalled", "spawn_failed"] {
+        let e = env();
+        let mut p = poller(&e);
+        p.step(T0, 0).unwrap();
+        mention(&e, "older");
+        e.rec.then(false, Some(reason));
+        p.step(T0, 0).unwrap();
+        e.rec.take();
+        mention(&e, "newer");
+        p.step(T0 + 5, 0).unwrap();
+        assert!(e.rec.take().is_empty(), "{reason}: it waits with the older one");
+        assert_eq!(p.next_due(), Some(T0 + core::RETRY_SECS), "{reason}: nobody polls in a hurry meanwhile");
+        p.step(T0 + core::RETRY_SECS, 0).unwrap();
+        let c = e.rec.take();
+        assert_eq!(c.len(), 1);
+        assert!(c[0].text.find(" older ").unwrap() < c[0].text.find(" newer ").unwrap(), "{reason}: {}", c[0].text);
+    }
 }
 
 #[test]

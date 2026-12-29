@@ -309,6 +309,20 @@ pub trait SewChat: Send + Sync {
     /// Newest last; `before` pages back.
     fn messages(&self, a: &ActAs, channel_id: &str, limit: u32, before: Option<&str>) -> Result<Page, SewError>;
     fn message(&self, a: &ActAs, id: &str) -> Result<Message, SewError>;
+    /// [`Self::channel`] and [`Self::default_space`] right before a handover: one
+    /// try, and a short one. The channel comes without its Space's slug.
+    fn channel_now(&self, a: &ActAs, id: &str) -> Result<Channel, SewError> {
+        self.channel(a, id)
+    }
+    fn default_space_now(&self, a: &ActAs) -> Result<Option<Space>, SewError> {
+        self.default_space(a)
+    }
+    /// Those of `ids` that are there and that the agent may read, now. A
+    /// deleted one can be among them, marked.
+    fn messages_by_ids(&self, a: &ActAs, ids: &[String]) -> Result<Vec<Message>, SewError>;
+    /// Those of `ids` that are members now: of the Space, or of the server
+    /// (`space_id` None).
+    fn members_now(&self, a: &ActAs, space_id: Option<&str>, ids: &[String]) -> Result<Vec<String>, SewError>;
     /// Messages after `after` (oldest first), long-polling up to `wait_ms`
     /// (Sew G3). Empty = nothing new in that window.
     fn wait(&self, a: &ActAs, channel_id: &str, after: Option<&str>, wait_ms: u64) -> Result<Vec<Message>, SewError>;
