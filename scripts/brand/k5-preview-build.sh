@@ -106,7 +106,7 @@ if [ ! -d "$APP" ]; then
 fi
 [ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Contents/Info.plist")" = "$BRAND_BUNDLE_ID" ] \
     || die "$APP is not $BRAND_BUNDLE_ID"
-if /usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes' "$APP/Contents/Info.plist" 2>/dev/null | grep -q '\bk2\b'; then
+if grep -q '\bk2\b' <<<"$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes' "$APP/Contents/Info.plist" 2>/dev/null)"; then
     die "$APP registers k2:// (the preview's scheme is $BRAND_URL_SCHEME)"
 fi
 

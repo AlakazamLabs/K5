@@ -278,7 +278,7 @@ fi
 # bytes, the generated list unless this build was given none.
 NOTICES_IN_DEB="$(printf '%s\n' "$DEB_LIST" | awk '{ print $NF }' | grep '/_up_/resources/third-party-notices\.txt$' | head -1)"
 [ -n "$NOTICES_IN_DEB" ] || { echo "FATAL: the deb has no _up_/resources/third-party-notices.txt (third-party licence notices)" >&2; exit 1; }
-if printf '%s\n' "$DEB_LIST" | grep -q '/THIRD-PARTY-NOTICES\.md$'; then
+if grep -q '/THIRD-PARTY-NOTICES\.md$' <<<"$DEB_LIST"; then
     echo "FATAL: the deb also carries a THIRD-PARTY-NOTICES.md: nothing ships two notices files" >&2
     exit 1
 fi

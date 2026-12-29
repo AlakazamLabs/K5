@@ -123,9 +123,13 @@ merge_text() {
 # Download the release's SUMS file into dir $2. Returns 1 when the release
 # has no such asset; any other gh failure is fatal.
 download_sums() {
-    local tag="$1" dir="$2" err
-    if gh release view "$tag" --repo "$REPO" --json assets --jq '.assets[].name' \
-        | grep -qxF "$SUMS_NAME"; then
+    local tag="$1" dir="$2" err names
+    # Read first, then looked through: a list that couldn't be read, or a pipe
+    # that broke at the match, must never pass for "the release has none"
+    # (merge would then make the file anew, without the lines it has).
+    names="$(gh release view "$tag" --repo "$REPO" --json assets --jq '.assets[].name')" \
+        || die "can't list ${tag}'s files (gh, above)"
+    if grep -qxF "$SUMS_NAME" <<<"$names"; then
         err="$(gh release download "$tag" --repo "$REPO" --pattern "$SUMS_NAME" \
             --dir "$dir" --clobber 2>&1)" || die "gh release download ${SUMS_NAME} from ${tag} failed: ${err}"
         [ -f "$dir/$SUMS_NAME" ] || die "gh release download reported success but ${dir}/${SUMS_NAME} is missing"

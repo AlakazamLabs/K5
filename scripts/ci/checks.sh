@@ -280,6 +280,7 @@ part_web() {
         "bash tests/packaging/check-omarchy-recipe.sh" \
         "bash tests/packaging/x11-tmpfiles.sh" \
         "bash tests/packaging/linux-sums.sh" \
+        "bash tests/packaging/found-stays-found.sh" \
         "bash tests/packaging/linux-sums-step.sh" \
         "bash tests/packaging/release-line.sh" \
         "bash tests/packaging/publish-web-bundles-reuse.sh" \

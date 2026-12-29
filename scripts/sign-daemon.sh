@@ -154,7 +154,7 @@ gh_secrets_check() {
         log "WARNING: this gh token can't list $REPO's Actions secrets; check by hand that TAURI_SIGNING_PRIVATE_KEY(_PASSWORD) are deleted (Settings → Secrets and variables → Actions)."
         return 0
     fi
-    if printf '%s\n' "$names" | grep -qx 'TAURI_SIGNING_PRIVATE_KEY\(_PASSWORD\)\{0,1\}'; then
+    if grep -qx 'TAURI_SIGNING_PRIVATE_KEY\(_PASSWORD\)\{0,1\}' <<<"$names"; then
         if [ "${K2_ALLOW_GH_SIGNING_SECRETS:-0}" = "1" ]; then
             log "WARNING ⚠⚠: $REPO still has the GitHub secrets TAURI_SIGNING_PRIVATE_KEY(_PASSWORD) (K2_ALLOW_GH_SIGNING_SECRETS=1). Nothing uses them since SS1; delete them: gh secret delete TAURI_SIGNING_PRIVATE_KEY -R $REPO; gh secret delete TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R $REPO"
             return 0
@@ -169,7 +169,7 @@ gh_attestation_probe() {
     local help f
     help="$(gh attestation verify --help 2>&1)" || die "this gh has no 'gh attestation verify' (brew upgrade gh); Linux daemons can't be signed without it"
     for f in --cert-identity --source-ref --source-digest; do
-        printf '%s\n' "$help" | grep -q -- "$f" || die "this gh's 'attestation verify' has no $f (brew upgrade gh)"
+        grep -q -- "$f" <<<"$help" || die "this gh's 'attestation verify' has no $f (brew upgrade gh)"
     done
     git -C "$SRC_DIR" rev-parse --git-dir >/dev/null 2>&1 || die "$SRC_DIR is not a git checkout (the release tag is read from it)"
     log "gh attestation verify supports --cert-identity, --source-ref, --source-digest"
@@ -538,7 +538,7 @@ u = sys.argv[4]
 sys.exit(0 if e.get("sha256") == sys.argv[3] and e.get("sig") == u + ".sig" and e.get("sig2") == u + ".sig2" else 1)
 PY
     names="$(gh release view "$TAG" -R "$REPO" --json assets -q '.assets[].name' 2>/dev/null || true)"
-    for f in "$A.sig" "$A.sig2" "$K.sig2"; do printf '%s\n' "$names" | grep -qxF "$f" || return 1; done
+    for f in "$A.sig" "$A.sig2" "$K.sig2"; do grep -qxF "$f" <<<"$names" || return 1; done
     ( set -e; verify_published "$ARCH" ) >/dev/null 2>&1
 }
 
@@ -715,7 +715,7 @@ while [ "${#PENDING[@]}" -gt 0 ]; do
                 names="$(gh release view "$TAG" -R "$REPO" --json assets -q '.assets[].name' 2>/dev/null || true)"
                 asked=1
             fi
-            printf '%s\n' "$names" | grep -qxF "$f" || missing="$missing $f"
+            grep -qxF "$f" <<<"$names" || missing="$missing $f"
         done < <(gh_files_for "$ARCH")
         if [ -n "$missing" ]; then
             still+=("$ARCH")
@@ -756,7 +756,7 @@ while [ "${#PENDING[@]}" -gt 0 ]; do
             for ARCH in "${PENDING[@]}"; do
                 while IFS= read -r f; do
                     [ -n "$f" ] || continue
-                    printf '%s\n' "$names" | grep -qxF "$f" || { gone=0; break; }
+                    grep -qxF "$f" <<<"$names" || { gone=0; break; }
                 done < <(gh_files_for "$ARCH")
                 [ "$gone" = 1 ] || break
             done

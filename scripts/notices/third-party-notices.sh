@@ -258,7 +258,7 @@ generate() {
     (cd "$ROOT" && cargo fetch --locked)
     while IFS= read -r s; do
         dir="${s%%:*}" pkg="${s#*:}"
-        if [ "${#picked[@]}" -gt 0 ] && ! printf '%s\n' "${picked[@]}" | grep -qx -- "$pkg"; then
+        if [ "${#picked[@]}" -gt 0 ] && ! grep -qx -- "$pkg" <<<"$(printf '%s\n' "${picked[@]}")"; then
             continue
         fi
         [ -f "$ROOT/$dir/Cargo.toml" ] || { echo "third-party-notices: SHIPPED names $dir, which has no Cargo.toml" >&2; rm -rf "$work"; return 1; }
