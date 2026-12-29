@@ -20,6 +20,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **An open file follows what others save.** When an agent saves the file you have open and you haven't changed it, the tab shows the new text.
 - **Closing the app shows its question about running agents on top,** also with Needs you open.
 - **A Linux server's virtual desktop has a plain background** with the logo in the middle. A desktop you've set up yourself stays as it is.
+- **Fixed: on Windows, New Window and opening a ticket in its own window** no longer freeze the app.
 
 ### Your agents
 - **Your Admin Agent hears when an agent it looks after stops to ask something,** in Claude, Codex, Gemini or Grok, if you've turned on "Answer other agents' questions for me". It's told to leave passwords, sign-ins and payments to you, and K5 refuses the ones it recognises.
