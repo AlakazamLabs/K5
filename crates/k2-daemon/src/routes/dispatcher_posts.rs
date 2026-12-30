@@ -61,11 +61,13 @@ pub(super) fn handle_ensure_cli(body: &[u8]) -> crate::cli::CliResponse {
 ///
 /// `actor_is_privileged` is the dispatcher-resolved owner-or-admin bit
 /// (C1 — gates relations create/delete the same way as connections
-/// add/remove). Other connect-gap routes ignore it.
+/// add/remove). Other connect-gap routes ignore it. `login`:
+/// `session_origin::below_admin_login`, for `session/set-surfaced`.
 pub(super) fn dispatch_connect_gap_post(
     path: &str,
     body: &[u8],
     actor_is_privileged: bool,
+    login: Option<&str>,
 ) -> crate::cli::CliResponse {
     match path {
         // Workspace skill CRUD + canonical opt-in + harness-fanout marker.
@@ -103,9 +105,10 @@ pub(super) fn dispatch_connect_gap_post(
             crate::agents_routes::handle_run_workspace_ingest(body)
         }
         "/cli/agents/save-session-id" => crate::agents_routes::handle_save_session_id(body),
-        "/cli/session/set-surfaced" => {
-            crate::agents_routes::handle_session_set_surfaced(body)
-        }
+        "/cli/session/set-surfaced" => match crate::agents_routes::surfaced_as_it_runs(login, body) {
+            Ok(body) => crate::agents_routes::handle_session_set_surfaced(&body),
+            Err(refused) => refused,
+        },
         // Workspace heartbeat-sessions visibility flag.
         "/cli/heartbeat/set-show-sessions" => {
             crate::heartbeat_routes::handle_set_show_heartbeat_sessions(body)

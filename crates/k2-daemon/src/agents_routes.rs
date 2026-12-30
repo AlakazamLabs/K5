@@ -1208,6 +1208,47 @@ pub fn handle_save_session_id(body: &[u8]) -> CliResponse {
     }
 }
 
+/// The workspace a folder is in: its own, one inside it, or a worktree of it
+/// that lies elsewhere.
+fn workspace_of(folder: &str) -> Option<String> {
+    let worktree = || k2_core::db::read(|c| c.query_row("SELECT project_id FROM workspaces WHERE worktree_path = ?1", [folder], |r| r.get(0)).ok());
+    k2_core::agent_retirement::owner_of_path(folder).ok().flatten().or_else(worktree)
+}
+
+/// The tab a request brings back, as its session runs: which one, its program
+/// and its name come from a session in the named workspace. A window shows it by
+/// that name, so its arguments aren't part of it.
+pub fn surfaced_as_it_runs(login: Option<&str>, body: &[u8]) -> Result<Vec<u8>, CliResponse> {
+    let Some(user) = login else { return Ok(body.to_vec()) };
+    let Ok(mut v) = serde_json::from_slice::<serde_json::Value>(body) else { return Ok(body.to_vec()) };
+    if v.get("surfaced").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Ok(body.to_vec());
+    }
+    let named = v.get("terminal_id").and_then(serde_json::Value::as_str).unwrap_or("").trim().to_string();
+    let runs = k2_core::session::SessionId::parse(&named)
+        .filter(|_| crate::session_origin::member_may_use(user, &named))
+        .and_then(|id| Some((crate::v2_session_map::agent_name_for_session_id(&id)?, crate::v2_session_map::lookup_by_session_id(&id)?)))
+        .filter(|(_, s)| {
+            let ws = workspace_of(v.get("project_path").and_then(serde_json::Value::as_str).unwrap_or(""));
+            ws.is_some() && ws == s.cwd.as_ref().and_then(|c| workspace_of(&c.to_string_lossy()))
+        });
+    if runs.is_none() && !named.is_empty() {
+        return Err(CliResponse {
+            status: "404 Not Found",
+            content_type: "application/json",
+            body: serde_json::json!({ "error": "no such session is running", "code": "session_not_running" }).to_string(),
+        });
+    }
+    let (name, session) = runs.unzip();
+    v["command"] = serde_json::json!(session.as_ref().and_then(|s| s.program.clone()));
+    v["args"] = serde_json::Value::Null;
+    if name.is_none() {
+        v["terminal_id"] = serde_json::Value::Null;
+    }
+    v["attach_agent_name"] = serde_json::json!(name);
+    Ok(v.to_string().into_bytes())
+}
+
 /// Handler for `POST /cli/session/set-surfaced`.
 ///
 /// Wraps `k2_core::workspace::session::k2_session_set_surfaced` (the

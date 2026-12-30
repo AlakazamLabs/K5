@@ -7425,9 +7425,9 @@ async fn handle_one_request(
             let actor_is_privileged =
                 super::http::token_is_owner_or_admin(&query, state.token.as_str());
             let body_bytes = super::http::read_post_body(&mut *stream, &mut buf).await;
-            let p_owned = p.to_string();
+            let (p_owned, login) = (p.to_string(), crate::session_origin::below_admin_login(super::http::extract_token(&query)));
             let result = crate::rt::spawn_blocking(move || {
-                dispatch_connect_gap_post(&p_owned, &body_bytes, actor_is_privileged)
+                dispatch_connect_gap_post(&p_owned, &body_bytes, actor_is_privileged, login.as_deref())
             })
             .await
             .unwrap_or_else(|e| crate::cli_response::CliResponse {
