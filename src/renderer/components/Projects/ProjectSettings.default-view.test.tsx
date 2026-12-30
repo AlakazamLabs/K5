@@ -49,6 +49,7 @@ import { useProjectGroupsStore } from '@/stores/project-groups'
 import { useProjectsStore } from '@/stores/projects'
 import { useSettingsStore } from '@/stores/settings'
 import type { ProjectGroup, ProjectGroupShow } from './projects-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 if (typeof Element !== 'undefined' && typeof Element.prototype.scrollIntoView !== 'function') {
@@ -218,7 +219,7 @@ describe('Agents open in', () => {
     expect(checked()).toBe('Thread')
     expect(segment('Terminal').disabled).toBe(true)
     expect(screen.getByTestId('project-default-view-locked').textContent).toBe(
-      'Needs a newer K2 on this server.',
+      `Needs a newer ${PRODUCT_NAME} on this server.`,
     )
   })
 

@@ -12,6 +12,7 @@ const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 
 import { PermissionsSection, PERMISSIONS_MANIFEST } from './PermissionsSection'
+import { PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 type Disk = 'all' | 'some' | 'none' | 'unknown'
 type Status = { fullDiskAccess: Disk; accessibility: boolean; microphone: boolean }
@@ -40,7 +41,7 @@ const statusOf = (id: string): string | null =>
 
 /** Full Disk Access after its button, every answer but some folders. */
 const FULL_DISK_AFTER =
-  'In System Settings, go to Privacy & Security → Full Disk Access and turn on K2. If K2 isn’t in the list, click + below it and choose K2 from Applications. If macOS asks whether to choose folders instead, it’s your choice. We suggest Bypass System Protections, so your agents can work anywhere on this Mac. Choose Folders is enough for workspaces inside the folders you pick. This row updates when you come back to K2.'
+  `In System Settings, go to Privacy & Security → Full Disk Access and turn on ${PRODUCT_NAME}. If ${PRODUCT_NAME} isn’t in the list, click + below it and choose ${PRODUCT_NAME} from Applications. If macOS asks whether to choose folders instead, it’s your choice. We suggest Bypass System Protections, so your agents can work anywhere on this Mac. Choose Folders is enough for workspaces inside the folders you pick. This row updates when you come back to ${PRODUCT_NAME}.`
 
 const asked = (): number => invoke.mock.calls.filter(([cmd]) => cmd === 'permissions_get_status').length
 const disk = (fullDiskAccess: Disk): Status => ({ fullDiskAccess, accessibility: true, microphone: true })
@@ -96,7 +97,7 @@ describe('PermissionsSection', () => {
 
     // Can't tell is explained once, under the card, not on every row.
     expect(screen.getByTestId('permissions-cant-tell').textContent).toBe(
-      'Automation and Local Network always show Can’t tell: macOS doesn’t let apps check them. Open System Settings to see whether K2 has them.',
+      `Automation and Local Network always show Can’t tell: macOS doesn’t let apps check them. Open System Settings to see whether ${PRODUCT_NAME} has them.`,
     )
     expect(screen.queryByText(/TCC|Fn-Fn|Programmatic|Apple Events/)).toBeNull()
     expect(document.body.textContent).not.toMatch(/—/)
@@ -110,7 +111,7 @@ describe('PermissionsSection', () => {
     fireEvent.click(button)
     await waitFor(() =>
       expect(within(row('microphone')).getByRole('status').textContent).toBe(
-        'macOS is asking you now. Choose Allow in its window, and this row updates when you’re back in K2.',
+        `macOS is asking you now. Choose Allow in its window, and this row updates when you’re back in ${PRODUCT_NAME}.`,
       ),
     )
     expect(invoke).toHaveBeenCalledWith('permissions_request_microphone')
@@ -122,9 +123,9 @@ describe('PermissionsSection', () => {
 
   const ANSWERS: [Disk, kind: string, word: string, dot: string, line: string | null, button: 'none' | 'filled' | 'quiet'][] = [
     ['all', 'allowed', 'Allowed', 'ok', null, 'none'],
-    ['some', 'some', 'Some folders', 'neutral', 'K2 can open workspaces in the folders you allowed under Privacy & Security → Files & Folders. For your agents to work anywhere on this Mac, turn on Full Disk Access for K2.', 'quiet'],
+    ['some', 'some', 'Some folders', 'neutral', `${PRODUCT_NAME} can open workspaces in the folders you allowed under Privacy & Security → Files & Folders. For your agents to work anywhere on this Mac, turn on Full Disk Access for ${PRODUCT_NAME}.`, 'quiet'],
     ['none', 'not-allowed', 'Not allowed', 'warn', 'Workspaces in Documents, Downloads, Desktop or iCloud Drive may not open.', 'filled'],
-    ['unknown', 'unknown', 'Can’t tell', 'neutral', 'K2 couldn’t check this one. System Settings shows what it can open.', 'quiet'],
+    ['unknown', 'unknown', 'Can’t tell', 'neutral', `${PRODUCT_NAME} couldn’t check this one. System Settings shows what it can open.`, 'quiet'],
   ]
   it.each(ANSWERS)('guard: Full Disk Access, %s: its word, dot, line and button', async (answer, kind, word, dot, line, button) => {
     status = disk(answer)
@@ -148,10 +149,10 @@ describe('PermissionsSection', () => {
     requestReply = { granted: false, openedSettings: true }
     render(<PermissionsSection />)
     await waitFor(() => expect(statusOf('microphone')).toBe('not-allowed'))
-    const go = (name: string): string => `In System Settings, go to Privacy & Security → ${name} and turn on K2.`
-    const back = 'This row updates when you come back to K2.'
+    const go = (name: string): string => `In System Settings, go to Privacy & Security → ${name} and turn on ${PRODUCT_NAME}.`
+    const back = `This row updates when you come back to ${PRODUCT_NAME}.`
     const never =
-      'If K2 isn’t listed yet, macOS asks you the first time it’s needed. macOS doesn’t tell apps about this one, so this row stays at Can’t tell.'
+      `If ${PRODUCT_NAME} isn’t listed yet, macOS asks you the first time it’s needed. macOS doesn’t tell apps about this one, so this row stays at Can’t tell.`
     const WANT: [id: string, text: string][] = [
       ['microphone', `${go('Microphone')} ${back}`],
       ['full-disk-access', FULL_DISK_AFTER],
@@ -173,7 +174,7 @@ describe('PermissionsSection', () => {
     expect(invoke).toHaveBeenCalledWith('permissions_request_full_disk_access')
     // Back with nothing changed: the line stays.
     await leaveAndReturn()
-    expect(within(row('full-disk-access')).getByRole('status').textContent).toMatch(/turn on K2/)
+    expect(within(row('full-disk-access')).getByRole('status').textContent).toMatch(new RegExp(`turn on ${PRODUCT_NAME_PATTERN}`))
 
     status = disk('all')
     await leaveAndReturn()
@@ -185,7 +186,7 @@ describe('PermissionsSection', () => {
   it.each<[Disk, string]>([
     ['none', FULL_DISK_AFTER],
     ['unknown', FULL_DISK_AFTER],
-    ['some', 'In System Settings, go to Privacy & Security → Full Disk Access and turn on K2. This row updates when you come back to K2.'],
+    ['some', `In System Settings, go to Privacy & Security → Full Disk Access and turn on ${PRODUCT_NAME}. This row updates when you come back to ${PRODUCT_NAME}.`],
   ])('guard: Full Disk Access at %s, after its button: how to add K2, and that folders instead are the person’s choice, unless some are allowed already', async (answer, want) => {
     status = disk(answer)
     render(<PermissionsSection />)
@@ -214,7 +215,7 @@ describe('PermissionsSection', () => {
     expect([asked(), statusOf('microphone'), line()]).toEqual([
       3,
       'not-allowed',
-      'In System Settings, go to Privacy & Security → Microphone and turn on K2. This row updates when you come back to K2.',
+      `In System Settings, go to Privacy & Security → Microphone and turn on ${PRODUCT_NAME}. This row updates when you come back to ${PRODUCT_NAME}.`,
     ])
   })
 

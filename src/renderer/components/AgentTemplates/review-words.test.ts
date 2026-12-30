@@ -2,6 +2,7 @@
 // words, with the raw path or id kept as a quiet second line.
 import { describe, expect, it } from 'vitest'
 import { contextWords, fileWords, hireRowWords, humanize, permissionWords, rowNote, toolWords } from './review-words'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 describe('review words', () => {
   it('ids become words', () => {
@@ -31,7 +32,7 @@ describe('review words', () => {
     expect(hireRowWords({ step: 'lock', target: '.k2/agent/template.lock' }).what).toBe('Template record')
     expect(hireRowWords({ step: 'hello', target: 'thread' })).toEqual({ what: 'Says hello in its Thread' })
     // Add to K2 doesn't repeat the folder's path.
-    expect(hireRowWords({ step: 'register', target: '/r/agents/ada' })).toEqual({ what: 'Adds it to your agents in K2' })
+    expect(hireRowWords({ step: 'register', target: '/r/agents/ada' })).toEqual({ what: `Adds it to your agents in ${PRODUCT_NAME}` })
   })
 
   it('a row says its state once: the reason when there is one', () => {

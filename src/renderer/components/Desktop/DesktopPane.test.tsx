@@ -78,6 +78,7 @@ import { fakeScope } from '@/test-utils/fake-scope'
 import type { ServerScope } from '@/kessel/server-scope'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { ASKED_AT_MAC } from './desktop-state'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 /** A usable remote room's scope on b.k2.dev (the room allowlist applies). */
 function roomScope(): ServerScope {
@@ -273,7 +274,7 @@ describe('DesktopPane server and version', () => {
   it('an older daemon is never asked and says to update K2 there', async () => {
     await render({ ...fakeScope('old-box.k2.dev'), serverSupports: () => false })
     expect(card().dataset.desktopCard).toBe('update_k2')
-    expect(card().textContent).toContain('Update K2 on this computer to use Remote desktop')
+    expect(card().textContent).toContain(`Update ${PRODUCT_NAME} on this computer to use Remote desktop`)
     expect(daemon.gets).toEqual([])
   })
 

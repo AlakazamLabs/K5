@@ -10,6 +10,7 @@ import {
   roomIsFull,
   voiceErrorCode,
 } from './voice-wire'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 describe('parseVoiceRooms (voice/routes.rs rooms_view)', () => {
   it("reads lane C's list: the slug is the id, Sew's extra fields are ignored; malformed rooms drop", () => {
@@ -156,7 +157,7 @@ describe('copy', () => {
     expect(joinErrorText('host_not_pro', 'Room 1', 'sewlab', null)).toBe("sewlab's voice rooms are paused.")
     expect(joinErrorText('media_path_down', 'Room 1', 'sewlab', null)).toBe('Voice on sewlab is unavailable (its network lane is down).')
     expect(joinErrorText('signin_required', 'Room 1', 'sewlab', null)).toBe('Sign in to sewlab again to join.')
-    expect(joinErrorText('e2ee_unsupported', 'Room 1', 'sewlab', null)).toContain('Call audio arrives in a later K2 update')
+    expect(joinErrorText('e2ee_unsupported', 'Room 1', 'sewlab', null)).toContain(`Call audio arrives in a later ${PRODUCT_NAME} update`)
   })
   it("a refusal without words here shows the daemon's hint", () => {
     expect(joinErrorText('unknown', 'Room 1', 'sewlab', null, "no room 'x' on this server")).toBe("Couldn't join Room 1 on sewlab: no room 'x' on this server")

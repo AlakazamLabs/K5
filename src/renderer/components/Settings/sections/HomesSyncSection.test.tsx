@@ -11,6 +11,7 @@ import { emptySyncState } from '@/lib/homes-sync/engine'
 import { HOMES_SYNC_STORAGE_KEY } from '@/stores/homes'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { useSettingsStore } from '@/stores/settings'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 class Mem {
   map = new Map<string, string>()
@@ -110,7 +111,7 @@ describe('HomesSyncSection', () => {
     const { server, kv } = setup()
     render(<HomesSyncSection transport={{ ...server.transport(), listDevices: async () => ({}) }} kv={kv} />)
     const card = await screen.findByTestId('homes-sync-devices-error')
-    expect(card.textContent).toContain('sent a list K2 couldn’t read')
+    expect(card.textContent).toContain(`sent a list ${PRODUCT_NAME} couldn’t read`)
     expect(card.textContent).not.toContain('homes sync:')
   })
 
@@ -149,7 +150,7 @@ describe('HomesSyncSection', () => {
     unmount()
     server.supported = false
     render(<HomesSyncSection transport={server.transport()} kv={kv} />)
-    expect(screen.getByTestId('homes-sync-unsupported').textContent).toContain('This computer’s K2 server doesn’t sync groups yet')
+    expect(screen.getByTestId('homes-sync-unsupported').textContent).toContain(`This computer’s ${PRODUCT_NAME} server doesn’t sync groups yet`)
     act(() => useSettingsStore.setState({ activeSection: 'homes-sync' }))
     fireEvent.click(screen.getByRole('button', { name: 'Check for updates' }))
     expect(useSettingsStore.getState().pendingUpdateCheck).toBe(true)

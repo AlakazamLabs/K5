@@ -14,6 +14,7 @@ vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet: vi.fn() }))
 import { settingsGet, settingsUpdate } from '@/lib/daemon-settings'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { CI_PREVIEW_LABEL, CiPreviewRow } from './CiPreviewRow'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const get = vi.mocked(settingsGet)
 const update = vi.mocked(settingsUpdate)
@@ -49,7 +50,7 @@ describe('CI on K2 Compute (preview)', () => {
     const sw = await theSwitch()
     await waitFor(() => expect(sw.getAttribute('aria-checked')).toBe('true'))
     const row = screen.getByTestId('ci-preview-row')
-    expect(row.textContent).toContain('K2 checks every pushed commit on your compute machines')
+    expect(row.textContent).toContain(`${PRODUCT_NAME} checks every pushed commit on your compute machines`)
     expect(row.textContent).toContain('other jobs may wait longer')
     expect(row.textContent).toContain('Changes take effect at once')
     expect(screen.queryByTestId('ci-preview-needs-compute')).toBeNull()

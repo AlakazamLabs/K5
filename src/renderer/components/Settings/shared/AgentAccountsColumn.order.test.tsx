@@ -29,6 +29,7 @@ vi.mock('@tauri-apps/plugin-opener', () => ({ openUrl: async () => {} }))
 
 import { AgentAccountsColumn, defaultFirst } from './AgentAccountsColumn'
 import { parseAccountsDoc, resetLlmAccountsForTests } from '@/stores/llm-accounts'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function account(over: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -177,7 +178,7 @@ describe('the server default comes first', () => {
     defaultId = null
     await renderColumn()
     const head = screen.getByTestId('llm-tool-claude')
-    expect(head.textContent).toContain('No server default yet: chats set to Server default get no token from K2.')
+    expect(head.textContent).toContain(`No server default yet: chats set to Server default get no token from ${PRODUCT_NAME}.`)
     expect(order()).toEqual(['acc_studio', 'acc_team', 'acc_personal'])
     // The line sits above the first row.
     const line = within(head).getByText(/No server default yet/)

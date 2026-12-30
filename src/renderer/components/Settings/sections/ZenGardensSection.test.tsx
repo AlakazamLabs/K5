@@ -306,6 +306,7 @@ import { useGardensLandingStore } from '../gardens-landing'
 
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -1107,8 +1108,8 @@ describe('Settings → Gardens: the section', () => {
     render(<ZenGardensSection />)
     await waitFor(() => expect(screen.getByTestId('zen-gardens-load-error')).toBeTruthy())
     const card = screen.getByTestId('zen-gardens-load-error')
-    expect(card.textContent).toContain('K2 couldn’t read your Gardens from this computer')
-    expect(card.textContent).toContain('The server said: K2 on this computer is older than this app. Update it to use Gardens.')
+    expect(card.textContent).toContain(`${PRODUCT_NAME} couldn’t read your Gardens from this computer`)
+    expect(card.textContent).toContain(`The server said: ${PRODUCT_NAME} on this computer is older than this app. Update it to use Gardens.`)
     h.outdated = false
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(rowNames()).toEqual(['g-1', 'g-2', 'g-3']))
@@ -1121,8 +1122,8 @@ describe('Settings → Gardens: a reply K2 can’t read', () => {
     h.badList = true
     render(<ZenGardensSection />)
     const card = await screen.findByTestId('zen-gardens-load-error')
-    expect(card.textContent).toContain('K2 couldn’t read your Gardens from this computer')
-    expect(card.textContent).toContain('Its answer wasn’t a Gardens list K2 can read.')
+    expect(card.textContent).toContain(`${PRODUCT_NAME} couldn’t read your Gardens from this computer`)
+    expect(card.textContent).toContain(`Its answer wasn’t a Gardens list ${PRODUCT_NAME} can read.`)
     expect(card.textContent).not.toContain('no gardens in the answer')
     expect(card.textContent).not.toContain('The server said')
     expect(card.getAttribute('role')).toBe('alert')
@@ -1153,9 +1154,9 @@ describe('Settings → Gardens: two checkboxes per Garden (prd-garden-lock-and-s
     expect(box('sync', 'g-1').indeterminate).toBe(false)
     expect(within(row('g-1')).getByLabelText('Lock garden')).toBe(box('lock', 'g-1'))
     expect(within(row('g-1')).getByLabelText('Keep in sync with future template updates')).toBe(box('sync', 'g-1'))
-    expect(document.querySelector('[data-zen-garden-lock="g-1"]')?.getAttribute('title')).toBe('Agents can’t change this Garden. You still can, and K2’s own updates still arrive.')
+    expect(document.querySelector('[data-zen-garden-lock="g-1"]')?.getAttribute('title')).toBe(`Agents can’t change this Garden. You still can, and ${PRODUCT_NAME}’s own updates still arrive.`)
     expect(document.querySelector('[data-zen-garden-sync="g-1"]')?.getAttribute('title')).toBe(
-      'Gets K2’s improvements to this Garden’s template and theme.',
+      `Gets ${PRODUCT_NAME}’s improvements to this Garden’s template and theme.`,
     )
   })
 

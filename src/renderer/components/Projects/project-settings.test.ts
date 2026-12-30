@@ -15,6 +15,7 @@ import {
   removeMemberBlockedReason,
 } from './project-settings'
 import { serializeDashboardLayout, type LayoutNode, type PaneSpec } from './dashboard-layout'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const EMPTY_LAYOUT_V1 = '{"version":1,"panes":[]}' // the daemon's untouched seed
 
@@ -147,6 +148,6 @@ describe('memberViewLockReason (0302: Opens in, per agent)', () => {
     expect(memberViewLockReason(projectSettingsCaps('member').canEditLooks, true)).toBe(
       'Only the owner or an admin can change where an agent opens.',
     )
-    expect(memberViewLockReason(true, false)).toBe('Needs a newer K2 on this server.')
+    expect(memberViewLockReason(true, false)).toBe(`Needs a newer ${PRODUCT_NAME} on this server.`)
   })
 })

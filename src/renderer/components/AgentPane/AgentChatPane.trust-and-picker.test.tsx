@@ -249,6 +249,7 @@ vi.stubGlobal('WebSocket', FakeWS)
 import { AgentChatPane, ASLEEP_LABEL } from './AgentChatPane'
 import { renderInRoom, testRoom } from '@/test-utils/room'
 import { useTabsStore } from '@/stores/tabs'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const room = createAgentChatRoom(useTabsStore, h)
 const { ensureBodies, lastEnsureCall } = makeEnsureHelpers(h)
@@ -411,8 +412,8 @@ describe('folder trust: the decision shows where the session would be', () => {
     current = status({ state: 'denied', decided_by: 'rosita', decided_at: Date.UTC(2026, 10, 9, 12) / 1000 })
     renderInRoom(room, <AgentChatPane agentName="agent" projectPath="/ws" />)
     await screen.findByTestId('folder-trust-hold')
-    expect(screen.getByText("K2 won't start this chat in this folder")).toBeTruthy()
-    expect(screen.getByTestId('folder-trust-hold-line').textContent).toBe('Not trusted by rosita on 11-09: K2 starts no programs here.')
+    expect(screen.getByText(`${PRODUCT_NAME} won't start this chat in this folder`)).toBeTruthy()
+    expect(screen.getByTestId('folder-trust-hold-line').textContent).toBe(`Not trusted by rosita on 11-09: ${PRODUCT_NAME} starts no programs here.`)
     expect(screen.queryByTestId('folder-trust-hold-choices')).toBeNull()
     expectNoFailureView()
     fireEvent.click(screen.getByRole('button', { name: 'Change this decision' }))

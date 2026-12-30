@@ -60,6 +60,7 @@ vi.mock('@/lib/daemon-cli', async () => {
 import { MailboxForwardingPanel } from './MailboxForwardingPanel'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { resumeRule } from './mail-forward-api'
+import { CLI_NAME } from '@/lib/brand'
 
 const base = {
   id: 'f1',
@@ -240,7 +241,7 @@ describe('resumeRule (mirrors the daemon)', () => {
     expect(resumeRule('person', 'air_gap').can).toBe(false)
     expect(resumeRule('staff', 'receive_only').can).toBe(false)
     expect(resumeRule('staff', 'upgrade_required').can).toBe(false)
-    expect(resumeRule('staff', 'upgrade_required').why).toContain('k2 hostmail upgrade')
+    expect(resumeRule('staff', 'upgrade_required').why).toContain(`${CLI_NAME} hostmail upgrade`)
     expect(resumeRule('person', 'box_brake').can).toBe(false)
     expect(resumeRule('staff', 'box_brake').can).toBe(true)
     expect(resumeRule('person', 'refused').can).toBe(true)

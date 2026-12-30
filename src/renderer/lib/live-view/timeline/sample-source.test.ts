@@ -7,6 +7,7 @@ import { personById } from '../shared/people'
 import { sampleSnapshot, TimelineSampleSource, timelineBannerScenarios } from './sample-source'
 import { SCENARIOS, WATCH } from './scenarios'
 import type { TimelineSnapshot } from './snapshot'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 let src: TimelineSampleSource
 beforeEach(() => {
@@ -126,9 +127,9 @@ describe('outside saves and holds', () => {
 
   it('a hold that ends outside K2 says so in the header, Watching and Changes', () => {
     const s = goTo('saves', 'A hold ended outside')
-    expect(s.activity).toEqual({ who: null, text: 'Brook’s hold on Music ended: the track was renamed outside K2' })
-    expect(doing(s, 'agent:brook')).toBe('its hold on Music ended: the track was renamed outside K2')
-    expect(s.changes.map((c) => `${c.who} ${c.text}`)).toContain('agent:brook lost its hold on Music: the track was renamed outside K2')
+    expect(s.activity).toEqual({ who: null, text: `Brook’s hold on Music ended: the track was renamed outside ${PRODUCT_NAME}` })
+    expect(doing(s, 'agent:brook')).toBe(`its hold on Music ended: the track was renamed outside ${PRODUCT_NAME}`)
+    expect(s.changes.map((c) => `${c.who} ${c.text}`)).toContain(`agent:brook lost its hold on Music: the track was renamed outside ${PRODUCT_NAME}`)
   })
 })
 

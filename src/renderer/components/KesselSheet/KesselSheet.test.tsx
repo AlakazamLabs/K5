@@ -101,6 +101,7 @@ import { useKesselSheetStore } from '@/stores/kessel-sheet'
 import { resetAgentTemplatesForTests, useAgentTemplatesStore } from '@/stores/agent-templates'
 import { useFocusGroupsStore, type FocusGroup } from '@/stores/focus-groups'
 import { useToastStore } from '@/stores/toast'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -784,7 +785,7 @@ describe('KesselSheet bypass question (step 2, Claude only)', () => {
 
 describe('Kessel sheet helpers', () => {
   it('says Kessel, in the words K2 Design approved', () => {
-    expect(KESSEL_STEP_INTRO.step1).toBe('Kessel is K2\u2019s own agent. It works in its own folder on this server.')
+    expect(KESSEL_STEP_INTRO.step1).toBe(`Kessel is ${PRODUCT_NAME}’s own agent. It works in its own folder on this server.`)
     expect(KESSEL_SHEET_COPY.step2).toBe('Choose Kessel\u2019s tool')
     expect(KESSEL_SHEET_COPY.create).toBe('Create Kessel')
     expect(KESSEL_MADE_ELSEWHERE.intro).toBe('This one wasn\u2019t made, since a server has one Kessel. Open it to talk with it in its Thread.')
@@ -793,7 +794,7 @@ describe('Kessel sheet helpers', () => {
     expect(KESSEL_BUSY_TEXT).toBe('Making Kessel\u2019s folder and starting it\u2026')
     expect(KESSEL_NO_TOOL_TEXT.kessel).toBe('None is signed in yet. Sign in to Claude, Codex or Grok to make Kessel.')
     expect(KESSEL_NO_TOOL_TEXT.others).toBe('Do you use Gemini or Antigravity? Press Sign in, choose yours and make another agent with it.')
-    expect(KESSEL_CREATE_FAILED.what).toBe('K2 couldn\u2019t create Kessel.')
+    expect(KESSEL_CREATE_FAILED.what).toBe(`${PRODUCT_NAME} couldn’t create Kessel.`)
   })
 
   it('the focus-group picker is Workspace settings\u2019 options, starting on the active group', () => {

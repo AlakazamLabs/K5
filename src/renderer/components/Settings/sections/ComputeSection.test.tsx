@@ -96,6 +96,8 @@ import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { getAccountAccessToken } from './K2ConnectSection'
 import { listAccountServers, requestEnrollTicket } from '../lib/compute-account'
 import * as pkgApi from './compute-packages-api'
+import { ZONE } from '@/lib/hosts'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const m = vi.mocked(api)
 
@@ -267,7 +269,7 @@ describe('preview off', () => {
     m.fetchComputeNodes.mockRejectedValue(DISABLED)
     render(<ComputeSection />)
     const row = await screen.findByTestId('ci-preview-row')
-    expect(within(row).getByRole('switch', { name: 'CI on K2 Compute (preview)' })).toBeTruthy()
+    expect(within(row).getByRole('switch', { name: `CI on ${PRODUCT_NAME} Compute (preview)` })).toBeTruthy()
     await waitFor(() => expect(within(row).getByTestId('ci-preview-needs-compute').textContent).toContain('Let agents use your machines is on'))
     expect(COMPUTE_MANIFEST.map((e) => e.id)).toContain('compute.ci-preview')
   })
@@ -629,13 +631,13 @@ describe('this computer', () => {
     const sheet = await openSheet()
     fireEvent.change(within(sheet).getByLabelText('Name for this computer'), { target: { value: 'mac-1' } })
     fireEvent.click(within(sheet).getByRole('button', { name: 'Pick one of your servers' }))
-    fireEvent.click(await within(sheet).findByRole('button', { name: 'rosita.k2.dev' }))
+    fireEvent.click(await within(sheet).findByRole('button', { name: `rosita.${ZONE}` }))
     await waitFor(() =>
       expect(acct.requestEnrollTicket).toHaveBeenCalledWith('acc-tok', { controllerSub: 'rosita', nodeFp: 'fp-local', nodeName: 'mac-1' }),
     )
     await waitFor(() =>
       expect(m.enableLocalNode).toHaveBeenCalledWith({
-        controller: 'https://rosita.k2.dev',
+        controller: `https://rosita.${ZONE}`,
         ticket: 'tkt-1',
         name: 'mac-1',
         privateHome: true,
@@ -656,13 +658,13 @@ describe('this computer', () => {
     const sheet = await openSheet()
     fireEvent.change(within(sheet).getByLabelText('Name for this computer'), { target: { value: 'mac-1' } })
     fireEvent.click(within(sheet).getByRole('button', { name: 'Pick one of your servers' }))
-    fireEvent.click(await within(sheet).findByRole('button', { name: 'rosita.k2.dev' }))
+    fireEvent.click(await within(sheet).findByRole('button', { name: `rosita.${ZONE}` }))
     await waitFor(() => expect(m.enableLocalNode).toHaveBeenCalledTimes(2))
     expect(m.enableLocalNode.mock.calls[0][0]).toEqual({ name: 'mac-1', privateHome: true, remoteAdmin: 'policy' })
     expect(requestEnrollTicket).toHaveBeenCalledTimes(1)
     expect(requestEnrollTicket).toHaveBeenCalledWith('acc-tok', { controllerSub: 'rosita', nodeFp: 'fp-new', nodeName: 'mac-1' })
     expect(m.enableLocalNode.mock.calls[1][0]).toEqual({
-      controller: 'https://rosita.k2.dev',
+      controller: `https://rosita.${ZONE}`,
       ticket: 'tkt-2',
       name: 'mac-1',
       privateHome: true,
@@ -678,16 +680,16 @@ describe('this computer', () => {
     render(<ComputeSection />)
     await openTab('This computer')
     const part = await screen.findByTestId('compute-this-computer')
-    const policy = await within(part).findByRole('switch', { name: 'Let K2 keep this computer updated and healthy' })
+    const policy = await within(part).findByRole('switch', { name: `Let ${PRODUCT_NAME} keep this computer updated and healthy` })
     expect(policy.getAttribute('aria-checked')).toBe('true')
-    const full = within(part).getByRole('switch', { name: 'Also let K2 run admin scripts as root' })
+    const full = within(part).getByRole('switch', { name: `Also let ${PRODUCT_NAME} run admin scripts as root` })
     expect(full.getAttribute('aria-checked')).toBe('false')
     // Below the main switch, in that order.
     const switches = within(part).getAllByRole('switch').map((s) => s.getAttribute('aria-label'))
     expect(switches.slice(0, 3)).toEqual([
       'Let a server run jobs on this computer',
-      'Let K2 keep this computer updated and healthy',
-      'Also let K2 run admin scripts as root',
+      `Let ${PRODUCT_NAME} keep this computer updated and healthy`,
+      `Also let ${PRODUCT_NAME} run admin scripts as root`,
     ])
     const sheet = await openSheet()
     fillCodeForm(sheet)
@@ -703,12 +705,12 @@ describe('this computer', () => {
     const part = await screen.findByTestId('compute-this-computer')
     const sheet = await openSheet()
     fillCodeForm(sheet)
-    fireEvent.click(within(part).getByRole('switch', { name: 'Also let K2 run admin scripts as root' }))
+    fireEvent.click(within(part).getByRole('switch', { name: `Also let ${PRODUCT_NAME} run admin scripts as root` }))
     fireEvent.click(within(sheet).getByRole('button', { name: 'Pair this computer' }))
     await waitFor(() => expect(m.enableLocalNode).toHaveBeenCalledTimes(1))
     expect(m.enableLocalNode.mock.calls[0][0].remoteAdmin).toBe('full')
 
-    const policy = within(part).getByRole('switch', { name: 'Let K2 keep this computer updated and healthy' })
+    const policy = within(part).getByRole('switch', { name: `Let ${PRODUCT_NAME} keep this computer updated and healthy` })
     fireEvent.click(policy)
     expect(within(part).queryByRole('switch', { name: 'Also let K2 run admin scripts as root' })).toBeNull()
     await waitFor(() => expect((within(sheet).getByRole('button', { name: 'Pair this computer' }) as HTMLButtonElement).disabled).toBe(false))
@@ -718,7 +720,7 @@ describe('this computer', () => {
 
     // Policy back on never brings full back by itself.
     fireEvent.click(policy)
-    const full = within(part).getByRole('switch', { name: 'Also let K2 run admin scripts as root' })
+    const full = within(part).getByRole('switch', { name: `Also let ${PRODUCT_NAME} run admin scripts as root` })
     expect(full.getAttribute('aria-checked')).toBe('false')
   })
 
@@ -728,7 +730,7 @@ describe('this computer', () => {
     render(<ComputeSection />)
     await openTab('This computer')
     const part = await screen.findByTestId('compute-this-computer')
-    const policy = await within(part).findByRole('switch', { name: 'Let K2 keep this computer updated and healthy' })
+    const policy = await within(part).findByRole('switch', { name: `Let ${PRODUCT_NAME} keep this computer updated and healthy` })
     await waitFor(() => expect(policy.getAttribute('aria-checked')).toBe('false'))
     const sheet = await openSheet()
     fillCodeForm(sheet)
@@ -769,10 +771,10 @@ describe('this computer', () => {
     await openTab('This computer')
     const ra = await screen.findByTestId('compute-local-remote-admin')
     const warn = within(ra).getByTestId('compute-cant-update')
-    expect(warn.textContent).toContain("K2 can’t update this computer")
+    expect(warn.textContent).toContain(`${PRODUCT_NAME} can’t update this computer`)
     expect(warn.textContent).toContain('admin level policy')
     expect(within(ra).queryByRole('switch', { name: 'Also let K2 run admin scripts as root' })).toBeNull()
-    fireEvent.click(within(ra).getByRole('switch', { name: 'Let K2 keep this computer updated and healthy' }))
+    fireEvent.click(within(ra).getByRole('switch', { name: `Let ${PRODUCT_NAME} keep this computer updated and healthy` }))
     await waitFor(() => expect(m.setLocalRemoteAdmin).toHaveBeenCalledWith('policy'))
     expect(await within(ra).findByText('K2 keeps this node updated and healthy (remote admin: policy).')).toBeTruthy()
   })
@@ -789,8 +791,8 @@ describe('this computer', () => {
     await openTab('This computer')
     const ra = await screen.findByTestId('compute-local-remote-admin')
     expect(within(ra).queryByTestId('compute-cant-update')).toBeNull()
-    expect(within(ra).getByRole('switch', { name: 'Let K2 keep this computer updated and healthy' }).getAttribute('aria-checked')).toBe('true')
-    fireEvent.click(within(ra).getByRole('switch', { name: 'Also let K2 run admin scripts as root' }))
+    expect(within(ra).getByRole('switch', { name: `Let ${PRODUCT_NAME} keep this computer updated and healthy` }).getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(within(ra).getByRole('switch', { name: `Also let ${PRODUCT_NAME} run admin scripts as root` }))
     await waitFor(() => expect(m.setLocalRemoteAdmin).toHaveBeenCalledWith('full'))
     expect((await within(ra).findByText('sudo /usr/local/libexec/k2-node admin level full')).textContent).toContain('admin level full')
   })
@@ -863,9 +865,9 @@ describe('this computer', () => {
     const sheet = await openSheet()
     fireEvent.change(within(sheet).getByLabelText('Name for this computer'), { target: { value: 'mac-1' } })
     fireEvent.click(within(sheet).getByRole('button', { name: 'Pick one of your servers' }))
-    fireEvent.click(await within(sheet).findByRole('button', { name: 'rosita.k2.dev' }))
+    fireEvent.click(await within(sheet).findByRole('button', { name: `rosita.${ZONE}` }))
     await waitFor(() => expect(sheet.textContent).toContain("One-click isn't available on this account yet; use an enroll code"))
-    expect((within(sheet).getByLabelText('Server address') as HTMLInputElement).value).toBe('https://rosita.k2.dev')
+    expect((within(sheet).getByLabelText('Server address') as HTMLInputElement).value).toBe(`https://rosita.${ZONE}`)
     expect(m.enableLocalNode).not.toHaveBeenCalled()
   })
 

@@ -33,6 +33,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { MUST_CHANGE_NOTE } from './AppUserDialogs'
 import { SECTION_LABELS } from '../searchManifest'
 import { menuOptions, pickValue, waitForMenuOptions } from '@/test-utils/setting-dropdown'
+import { PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 const dir = dirname(fileURLToPath(import.meta.url))
 
@@ -218,9 +219,9 @@ describe('PeopleSection', () => {
     await screen.findByRole('button', { name: 'Open ada' })
     // Everyone shows each App as a chip, named once the list of Apps is read;
     // an App that's off for them says so.
-    await waitFor(() => expect(screen.getByTestId('summary-ada').textContent).toBe('K2 on this server · readerShop · editor · Off'))
+    await waitFor(() => expect(screen.getByTestId('summary-ada').textContent).toBe(`${PRODUCT_NAME} on this server · readerShop · editor · Off`))
     await openPerson('ada')
-    expect(screen.getByRole('switch', { name: 'K2 on this server for ada' }).getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByRole('switch', { name: `${PRODUCT_NAME} on this server for ada` }).getAttribute('aria-checked')).toBe('true')
     expect(screen.getByTestId('person-host').textContent).toContain('As reader: talks to the notes agent.')
     const shop = await screen.findByRole('switch', { name: 'Shop for ada' })
     expect(shop.getAttribute('aria-checked')).toBe('false')
@@ -231,7 +232,7 @@ describe('PeopleSection', () => {
     expect(screen.queryByText(/mailbox/i)).toBeNull()
     expect(screen.queryByText('secret-room')).toBeNull()
     expect(screen.getByTestId('person-noted').textContent).toContain('Database: reports')
-    expect(screen.getByTestId('person-noted').textContent).toContain('K2 doesn’t enforce these')
+    expect(screen.getByTestId('person-noted').textContent).toContain(`${PRODUCT_NAME} doesn’t enforce these`)
     // Turning an App back on is one switch, and says Saved.
     h.daemonCliPost.mockResolvedValue({})
     fireEvent.click(shop)
@@ -245,10 +246,10 @@ describe('PeopleSection', () => {
     render(<PeopleSection />)
     await openPerson('ada')
     confirmSpy.mockResolvedValueOnce(false)
-    fireEvent.click(screen.getByRole('switch', { name: 'K2 on this server for ada' }))
-    await waitFor(() => expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ title: 'Turn off K2 on this server for ada?', destructive: true })))
+    fireEvent.click(screen.getByRole('switch', { name: `${PRODUCT_NAME} on this server for ada` }))
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ title: `Turn off ${PRODUCT_NAME} on this server for ada?`, destructive: true })))
     expect(h.daemonCliPost).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('switch', { name: 'K2 on this server for ada' }))
+    fireEvent.click(screen.getByRole('switch', { name: `${PRODUCT_NAME} on this server for ada` }))
     await waitFor(() => expect(h.daemonCliPost).toHaveBeenCalledWith('skin/grants/host', { username: 'ada', present: false }))
 
     fireEvent.click(await screen.findByRole('button', { name: 'More actions for Shop' }))
@@ -264,7 +265,7 @@ describe('PeopleSection', () => {
     h.daemonCliPost.mockResolvedValue({ id: 'g-new' })
     render(<PeopleSection />)
     await openPerson('bob')
-    expect(screen.getByRole('switch', { name: 'K2 on this server for bob' }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByRole('switch', { name: `${PRODUCT_NAME} on this server for bob` }).getAttribute('aria-checked')).toBe('false')
     expect(screen.getByText('No Apps yet')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Give access to an App' }))
     const add = screen.getByTestId('person-add-app')
@@ -337,7 +338,7 @@ describe('PeopleSection', () => {
     await openPerson('tina')
     const tie = screen.getByTestId('person-tie')
     expect(tie.textContent).toContain('The sales agent set tina up')
-    expect(tie.textContent).toContain('K2 never sends your reset there')
+    expect(tie.textContent).toContain(`${PRODUCT_NAME} never sends your reset there`)
     fireEvent.click(await within(tie).findByRole('button', { name: 'Send a reset link…' }))
     const dialog = screen.getByTestId('reset-link-dialog')
     expect(dialog.textContent).toContain('The sales agent set tina up')
@@ -613,7 +614,7 @@ describe('PeopleSection', () => {
     render(<PeopleSection />)
     fireEvent.click(await screen.findByRole('button', { name: 'Add person' }))
     fireEvent.change(screen.getByLabelText('New user’s username'), { target: { value: 'dan' } })
-    fireEvent.click(screen.getByRole('radio', { name: /Let K2 generate one/ }))
+    fireEvent.click(screen.getByRole('radio', { name: new RegExp(`Let ${PRODUCT_NAME_PATTERN} generate one`) }))
     expect(screen.queryByLabelText('New user’s password')).toBeNull()
     allowRoster([{ username: 'dan' }])
     fireEvent.click(within(screen.getByTestId('add-user-dialog')).getByRole('button', { name: 'Add person' }))

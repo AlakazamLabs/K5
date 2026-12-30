@@ -85,6 +85,7 @@ import { useSettingsStore } from '@/stores/settings'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { failedWriteBackLine, openNowLine, parseDocCores, plainCore, turnOffMessage, turnOffTitle } from './multiplayer-cores-api'
 import { searchManifest, SECTION_LABELS } from '../searchManifest'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 /** The page's own switches: the live workbook preview's (a per-computer key, its own tests) is left out. */
 const coreSwitches = (): HTMLElement[] => screen.getAllByRole('switch').filter((s) => !s.closest('[data-testid="multiplayer-live-workbook"], [data-testid="editor-preview-switches"]'))
@@ -228,7 +229,7 @@ describe('Settings → Cores → Multiplayer', () => {
     await waitFor(() => expect(screen.getByText('Turn off multiplayer for Document?')).toBeTruthy())
     expect(
       screen.getByText(
-        '2 files are open live (notes.md, plan.md). K2 writes every change to disk, closes them, and they reopen the usual way. Their history stays.',
+        `2 files are open live (notes.md, plan.md). ${PRODUCT_NAME} writes every change to disk, closes them, and they reopen the usual way. Their history stays.`,
       ),
     ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
@@ -287,7 +288,7 @@ describe('Settings → Cores → Multiplayer', () => {
       'Open live now: 1 file (notes.md), 1 person or agent.',
     )
     expect(turnOffMessage({ files: 1, participants: 1, paths: ['notes.md'] })).toBe(
-      '1 file is open live (notes.md). K2 writes every change to disk, closes them, and they reopen the usual way. Their history stays.',
+      `1 file is open live (notes.md). ${PRODUCT_NAME} writes every change to disk, closes them, and they reopen the usual way. Their history stays.`,
     )
   })
 
@@ -306,8 +307,8 @@ describe('Settings → Cores → Multiplayer', () => {
     h.cores = answer({}, { on: false, lastChange })
     await mount()
     expect(screen.getAllByTestId('multiplayer-failed-markdown').map((e) => e.textContent)).toEqual([
-      "notes.md couldn't be written when multiplayer was turned off for Markdown files (no space left on the disk). Its last changes are kept in K2's history, and turning multiplayer on again for Markdown files writes them.",
-      "docs/plan.md couldn't be written when multiplayer was turned off for Markdown files (permission denied). Its last changes are kept in K2's history, and turning multiplayer on again for Markdown files writes them.",
+      `notes.md couldn't be written when multiplayer was turned off for Markdown files (no space left on the disk). Its last changes are kept in ${PRODUCT_NAME}'s history, and turning multiplayer on again for Markdown files writes them.`,
+      `docs/plan.md couldn't be written when multiplayer was turned off for Markdown files (permission denied). Its last changes are kept in ${PRODUCT_NAME}'s history, and turning multiplayer on again for Markdown files writes them.`,
     ])
     cleanup()
     h.cores = answer({}, { on: true, lastChange: { ...lastChange, on: false } })
@@ -368,7 +369,7 @@ describe('core names in a sentence', () => {
     expect(turnOffTitle({ id: 'sheets', name: 'Sheets core', description: '' })).toBe('Turn off multiplayer for Sheets core?')
     expect(failedWriteBackLine({ id: 'text', name: 'Text and code core', description: '' }, { path: 'a.txt', error: 'no space left on the disk' })).toBe(
       "a.txt couldn't be written when multiplayer was turned off for text and code files (no space left on the disk). " +
-        "Its last changes are kept in K2's history, and turning multiplayer on again for text and code files writes them.",
+        `Its last changes are kept in ${PRODUCT_NAME}'s history, and turning multiplayer on again for text and code files writes them.`,
     )
     // The Board's daemon text names a CLI call; Settings says it plainly.
     expect(plainCore({ id: 'board', name: 'Board', description: "Off: agents' k2 board calls are refused" })).toEqual({

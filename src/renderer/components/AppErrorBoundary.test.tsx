@@ -4,6 +4,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { AppErrorBoundary, crashReportText } from './AppErrorBoundary'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function SpreadsAnObject(): React.JSX.Element {
   const rows = {} as unknown as string[]
@@ -30,7 +31,7 @@ describe('AppErrorBoundary', () => {
       </AppErrorBoundary>,
     )
 
-    expect(screen.getByText('Something went wrong rendering K2.')).toBeTruthy()
+    expect(screen.getByText(`Something went wrong rendering ${PRODUCT_NAME}.`)).toBeTruthy()
     const crash = errors.find((args) => args[0] === '[AppErrorBoundary] CRASH:')
     expect(crash).toBeTruthy()
     expect(crash![1]).toBeInstanceOf(Error)

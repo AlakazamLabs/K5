@@ -49,6 +49,7 @@ import { useVoiceOpenRequest } from '@/stores/voice-open-request'
 import { signedInAs } from '@/lib/signed-in-as'
 import { hostPool } from '@/lib/host-pool-instance'
 import { VOICE_CHAT_GATE_RECHECK_MS, VoiceChatOnlyGate } from './VoiceChatOnlyGate'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const R: ConnectHost = {
   id: 'id-r', label: 'Review', hostname: 'review.k2.dev', port: 443, secure: true,
@@ -183,7 +184,7 @@ describe('the gate screen on the web client', () => {
         recheck={recheck}
       />,
     )
-    expect(screen.getByTestId('voice-chat-only-gate-text').textContent).toContain('Use the K2 desktop app to join its voice rooms.')
+    expect(screen.getByTestId('voice-chat-only-gate-text').textContent).toContain(`Use the ${PRODUCT_NAME} desktop app to join its voice rooms.`)
     expect(screen.queryByTestId('voice-chat-only-open-rooms')).toBeNull()
     expect(screen.queryByTestId('voice-chat-only-switch')).toBeNull()
     fireEvent.click(screen.getByTestId('voice-chat-only-sign-out'))

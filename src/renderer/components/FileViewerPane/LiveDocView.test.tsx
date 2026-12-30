@@ -29,6 +29,7 @@ import { LiveDocView, closedText, liveStatusText, noteText, undoChord } from './
 import { closeInfo } from '@/lib/editor/live/live-notices'
 import { LiveConnectError, parseClose, type LiveClientFrame, type LiveClose, type LiveServerFrame, type LiveTransport, type LiveWelcome } from '@/lib/docs-live-transport'
 import type { ServerScope } from '@/kessel/server-scope'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const SELF = 'person:owner'
 
@@ -478,9 +479,9 @@ describe('the Live view’s words', () => {
   it('an older server’s close with a code and no words maps the code; with neither, the plain line', () => {
     const d = (code?: string, message?: string) => closedText({ reason: 'declined', ...(code ? { code } : {}), ...(message ? { message } : {}) })
     expect(d('stored_as_any_file')).toBe('This file can’t be edited live: it was opened as an any-file doc earlier, and stays one.')
-    expect(d('doc_quarantined')).toBe('This file can’t be edited live: its stored live copy is damaged, so K2 set it aside.')
-    expect(d('engine_mismatch')).toBe('This file can’t be edited live: another version of K2 stored its live copy.')
-    expect(d('native_engine_missing')).toBe('This file can’t be edited live: a newer K2 stored its live copy.')
+    expect(d('doc_quarantined')).toBe(`This file can’t be edited live: its stored live copy is damaged, so ${PRODUCT_NAME} set it aside.`)
+    expect(d('engine_mismatch')).toBe(`This file can’t be edited live: another version of ${PRODUCT_NAME} stored its live copy.`)
+    expect(d('native_engine_missing')).toBe(`This file can’t be edited live: a newer ${PRODUCT_NAME} stored its live copy.`)
     expect(d('protected')).toBe('This file can’t be edited live: it’s in a protected folder.')
     // A code this build doesn't know, with the frame's words: the words.
     expect(d('a_new_rule', 'the doc is on hold')).toBe('This file can’t be edited live: the doc is on hold.')

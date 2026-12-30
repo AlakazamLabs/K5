@@ -42,6 +42,7 @@ import {
   uploadScreenshot,
   utf8Bytes,
 } from './product-feedback'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 describe('product-feedback client', () => {
   it('parses the settings answer defensively', () => {
@@ -93,7 +94,7 @@ describe('product-feedback client', () => {
 
   it('copy as text addresses Alakazam and keeps the text', () => {
     const t = feedbackAsText({ category: 'bug', text: '  the tab froze \n', k2Version: '0.46.11' })
-    expect(t).toBe(`To: ${CONTACT_ADDRESS}\nFeedback about K2 (bug)\nK2 0.46.11\n\nthe tab froze`)
+    expect(t).toBe(`To: ${CONTACT_ADDRESS}\nFeedback about ${PRODUCT_NAME} (bug)\n${PRODUCT_NAME} 0.46.11\n\nthe tab froze`)
   })
 
   it('an edit may only delete lines', () => {
@@ -232,7 +233,7 @@ describe('the makers\' news (product-feedback-replies-v1)', () => {
       replyId: 'r-1',
       kind: 'reply',
       createdAt: 9,
-      author: 'K2 team',
+      author: `${PRODUCT_NAME} team`,
       text: 'Which version?',
       status: 'need_more_info',
       statusLine: 'Needs more from you',

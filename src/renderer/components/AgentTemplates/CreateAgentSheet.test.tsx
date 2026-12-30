@@ -79,6 +79,7 @@ import { useToastStore } from '@/stores/toast'
 import { openCreateAgentSheetWithTool, resetAgentTemplatesForTests, useAgentTemplatesStore } from '@/stores/agent-templates'
 import { resetLlmAccountsForTests } from '@/stores/llm-accounts'
 import type { AgentPreset } from '@/stores/presets'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -438,8 +439,8 @@ describe('CreateAgentSheet', () => {
     ])
     expect(step('permission')[0].querySelector('input')).toBeNull()
     expect(step('role')[0].textContent).toBe(`Instructions (charter).k2/agent/ROLE.md${HIRE_STATUS_LABELS.write}`)
-    expect(step('register')[0].textContent).toBe(`Adds it to your agents in K2${HIRE_STATUS_LABELS.write}`)
-    expect(step('git')[0].textContent).toBe(`Makes its folder a git repo, K2’s private files left out${HIRE_STATUS_LABELS.write}`)
+    expect(step('register')[0].textContent).toBe(`Adds it to your agents in ${PRODUCT_NAME}${HIRE_STATUS_LABELS.write}`)
+    expect(step('git')[0].textContent).toBe(`Makes its folder a git repo, ${PRODUCT_NAME}’s private files left out${HIRE_STATUS_LABELS.write}`)
     expect(step('hello')[0].textContent).toBe(`Says hello in its Thread${HIRE_STATUS_LABELS.write}`)
     // The heartbeat says why once: the reason, not the state as well.
     expect(step('heartbeat')[0].textContent).toBe('Daily digest (heartbeat)daily-digestA heartbeat with this name exists')

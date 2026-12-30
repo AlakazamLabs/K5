@@ -53,6 +53,7 @@ vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}), e
 import { CloneProposalsBanner, hostForTarget, proposalWorkspaceOf } from './CloneProposalsBanner'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { resetSharedWhoamiForTests } from '@/lib/shared-whoami'
+import { CLI_NAME } from '@/lib/brand'
 
 const LARCHBOX = { id: 'h1', label: 'Larchbox', hostname: 'larchbox.k2.dev', port: 443, secure: true } as ConnectHost
 
@@ -121,7 +122,7 @@ describe('Clone proposals on the Thread', () => {
   it('a target this window has no host for (or "here") shows the k2 clone approve hint, no Review', async () => {
     h.proposals = [row({ target: 'here' })]
     renderInPrimaryRoom(<CloneProposalsBanner addr="sales" />)
-    expect((await screen.findByTestId('clone-proposal-cli-hint')).textContent).toBe('Run it from a terminal: k2 clone approve cp_1')
+    expect((await screen.findByTestId('clone-proposal-cli-hint')).textContent).toBe(`Run it from a terminal: ${CLI_NAME} clone approve cp_1`)
     expect(screen.queryByRole('button', { name: 'Review clone…' })).toBeNull()
   })
 

@@ -13,6 +13,7 @@ import {
   type OverlaySecret,
   type ThreadAnswerPayload,
 } from './overlayThread'
+import { PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 const VALUE = 'k2test_TESTVALUE_123'
 
@@ -81,7 +82,7 @@ describe('SecretCard: the simple view', () => {
     expect(prompt.textContent?.startsWith('sales says: **bold**')).toBe(true)
     expect(prompt.querySelector('strong')).toBeNull()
     expect(prompt.textContent!.length).toBe('sales says: '.length + 200)
-    expect(plan()).toBe('K2 will add this to calls to api.stripe.com, for this workspace; sales never sees it.')
+    expect(plan()).toBe(`${PRODUCT_NAME} will add this to calls to api.stripe.com, for this workspace; sales never sees it.`)
     expect(field().type).toBe('password')
     expect(screen.getByTestId('thread-secret-hint').textContent).toBe(
       'Not right? Tell sales in the chat; it can cancel this and ask again.',
@@ -119,7 +120,7 @@ describe('SecretCard: the simple view', () => {
     cleanup()
     card({ delivery: 'fetch', scope: 'session', hosts: ['https://api.stripe.com:443', 'https://files.stripe.com:443'] }, async () => {})
     expect(plan()).toBe(
-      'K2 will add this to calls to api.stripe.com and files.stripe.com, for this session only; sales never sees it.',
+      `${PRODUCT_NAME} will add this to calls to api.stripe.com and files.stripe.com, for this session only; sales never sees it.`,
     )
   })
 
@@ -130,11 +131,11 @@ describe('SecretCard: the simple view', () => {
     const { calls, onSubmit } = recorder()
     card({ name: 'DEPLOY_KEY', delivery: 'agent', scope: 'workspace', secretKind: 'ssh_key', hosts: [] }, onSubmit)
     expect(plan()).toBe(
-      'K2 will sign with this ssh key for sales (ssh and git, from its next session), for this workspace; sales never sees it.',
+      `${PRODUCT_NAME} will sign with this ssh key for sales (ssh and git, from its next session), for this workspace; sales never sees it.`,
     )
     expect(screen.getByTestId('thread-secret-plan').getAttribute('data-delivery')).toBe('agent')
     openAdvanced()
-    expect(screen.getByLabelText(/K2 signs with it \(ssh and git\)/)).toBeTruthy()
+    expect(screen.getByLabelText(new RegExp(`${PRODUCT_NAME_PATTERN} signs with it \\(ssh and git\\)`))).toBeTruthy()
     expect(screen.queryByLabelText(/K2 adds it to calls/)).toBeNull()
     expect(screen.queryByTestId('thread-secret-readable')).toBeNull()
     paste(VALUE)
@@ -182,11 +183,11 @@ describe('SecretCard: Advanced', () => {
     expect(screen.getByTestId('thread-secret-readable').textContent).toBe('sales can see this value')
     fireEvent.click(screen.getByLabelText('this session'))
     expect(plan()).toBe('sales will get this as an environment variable it can read, for this session only.')
-    fireEvent.click(screen.getByLabelText(/K2 adds it to calls/))
+    fireEvent.click(screen.getByLabelText(new RegExp(`${PRODUCT_NAME_PATTERN} adds it to calls`)))
     fireEvent.change(screen.getByTestId('thread-secret-site-input'), { target: { value: 'files.stripe.com' } })
     fireEvent.click(screen.getByTestId('thread-secret-site-add'))
     expect(plan()).toBe(
-      'K2 will add this to calls to api.stripe.com and files.stripe.com, for this session only; sales never sees it.',
+      `${PRODUCT_NAME} will add this to calls to api.stripe.com and files.stripe.com, for this session only; sales never sees it.`,
     )
     paste(VALUE)
     fireEvent.click(screen.getByTestId('thread-secret-submit'))
@@ -226,15 +227,15 @@ describe('SecretCard: Advanced', () => {
     openAdvanced()
     fireEvent.click(screen.getByLabelText('Remove api.stripe.com'))
     expect(save.disabled).toBe(true)
-    expect(plan()).toBe("sales didn't say which site this is for, so K2 can't use it yet. Add one below.")
+    expect(plan()).toBe(`sales didn't say which site this is for, so ${PRODUCT_NAME} can't use it yet. Add one below.`)
     fireEvent.click(screen.getByLabelText(/an environment variable sales can read/))
     expect(save.disabled).toBe(false)
-    fireEvent.click(screen.getByLabelText(/K2 adds it to calls/))
+    fireEvent.click(screen.getByLabelText(new RegExp(`${PRODUCT_NAME_PATTERN} adds it to calls`)))
     expect(save.disabled).toBe(true)
     fireEvent.change(screen.getByTestId('thread-secret-site-input'), { target: { value: 'api.example.com' } })
     fireEvent.click(screen.getByTestId('thread-secret-site-add'))
     expect(save.disabled).toBe(false)
-    expect(plan()).toBe('K2 will add this to calls to api.example.com, for this workspace; sales never sees it.')
+    expect(plan()).toBe(`${PRODUCT_NAME} will add this to calls to api.example.com, for this workspace; sales never sees it.`)
   })
 })
 
@@ -251,7 +252,7 @@ describe('SecretCard: a card with no site', () => {
     expect(plan()).toBe('sales will get this as a file it can read, for this workspace.')
     expect(screen.getByTestId('thread-secret-plan').getAttribute('data-delivery')).toBe('file')
     expect(screen.getByTestId('thread-secret-no-site').textContent).toBe(
-      'sales didn\'t name a site, so this is saved as a file for sales. To have K2 add it to calls to a site instead, open Advanced.',
+      `sales didn't name a site, so this is saved as a file for sales. To have ${PRODUCT_NAME} add it to calls to a site instead, open Advanced.`,
     )
     paste(VALUE)
     const save = screen.getByTestId('thread-secret-submit') as HTMLButtonElement
@@ -267,14 +268,14 @@ describe('SecretCard: a card with no site', () => {
     paste(VALUE)
     openAdvanced()
     expect(screen.getByTestId('thread-secret-readable').textContent).toBe('sales can see this value')
-    fireEvent.click(screen.getByLabelText(/K2 adds it to calls/))
+    fireEvent.click(screen.getByLabelText(new RegExp(`${PRODUCT_NAME_PATTERN} adds it to calls`)))
     const save = screen.getByTestId('thread-secret-submit') as HTMLButtonElement
     expect(save.disabled).toBe(true)
     expect(screen.queryByTestId('thread-secret-no-site')).toBeNull()
     fireEvent.change(screen.getByTestId('thread-secret-site-input'), { target: { value: 'api.example.com' } })
     fireEvent.click(screen.getByTestId('thread-secret-site-add'))
     expect(save.disabled).toBe(false)
-    expect(plan()).toBe('K2 will add this to calls to api.example.com, for this workspace; sales never sees it.')
+    expect(plan()).toBe(`${PRODUCT_NAME} will add this to calls to api.example.com, for this workspace; sales never sees it.`)
     fireEvent.click(save)
     await waitFor(() => expect(calls).toHaveLength(1))
     expect(calls[0]).toEqual({ secret: VALUE, hosts: ['api.example.com'], disclosed: true })
@@ -285,7 +286,7 @@ describe('SecretCard: a card with no site', () => {
     card(NO_SITE, onSubmit, { compact: true, onMoreOptions: vi.fn() })
     expect(plan()).toBe('sales will get this as a file it can read, for this workspace.')
     expect(screen.getByTestId('thread-secret-no-site').textContent).toBe(
-      'sales didn\'t name a site, so this is saved as a file for sales. To have K2 add it to calls to a site instead, use More options.',
+      `sales didn't name a site, so this is saved as a file for sales. To have ${PRODUCT_NAME} add it to calls to a site instead, use More options.`,
     )
     paste(VALUE)
     fireEvent.click(screen.getByTestId('thread-secret-submit'))
@@ -296,7 +297,7 @@ describe('SecretCard: a card with no site', () => {
   it('a card that names a site is unchanged: fetch, no note, nothing extra sent', async () => {
     const { calls, onSubmit } = recorder()
     card({ ...NO_SITE, hosts: ['https://api.example.com:443'] }, onSubmit)
-    expect(plan()).toBe('K2 will add this to calls to api.example.com, for this workspace; sales never sees it.')
+    expect(plan()).toBe(`${PRODUCT_NAME} will add this to calls to api.example.com, for this workspace; sales never sees it.`)
     expect(screen.queryByTestId('thread-secret-no-site')).toBeNull()
     paste(VALUE)
     fireEvent.click(screen.getByTestId('thread-secret-submit'))
@@ -428,7 +429,7 @@ describe('SecretCard: other answers', () => {
       { compact: true, onMoreOptions: more },
     )
     expect(screen.queryByTestId('thread-secret-advanced-toggle')).toBeNull()
-    expect(plan()).toBe('K2 will add this to calls to api.stripe.com, for this workspace; sales never sees it.')
+    expect(plan()).toBe(`${PRODUCT_NAME} will add this to calls to api.stripe.com, for this workspace; sales never sees it.`)
     fireEvent.click(screen.getByTestId('thread-secret-more'))
     expect(more).toHaveBeenCalledTimes(1)
     paste(VALUE)
@@ -530,7 +531,7 @@ describe('SecretCard: how K2 sends it', () => {
     const { calls, onSubmit } = recorder()
     card({ name: 'HETZNER_ROBOT', hosts: ROBOT, delivery: 'fetch', inject: { dst: 'basic', fmt: '{}' } }, onSubmit)
     expect(plan()).toBe(
-      'K2 will add this to calls to robot-ws.your-server.de as a Basic login (user:password), for this workspace; sales never sees it.',
+      `${PRODUCT_NAME} will add this to calls to robot-ws.your-server.de as a Basic login (user:password), for this workspace; sales never sees it.`,
     )
     expect(screen.getByTestId('thread-secret-plan').getAttribute('data-inject')).toBe('basic {}')
     expect(field().placeholder).toBe('Password')
@@ -556,7 +557,7 @@ describe('SecretCard: how K2 sends it', () => {
     cleanup()
     card({ hosts: ROBOT, inject: { dst: 'query:appid', fmt: '{}' } }, async () => {})
     expect(plan()).toBe(
-      'K2 will add this to calls to robot-ws.your-server.de in the URL as ?appid=‹secret›, for this workspace; sales never sees it. Sites can log URLs.',
+      `${PRODUCT_NAME} will add this to calls to robot-ws.your-server.de in the URL as ?appid=‹secret›, for this workspace; sales never sees it. Sites can log URLs.`,
     )
     expect(field().placeholder).toBe('Paste the value')
   })
@@ -597,7 +598,7 @@ describe('SecretCard: how K2 sends it', () => {
   it('a card without a sending saves as before; the person may still pick one', async () => {
     const { calls, onSubmit } = recorder()
     card({ hosts: ROBOT }, onSubmit)
-    expect(plan()).toBe('K2 will add this to calls to robot-ws.your-server.de, for this workspace; sales never sees it.')
+    expect(plan()).toBe(`${PRODUCT_NAME} will add this to calls to robot-ws.your-server.de, for this workspace; sales never sees it.`)
     openAdvanced()
     const box = screen.getByTestId('thread-secret-inject')
     expect((box.querySelector('input[value="default"]') as HTMLInputElement).checked).toBe(true)
@@ -621,7 +622,7 @@ describe('SecretCard: how K2 sends it', () => {
 
   it('a sending this app cannot show turns Save off with "Update K2 to answer this card"', () => {
     card({ hosts: ROBOT, inject: { dst: 'sign:future', fmt: '{}' } }, async () => {})
-    expect(screen.getByTestId('thread-secret-update').textContent).toContain('Update K2 to answer this card.')
+    expect(screen.getByTestId('thread-secret-update').textContent).toContain(`Update ${PRODUCT_NAME} to answer this card.`)
     paste(VALUE)
     expect((screen.getByTestId('thread-secret-submit') as HTMLButtonElement).disabled).toBe(true)
     openAdvanced()

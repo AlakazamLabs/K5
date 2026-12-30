@@ -16,6 +16,7 @@ import { canWrite, KeyedWatchSceneSource, refusalCode, type KeyedWelcome } from 
 import { hiddenOf, inSceneDrawn } from './overlay'
 import { activityItems } from './panel'
 import type { SceneSnapshot } from './sample-source'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 type Step = { step: string; by: string; watch: Record<string, unknown>[] | null }
 const GOLDEN = JSON.parse(readFileSync(join(__dirname, '..', '..', '..', '..', '..', 'tests', 'fixtures', 'blend-watch', 'scene_turn.json'), 'utf8')) as { steps: Step[] }
@@ -205,15 +206,15 @@ describe('the BLEND writer off (this release: edits refused, no claims)', () => 
 
   it('no write right and no words: the default words', () => {
     const o = open({ welcome: { ...WELCOME, rights: 'read' } as KeyedWelcome })
-    expect(o.snap().readOnly).toBe('K2 can’t save .blend edits yet; this file opens read-only.')
+    expect(o.snap().readOnly).toBe(`${PRODUCT_NAME} can’t save .blend edits yet; this file opens read-only.`)
   })
 
   it('nothing up front: a refused edit says so in plain words, on the callout and in Activity; never the code', () => {
     const o = open()
     expect(o.snap().readOnly).toBeUndefined()
     o.t.push(WRITER_OFF)
-    expect(o.snap().refusal).toMatchObject({ actor: 'Atlas', verb: 'move', target: 'Table', holder: null, why: 'K2 can’t save changes to .blend files yet' })
-    expect(words(o)).toContain('couldn’t move Table: K2 can’t save changes to .blend files yet')
+    expect(o.snap().refusal).toMatchObject({ actor: 'Atlas', verb: 'move', target: 'Table', holder: null, why: `${PRODUCT_NAME} can’t save changes to .blend files yet` })
+    expect(words(o)).toContain(`couldn’t move Table: ${PRODUCT_NAME} can’t save changes to .blend files yet`)
     expect(words(o)).not.toContain('blend_writer_disabled')
   })
 
@@ -279,7 +280,7 @@ describe('a .blend from a newer Blender (the pack declines it at open: live_vers
   it('a newer Blender (5.02, 5.03): the card says so in plain words, with no action (the File view can’t show a .blend either)', () => {
     const o = fresh()
     o.t.push(refused('5.02'))
-    expect(o.snap().scene.declined).toEqual({ title: 'This file is from a newer Blender.', body: 'K2 opens it in a coming update.', actions: [] })
+    expect(o.snap().scene.declined).toEqual({ title: 'This file is from a newer Blender.', body: `${PRODUCT_NAME} opens it in a coming update.`, actions: [] })
     // no raw code, nothing generic
     expect(JSON.stringify(o.snap().scene.declined)).not.toMatch(/live_version|MPC-|couldn’t open/)
     // the header: read only, no people

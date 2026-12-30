@@ -38,6 +38,7 @@ import { K2ConnectSection } from './K2ConnectSection'
 import { K2ConnectSettingsShell } from './K2ConnectSettingsShell'
 import { HALVES_MIN_WIDTH } from '../controls/halves'
 import { useSettingsStore } from '@/stores/settings'
+import { ZONE } from '@/lib/hosts'
 
 let bodyWidth = 1000
 class FakeResizeObserver {
@@ -96,7 +97,7 @@ describe('Tunnel: two sides', () => {
     const left = screen.getByTestId('tunnel-left')
     const right = screen.getByTestId('tunnel-right')
     // The account's heading carries its Beta badge.
-    expect(headingsIn(left)).toEqual(['Status', 'k2.dev accountBeta', 'Addresses'])
+    expect(headingsIn(left)).toEqual(['Status', `${ZONE} accountBeta`, 'Addresses'])
     expect(within(left).getByTestId('tunnel-sites')).toBeTruthy()
     expect(headingsIn(right)).toEqual(['Policies', 'Advanced'])
     expect(left.className).toContain('overflow-y-auto')
@@ -126,7 +127,7 @@ describe('Tunnel: two sides', () => {
       'k2-connect.boot-status-public',
     ])
     expect(within(advanced).getByRole('button', { name: 'Set up by hand' })).toBeTruthy()
-    expect(within(advanced).getByText('Release alex.k2.dev from this computer')).toBeTruthy()
+    expect(within(advanced).getByText(`Release alex.${ZONE} from this computer`)).toBeTruthy()
     expect(within(advanced).getByText('Forget the handle settings')).toBeTruthy()
   })
 

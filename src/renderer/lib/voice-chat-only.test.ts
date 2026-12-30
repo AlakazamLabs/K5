@@ -20,6 +20,7 @@ import {
   roleOptions,
   splitShareList,
 } from '@/components/Settings/sections/connect-user-roles'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const ROLE_REQUIRED = JSON.stringify({
   error: 'role_required',
@@ -62,7 +63,7 @@ describe('the role and its hint', () => {
     expect(voiceChatGateText('Review', false)).toBe(
       "Review gives you Voice & Chat only. Join its rooms from the headset. You can't open this server or talk to its agents.",
     )
-    expect(voiceChatGateText('Review', true)).toContain('Use the K2 desktop app to join its voice rooms.')
+    expect(voiceChatGateText('Review', true)).toContain(`Use the ${PRODUCT_NAME} desktop app to join its voice rooms.`)
     expect(voiceChatAddedText('Review')).toBe('Added Review. It gives you Voice & Chat only: its rooms are in the headset.')
   })
 })

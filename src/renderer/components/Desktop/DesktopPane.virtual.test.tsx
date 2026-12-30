@@ -81,6 +81,7 @@ import { TabVisibilityContext } from '@/contexts/TabVisibilityContext'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import type { ServerScope } from '@/kessel/server-scope'
 import type { DesktopItemData } from '@/stores/tabs'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const setDesktopItemState = vi.fn()
 const tabs = { getState: () => ({ setDesktopItemState }) }
@@ -193,11 +194,11 @@ describe('virtual states and their actions', () => {
   it('the §6 sentences, word for word', async () => {
     daemon.status = { virtual: vstatus('virtual', { state: 'not_set_up' }) }
     await render({ desktopId: 'virtual' })
-    expect(line()).toBe('This server has no screen. K2 can start a desktop on it once three small packages are installed.')
+    expect(line()).toBe(`This server has no screen. ${PRODUCT_NAME} can start a desktop on it once three small packages are installed.`)
     cleanup()
     daemon.status = { virtual: vstatus('virtual', { state: 'closed' }) }
     await render({ desktopId: 'virtual' })
-    expect(line()).toBe('This server has no screen. K2 can start a desktop on it.')
+    expect(line()).toBe(`This server has no screen. ${PRODUCT_NAME} can start a desktop on it.`)
     cleanup()
     daemon.status = { virtual: vstatus('virtual', { state: 'closed', you: MEMBER }) }
     await render({ desktopId: 'virtual' })
@@ -325,7 +326,7 @@ describe('virtual states and their actions', () => {
       fireEvent.click(card().querySelector<HTMLElement>('[data-desktop-card-action="set-up"]')!)
     })
     for (let i = 0; i < 5; i++) await act(async () => {})
-    expect(notes()).toContain('K2 can’t install the desktop packages on this server. To install them by hand: sudo pacman -S xorg-server-xvfb icewm ttf-dejavu')
+    expect(notes()).toContain(`${PRODUCT_NAME} can’t install the desktop packages on this server. To install them by hand: sudo pacman -S xorg-server-xvfb icewm ttf-dejavu`)
   })
 
   it('the status asked for is this tab’s desktop', async () => {

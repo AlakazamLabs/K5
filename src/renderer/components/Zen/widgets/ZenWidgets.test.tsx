@@ -430,6 +430,7 @@ import { ZEN_WIDGET_CSS } from './zen-widget-kit'
 import { ZEN_ANCHORED_MENU_LAYER } from '@/hooks/useAnchoredMenu'
 import { useHomeAvatarStore } from '@/lib/home-avatars'
 import { useContextMenuStore } from '@/stores/context-menu'
+import { CLI_NAME } from '@/lib/brand'
 
 /** The box's "+" opens its menu (attach, then Save to stash): pick attach. */
 async function pickAttach(plus: Element | null): Promise<void> {
@@ -3521,7 +3522,7 @@ describe('the empty Garden: Ask my agent (G28, TG5.1)', () => {
     await threadReady('corvina::local')
     const draft = zenGardenAskDraft({ id: 'g-notes', name: 'Notes' })
     expect(draft).toBe(
-      'In my Zen Garden "Notes" (id g-notes), please add: \n(Use the k2-zen skill: built-in widgets, or your own with k2 zen widget new; check with k2 zen validate.)',
+      `In my Zen Garden "Notes" (id g-notes), please add: \n(Use the k2-zen skill: built-in widgets, or your own with ${CLI_NAME} zen widget new; check with ${CLI_NAME} zen validate.)`,
     )
     await waitFor(() => expect(composeInput().value).toBe(draft))
     // The caret waits after "please add: ".

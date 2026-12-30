@@ -9,6 +9,7 @@ import { sampleBounds } from './stand-in/shapes'
 import { simulate } from './turn'
 import { SCENARIOS } from './scenarios-more'
 import type { PictureStatus } from './picture-source'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const sc = (id: string) => SCENARIOS.find((s) => s.id === id)!
 const at = (id: string, label: string) => {
@@ -83,7 +84,7 @@ describe('the picture’s words', () => {
     const w = wordsAt('nopic', 'no picture')
     expect(w.ground).toBe(true)
     expect(w.still).toBe(false)
-    expect(w.card).toMatchObject({ kind: 'nopicture', title: 'No picture for this file yet', body: 'K2 can’t read this file’s shapes yet. The list still updates live; the dots show where objects sit.', atTop: true })
+    expect(w.card).toMatchObject({ kind: 'nopicture', title: 'No picture for this file yet', body: `${PRODUCT_NAME} can’t read this file’s shapes yet. The list still updates live; the dots show where objects sit.`, atTop: true })
     expect(w.card?.actions.map((a) => a.label)).toEqual(['Retry', 'Show the list'])
   })
 

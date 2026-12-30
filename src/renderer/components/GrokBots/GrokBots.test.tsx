@@ -71,6 +71,7 @@ import { useHomesStore } from '@/stores/homes'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { openHomeRow } from '@/lib/home-open'
 import { ADD_TO_HOME_MENU_ID } from '@/stores/add-to-home-dialog'
+import { PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 const item = (id: string, name: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
   id,
@@ -328,7 +329,7 @@ describe('chat view', () => {
     expect(screen.queryByText('[from Rosita Test] ship it')).toBeNull()
     const [k2, typed] = screen.getAllByTestId('grokbot-message')
     expect(k2.textContent).toContain('Rosita Test')
-    expect(k2.textContent).toContain('sent from K2')
+    expect(k2.textContent).toContain(`sent from ${PRODUCT_NAME}`)
     expect(k2.textContent).not.toContain('You')
     // Typed in Grok Bot itself: shown as stored, author "You".
     expect(typed.textContent).toContain('[from Typed] by hand')
@@ -369,7 +370,7 @@ describe('chat view', () => {
     expect(screen.queryByTestId('grokbot-stale-banner')).toBeNull()
     expect(screen.getByTestId('grokbot-chat').textContent).not.toContain('runs outside this computer')
     // The Thread starts where collection started: no older history block.
-    expect(start.textContent).toMatch(/^K2 started collecting Grok's messages here on .+\.$/)
+    expect(start.textContent).toMatch(new RegExp(`^${PRODUCT_NAME_PATTERN} started collecting Grok's messages here on .+\\.$`))
     const bubbles = screen.getAllByTestId('grokbot-message')
     expect(bubbles).toHaveLength(3)
     expect(start.compareDocumentPosition(bubbles[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -377,7 +378,7 @@ describe('chat view', () => {
     // K2's own line with its sender, without the stamp.
     expect(bubbles[1].textContent).toContain('Rosita Test')
     expect(bubbles[1].textContent).toContain('send it to the board')
-    expect(bubbles[1].textContent).toContain('sent from K2')
+    expect(bubbles[1].textContent).toContain(`sent from ${PRODUCT_NAME}`)
     expect(bubbles[1].textContent).not.toContain('[from Rosita Test]')
     // A gap line only where lines may be missing, right before that line.
     const gaps = screen.getAllByTestId('grokbot-gap-line')
@@ -389,7 +390,7 @@ describe('chat view', () => {
 
     // The compose box works, with a note about where replies come from.
     expect(screen.getByTestId('grokbot-compose-stale-note').textContent).toBe(
-      "Your message reaches Grok Bot's live conversation; K2 shows each new reply as it arrives.",
+      `Your message reaches Grok Bot's live conversation; ${PRODUCT_NAME} shows each new reply as it arrives.`,
     )
     const input = screen.getByTestId('grokbot-compose-input') as HTMLTextAreaElement
     expect(input.disabled).toBe(false)
@@ -423,7 +424,7 @@ describe('chat view', () => {
     }
     render(<GrokBotChatView hostKey="local" agentId={ID} />)
     expect((await screen.findByTestId('grokbot-empty')).textContent).toBe('No messages yet')
-    expect(screen.getByTestId('grokbot-start-line').textContent).toContain('K2 started collecting Corvina')
+    expect(screen.getByTestId('grokbot-start-line').textContent).toContain(`${PRODUCT_NAME} started collecting Corvina`)
   })
 
   it('a current bot has no stale banner', async () => {

@@ -8,6 +8,7 @@ import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { usePresetsStore, type AgentPreset } from '@/stores/presets'
 import { useSettingsStore } from '@/stores/settings'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async () => null),
@@ -126,7 +127,7 @@ describe('Settings → Language Models → Providers / Models page', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /Delete/ }))
     await waitFor(() => expect(deletePreset).toHaveBeenCalledWith('c1'))
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Delete Claude review?', destructive: true }))
-    expect((await screen.findByRole('alert')).textContent).toContain('K2 couldn’t delete Claude review. database is locked')
+    expect((await screen.findByRole('alert')).textContent).toContain(`${PRODUCT_NAME} couldn’t delete Claude review. database is locked`)
   })
 
   it('restores the built-ins only after you confirm, then says Restored', async () => {
@@ -251,7 +252,7 @@ describe('Agent tools on this computer', () => {
     expect(screen.getByTestId('tool-status-codex').textContent).toBe('Version 0.58.0')
     expect(screen.queryByTestId('tool-row-grok')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: /More agents you can install/ }))
-    expect(screen.getByTestId('tool-status-grok').textContent).toBe('Not installed. K2 installs it the first time you start it.')
+    expect(screen.getByTestId('tool-status-grok').textContent).toBe(`Not installed. ${PRODUCT_NAME} installs it the first time you start it.`)
     expect(within(toolRow('grok')).queryByText('Installed')).toBeNull()
     expect(within(toolRow('grok')).getByRole('button', { name: 'Show how to install Grok' })).toBeTruthy()
   })
@@ -262,10 +263,10 @@ describe('Agent tools on this computer', () => {
     await toolCheckDone()
     expect(within(toolRow('codex')).getByText('Not working')).toBeTruthy()
     expect(within(toolRow('codex')).queryByText('Installed')).toBeNull()
-    expect(screen.getByTestId('tool-status-codex').textContent).toBe('Installed, but it didn’t answer when K2 checked.')
+    expect(screen.getByTestId('tool-status-codex').textContent).toBe(`Installed, but it didn’t answer when ${PRODUCT_NAME} checked.`)
     fireEvent.click(screen.getByRole('button', { name: 'Details for OpenAI Codex' }))
     const broken = screen.getByTestId('tool-broken-codex')
-    expect(broken.textContent).toContain('didn’t answer when K2 asked for its version')
+    expect(broken.textContent).toContain(`didn’t answer when ${PRODUCT_NAME} asked for its version`)
     expect(broken.textContent).toContain('Found at /usr/local/bin/codex. It said: --version exited 1: bad option.')
     expect(screen.getByTestId('tool-help-codex').textContent).toContain('to reinstall it, then check again')
     // Installing again wouldn't help (it's already there); checking again does.
@@ -309,7 +310,7 @@ describe('Agent tools on this computer', () => {
   it('an older daemon without the route: one quiet notice, and no row claims an install state', async () => {
     mockCliStatus(new DaemonHttpError('route not found', 404, null))
     render(<AgentsSection />)
-    expect((await screen.findByTestId('tools-unsupported')).textContent).toContain('K2 can’t check which tools are installed on this computer until it’s updated')
+    expect((await screen.findByTestId('tools-unsupported')).textContent).toContain(`${PRODUCT_NAME} can’t check which tools are installed on this computer until it’s updated`)
     fireEvent.click(screen.getByRole('button', { name: /More agents/ }))
     expect(document.body.textContent).not.toContain('Not installed')
     expect(screen.queryByText('Installed')).toBeNull()

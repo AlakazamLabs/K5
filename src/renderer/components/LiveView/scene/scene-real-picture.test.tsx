@@ -15,6 +15,7 @@ import { SCENARIOS } from '@/lib/live-view/scene/scenarios-more'
 import { simulate } from '@/lib/live-view/scene/turn'
 import { LiveFileContext } from '../live-file'
 import { SceneStage } from './SceneStage'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const DIR = join(__dirname, '..', '..', '..', '..', '..', 'tests', 'fixtures', 'scene-preview')
 const json = (f: string): Record<string, unknown> => JSON.parse(readFileSync(join(DIR, f), 'utf8'))
@@ -85,7 +86,7 @@ describe('the banner says what is the file’s', () => {
     daemon.answer = (p) => (p.container ? null : { kind: 'scene', ...json('listing.json') })
     tab()
     await waitFor(() => expect(banner().textContent).toContain('Picture from this file.'))
-    expect(banner().textContent).toContain('People, holds and changes are K2’s sample until live editing arrives.')
+    expect(banner().textContent).toContain(`People, holds and changes are ${PRODUCT_NAME}’s sample until live editing arrives.`)
     expect(banner().textContent).not.toContain('nothing here comes from the file')
     expect(screen.getByTestId('lv-sample-scenarios')).toBeTruthy()
     expect(banner().getAttribute('aria-label')).toBe('Picture from this file')

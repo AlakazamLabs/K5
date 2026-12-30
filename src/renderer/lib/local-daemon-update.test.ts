@@ -5,6 +5,7 @@ import {
   isVersionMismatchReason,
   type LocalDaemonUpdateState,
 } from './local-daemon-update'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const DROP_IN_MESSAGE =
   'k2-daemon.service starts /home/rosita/dev/K2/target/release/k2-daemon, not /usr/bin/k2-daemon, so restarting it cannot load the v0.46.1 daemon. A drop-in overrides ExecStart: /home/rosita/.config/systemd/user/k2-daemon.service.d/dev-hop.conf. K2 does not edit your systemd files.'
@@ -15,7 +16,7 @@ describe('daemonUpdateCopy', () => {
     expect(isVersionMismatchReason(reason)).toBe(true)
     const copy = daemonUpdateCopy(reason, IDLE_DAEMON_UPDATE)
     expect(copy).not.toBeNull()
-    expect(copy?.heading).toBe('Updating K2 daemon…')
+    expect(copy?.heading).toBe(`Updating ${PRODUCT_NAME} daemon…`)
     expect(copy?.forceReload).toBe(false)
   })
 
@@ -34,7 +35,7 @@ describe('daemonUpdateCopy', () => {
       message: null,
     }
     const copy = daemonUpdateCopy('unreachable-or-legacy-daemon', state)
-    expect(copy?.heading).toBe('Updating K2 daemon…')
+    expect(copy?.heading).toBe(`Updating ${PRODUCT_NAME} daemon…`)
     expect(copy?.subline).toBe('Restarting the daemon (v0.46.0 → v0.46.1).')
   })
 
@@ -46,7 +47,7 @@ describe('daemonUpdateCopy', () => {
       message: DROP_IN_MESSAGE,
     }
     const copy = daemonUpdateCopy('version 0.46.0 != app 0.46.1', state)
-    expect(copy?.heading).toBe('K2 daemon needs attention')
+    expect(copy?.heading).toBe(`${PRODUCT_NAME} daemon needs attention`)
     expect(copy?.subline).toBe('The daemon is v0.46.0; this app is v0.46.1.')
     expect(copy?.detail).toBe(DROP_IN_MESSAGE)
     expect(copy?.forceReload).toBe(true)

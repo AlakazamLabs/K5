@@ -22,6 +22,7 @@ import { takePersonHandoff } from './user-access-api'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { useSettingsStore } from '@/stores/settings'
 import { menuOptions, pickValue, waitForMenuOptions } from '@/test-utils/setting-dropdown'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 type Json = Record<string, unknown>
 
@@ -147,7 +148,7 @@ describe('UserTemplatesSection', () => {
     // The Staff role is Shop's own, so only Reader asks where.
     expect(within(card).queryByLabelText('App for Staff')).toBeNull()
     const where = within(card).getByLabelText('App for Reader')
-    await waitForMenuOptions(where, (o) => expect(o.map((x) => x.label)).toEqual(['K2 on this server', 'Shop']))
+    await waitForMenuOptions(where, (o) => expect(o.map((x) => x.label)).toEqual([`${PRODUCT_NAME} on this server`, 'Shop']))
     expect(apply().disabled).toBe(true)
     pickValue(where, 'host')
     expect(apply().textContent).toBe('Apply to ada')
@@ -163,7 +164,7 @@ describe('UserTemplatesSection', () => {
         ],
       }),
     )
-    const done = await screen.findByText('ada can now use Shop and K2 on this server.')
+    const done = await screen.findByText(`ada can now use Shop and ${PRODUCT_NAME} on this server.`)
     expect(done).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'See ada in User Access' }))
     expect(useSettingsStore.getState().activeSection).toBe('people')

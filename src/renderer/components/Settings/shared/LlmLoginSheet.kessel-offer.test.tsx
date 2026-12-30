@@ -51,6 +51,7 @@ import { KESSEL_OFFER_COPY } from '@/components/KesselSheet/KesselOffer'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { resetFirstRunForTests } from '@/stores/first-run'
 import { useKesselSheetStore } from '@/stores/kessel-sheet'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function login(state: string): Record<string, unknown> {
   return {
@@ -114,7 +115,7 @@ describe('the Kessel offer after a sign-in', () => {
     await signIn('signed_in')
     await screen.findByTestId('kessel-offer')
     expect(screen.getByText(KESSEL_OFFER_COPY.title)).toBeTruthy()
-    expect(KESSEL_OFFER_COPY.title).toBe('Meet Kessel, K2\u2019s own agent')
+    expect(KESSEL_OFFER_COPY.title).toBe(`Meet Kessel, ${PRODUCT_NAME}’s own agent`)
     expect(KESSEL_OFFER_COPY.line.startsWith('Kessel helps you')).toBe(true)
     expect(screen.getByText(KESSEL_OFFER_COPY.line)).toBeTruthy()
     expect(screen.getByTestId('kessel-offer-meet').textContent).toBe('Meet Kessel')

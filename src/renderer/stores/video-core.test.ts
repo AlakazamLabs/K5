@@ -7,6 +7,7 @@ import { FakeVideoEngine, fakeTrack } from '@/lib/voice/fake-video-engine'
 import { FakeVideoDecoder, fakeWebCodecs, RecordingSurface } from '@/lib/voice/fake-webcodecs'
 import { LOCAL_CAMERA_TRACK } from '@/lib/voice/video-engine'
 import { createVideoController, SINK_CLOSE_GRACE_MS, SINK_STATS_MS, SINK_UPDATE_DEBOUNCE_MS, type TileBox, type VideoDeps } from './video-core'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const key = { kind: 'encoded' as const, codec: 'vp8' as const, keyframe: true, width: 640, height: 360 }
 const delta = { kind: 'encoded' as const, codec: 'vp8' as const }
@@ -451,7 +452,7 @@ describe('camera and screen', () => {
     // Denied already: no prompt, the same words.
     await s.ctl.setCamera(true)
     expect(engine.calls.slice(2)).toEqual(['camera_permission'])
-    expect(s.ctl.store.getState().notice?.line).toBe("K2 isn't allowed to use your camera. Allow K2 in your system's privacy settings.")
+    expect(s.ctl.store.getState().notice?.line).toBe(`${PRODUCT_NAME} isn't allowed to use your camera. Allow ${PRODUCT_NAME} in your system's privacy settings.`)
     // The plugin's own refusal, if the permission changed in between, reads the same.
     engine.permission = 'granted'
     s.engine.refuseNext('camera', 'camera_permission_denied')
@@ -492,7 +493,7 @@ describe('camera and screen', () => {
     const s = await ready()
     await s.ctl.setCamera(true)
     s.engine.setLocal({ camera: 'paused', screen: 'off', reason: 'background' })
-    expect(s.ctl.store.getState().notice?.line).toBe('Your camera is paused while K2 is in the background.')
+    expect(s.ctl.store.getState().notice?.line).toBe(`Your camera is paused while ${PRODUCT_NAME} is in the background.`)
     s.engine.setLocal({ camera: 'off', screen: 'off', reason: 'camera_lost' })
     expect(s.ctl.store.getState().notice).toMatchObject({ line: 'Your camera disconnected.', kind: 'error' })
     // Sew 0.8.3: open, but no frame came.

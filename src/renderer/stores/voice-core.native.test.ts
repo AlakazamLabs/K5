@@ -11,6 +11,7 @@ import { NativeVoiceEngine, PLUGIN_COMMAND_PREFIX, SESSION_LEAVE_COMMAND, type N
 import { SeatOnlyEngine } from '@/lib/voice/voice-engine'
 import type { VoiceRoom, VoiceRoomsList } from '@/lib/voice/voice-wire'
 import { createVoiceController, type VoiceDeps } from './voice-core'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const sewContract = JSON.parse(readFileSync(resolve(__dirname, '../lib/voice/sew-native-voice-contract.json'), 'utf8'))
 
@@ -219,7 +220,7 @@ describe('native join', () => {
     const s = setup({ plugin: { joinError: { code: 'e2ee_unsupported_client', detail: { hint: '', details: null } } } })
     await s.ctl.join(SEW, room1)
     const text = s.ctl.store.getState().notice?.text ?? ''
-    expect(text).toContain('sewlab is running an older K2')
+    expect(text).toContain(`sewlab is running an older ${PRODUCT_NAME}`)
     expect(text).not.toContain('later K2 update')
   })
 
@@ -281,7 +282,7 @@ describe('native join', () => {
 })
 
 describe('a plugin that still holds an ended call (Sew < 0.8.3)', () => {
-  const BUSY = "K2's call engine is still holding your last call. Try again in a minute, or reload the window (Cmd+R / Ctrl+R) if it keeps happening."
+  const BUSY = `${PRODUCT_NAME}'s call engine is still holding your last call. Try again in a minute, or reload the window (Cmd+R / Ctrl+R) if it keeps happening.`
 
   it('already_in_call with nothing live: says so, plainly, and logs it', async () => {
     const err = vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -399,13 +400,13 @@ describe('microphone', () => {
   it('a system with no privacy page says so when they click', async () => {
     const s = setup({ openMicSettings: async () => false })
     await s.ctl.openMicSettings()
-    expect(s.ctl.store.getState().notice?.text).toContain("K2 couldn't open your settings")
+    expect(s.ctl.store.getState().notice?.text).toContain(`${PRODUCT_NAME} couldn't open your settings`)
   })
 
   it('device_lost mid-call: an info line, the call stays', async () => {
     const s = await inCall()
     s.fire('errors', { code: 'device_lost', detail: { audio: 'stream_lost' } })
-    expect(s.ctl.store.getState().notice).toMatchObject({ text: 'Your audio device disconnected. K2 switched to your default device.', kind: 'info' })
+    expect(s.ctl.store.getState().notice).toMatchObject({ text: `Your audio device disconnected. ${PRODUCT_NAME} switched to your default device.`, kind: 'info' })
     expect(s.ctl.store.getState().call?.phase).toBe('connected')
     expect(s.openMicSettings).not.toHaveBeenCalled()
   })
@@ -536,7 +537,7 @@ describe('the call', () => {
     await settle()
     expect(spy).toHaveBeenCalledWith('host-1')
     expect(s.ctl.store.getState().call).toBeNull()
-    expect(warn).toHaveBeenCalledWith('[voice] ending the K2 call record failed:', expect.any(Error))
+    expect(warn).toHaveBeenCalledWith(`[voice] ending the ${PRODUCT_NAME} call record failed:`, expect.any(Error))
     spy.mockRestore()
     warn.mockRestore()
   })
@@ -904,7 +905,7 @@ describe("recording in K2's own rooms (Sew 0.9.0): told, not asked", () => {
     const sew = { code: 'conflict', hint: 'answer the recording notice', details: { reason: 'recording_consent_required' } }
     const s = setup({ plugin: { joinError: { code: 'conflict', detail: { hint: 'answer the recording notice', details: { sew } } } } })
     await s.ctl.join(SEW, room1)
-    expect(s.ctl.store.getState().notice?.text).toBe('Standup is being recorded. Join it from the K2 app, which shows the recording notice first.')
+    expect(s.ctl.store.getState().notice?.text).toBe(`Standup is being recorded. Join it from the ${PRODUCT_NAME} app, which shows the recording notice first.`)
   })
 })
 

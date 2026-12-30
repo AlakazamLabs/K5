@@ -6,6 +6,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TimelineSample from './TimelineSample'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
 afterEach(() => {
@@ -64,7 +65,7 @@ describe('the timeline tab on its sample', () => {
   it('outside saves and the connection reach the notice bar', async () => {
     await mount()
     pick('saves')
-    expect(screen.getByTestId('lv-notice').textContent).toContain('Saved outside K2 · now in the live file')
+    expect(screen.getByTestId('lv-notice').textContent).toContain(`Saved outside ${PRODUCT_NAME} · now in the live file`)
     step(1)
     expect(screen.getByRole('button', { name: 'Open the copy' })).toBeTruthy()
     pick('connection')

@@ -16,6 +16,7 @@ import {
   type BundleEnv,
 } from './bundle-version'
 import { WebBundleBarView } from './WebBundleBar'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const renderBar = () =>
   renderToStaticMarkup(
@@ -119,7 +120,7 @@ describe('web bundle version', () => {
     expect(r).toEqual({ kind: 'missing', version: '0.46.18' })
     expect(useWebBundleBar.getState().bar).toEqual({ kind: 'missing', version: '0.46.18', bundleVersion: '0.46.17' })
     const html = renderBar()
-    expect(html).toContain("This server runs K2 0.46.18, but its web client isn&#x27;t published yet")
+    expect(html).toContain(`This server runs ${PRODUCT_NAME} 0.46.18, but its web client isn&#x27;t published yet`)
     expect(html).not.toContain('Reload')
     // The next poll with the same version does not HEAD again.
     await noteServerBundleVersion(FULL('0.46.18'), env)
@@ -244,7 +245,7 @@ describe('web bundle version', () => {
     expect(replace).not.toHaveBeenCalled()
     expect(useWebBundleBar.getState().bar).toMatchObject({ kind: 'updated', version: '0.46.18' })
     const html = renderBar()
-    expect(html).toContain('K2 was updated to 0.46.18.')
+    expect(html).toContain(`${PRODUCT_NAME} was updated to 0.46.18.`)
     expect(html).toContain('Reload')
 
     // Reload keeps the route the person is on now.

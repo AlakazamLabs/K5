@@ -14,6 +14,7 @@ import { afterOf, beforeOf, ok, raw, sim } from './test-world'
 import { pairOf } from './time'
 import { copyLabel, framePhrase, saveLine } from './wording'
 import { B30, B35, BOOKS, FRAMES, FRT, LAST_REV, MISFITS, SAVED_B } from './world'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const LIM = GOLD.schema.limits
 
@@ -73,7 +74,7 @@ describe('Lanes and edits (plan §1, §3)', () => {
   it('#25 the outside save is change_kind external from kit:external (colour null → K2’s grey, “Saved outside K2”), no turn, no verb', () => {
     const ev = SAVES.find((x) => x.id === 'save-ingested')!.steps[1].events.find((e) => e.kind === 'frame') as Extract<SimEvent, { kind: 'frame' }>
     const f = ev.frame
-    ok(f.actor.kind === 'file' && f.actor.colour === null && f.turn === null && f.verb === null && actorOf(f.actor).name === 'Saved outside K2', 'the outside save')
+    ok(f.actor.kind === 'file' && f.actor.colour === null && f.turn === null && f.verb === null && actorOf(f.actor).name === `Saved outside ${PRODUCT_NAME}`, 'the outside save')
   })
 
   it('#26 media paths never reach the wire: every media’s file is a last component', () => {

@@ -66,6 +66,7 @@ vi.mock('@/components/Markdown/Markdown', () => ({
 import { AgentInboxPane } from './AgentInboxPane'
 import { renderInRoom, testRoom } from '@/test-utils/room'
 import { useTabsStore } from '@/stores/tabs'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 // Home M3 — the pane's room: the mocked tabs store and this suite's live
 // project list (MS3: the workspace id resolves in the room's own list).
@@ -230,7 +231,7 @@ describe('AgentInboxPane sources + tray', () => {
     renderInRoom(room, <AgentInboxPane agentName="sales" projectPath="/ws" />)
 
     await waitFor(() => {
-      expect(screen.getByTestId('inbox-source-tray').textContent).toContain('K2 Inbox')
+      expect(screen.getByTestId('inbox-source-tray').textContent).toContain(`${PRODUCT_NAME} Inbox`)
     })
     expect(screen.getByTestId('inbox-source-mail-you@host.k2').textContent).toContain('Hosted')
     expect(screen.getByTestId('inbox-source-mail-you@gmail.com').textContent).toContain('Linked')

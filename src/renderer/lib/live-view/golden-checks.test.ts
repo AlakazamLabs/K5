@@ -31,6 +31,7 @@ import {
   type Book,
 } from './workbook'
 import { colLetters, colNumber, type Cells, type OpsChangeFrame, type RosterEvent } from '@k2/mpc-client'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const P = play('turn')
 const B = P.books
@@ -200,7 +201,7 @@ describe('Wording (K2 writes it)', () => {
   it('rev 29: "budget-golden.xlsx was saved outside K2: C4 and 9 results changed", worded through the file', () => {
     const ph = framePhrase(frame(29), B[28], B[29])
     expect(ph.who).toBeNull()
-    expect(phraseLine(ph, SAMPLE_FILE_NAME)).toBe('budget-golden.xlsx was saved outside K2: C4 and 9 results changed')
+    expect(phraseLine(ph, SAMPLE_FILE_NAME)).toBe(`budget-golden.xlsx was saved outside ${PRODUCT_NAME}: C4 and 9 results changed`)
   })
   it('rev 25 hover: the formula was =E19*C18, now =E19*Rates!B3, not calculated (no v)', () => {
     const f = frame(25)

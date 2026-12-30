@@ -12,6 +12,7 @@ import {
   zenSourceAskLastAgent,
   zenSourceMakerProject,
 } from './zen-source-ask'
+import { CLI_NAME } from '@/lib/brand'
 
 const RED = fixtureView({
   health: 'crit',
@@ -42,7 +43,7 @@ describe('zenSourceAskDraft', () => {
     expect(d).toContain('larchbox (unknown)')
     expect(d).not.toContain('alpha')
     expect(d).toContain('This check runs on akri.k2.dev.')
-    expect(d).toContain('k2 sources show fleet')
+    expect(d).toContain(`${CLI_NAME} sources show fleet`)
     for (const value of ['v9.9.9-secretish', '4242', '0.0.1-value', '0.45.6']) expect(d).not.toContain(value)
   })
 
@@ -59,7 +60,7 @@ describe('zenSourceAskDraft', () => {
     )
     const d = zenSourceAskDraft({ gardenId: 'g', gardenName: 'G', address: 'money', itemKey: null, view: null, madeBy: null })
     expect(d).toContain('(money)')
-    expect(d).toContain('k2 sources show money')
+    expect(d).toContain(`${CLI_NAME} sources show money`)
   })
 })
 

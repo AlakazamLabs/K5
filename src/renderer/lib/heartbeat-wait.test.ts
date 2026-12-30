@@ -14,6 +14,7 @@ import {
   nextDueRefetchDelay,
   type HeartbeatWaitFields,
 } from './heartbeat-wait'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..')
 /** The daemon's HB20 vocabulary (S3 T-S3f writes it from Rust). */
@@ -131,7 +132,7 @@ describe('each wait_reason renders its text', () => {
     expect(text(rowFor('wakeup_empty', iso(NOW + HOUR)))).toBe('waiting: WAKEUP.md is empty')
     expect(text(rowFor('no_agent', iso(NOW - HOUR)))).toBe('waiting: no agent in this workspace')
     expect(text(rowFor('no_project', iso(NOW - HOUR)))).toBe('waiting: workspace folder not found')
-    expect(text(rowFor('wakeup_waiting', iso(NOW - HOUR)))).toBe('waiting: WAKEUP.md missing, K2 keeps retrying')
+    expect(text(rowFor('wakeup_waiting', iso(NOW - HOUR)))).toBe(`waiting: WAKEUP.md missing, ${PRODUCT_NAME} keeps retrying`)
   })
 
   it('no_ticks says how long the scheduler has been quiet', () => {

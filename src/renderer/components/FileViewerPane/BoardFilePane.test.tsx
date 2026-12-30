@@ -33,6 +33,7 @@ import { BoardFilePane } from './BoardFilePane'
 import { FileViewerPane } from './FileViewerPane'
 import { createFakeBoardDaemon, httpErr, type FakeBoardDaemon, type FakeObject } from '@/lib/board-file/fake-board-daemon'
 import { onlyBoardFileSessionForTests, resetBoardFileTabsForTests } from '@/lib/board-file/board-file-tabs'
+import { PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 const PATH = '/w/Plan.k5board'
 const sticky = (id: string): FakeObject => ({ id, type: 'sticky', x: 1, y: 2, text: 't' })
@@ -71,7 +72,7 @@ describe('routing', () => {
   it('a server without the feature gets the card, and no route is called', async () => {
     noteServerVersion(LOCAL_HOME_HOST, null, [])
     renderInPrimaryRoom(<FileViewerPane filePath={PATH} paneId="p" paneGroupId="pg" tabId="t" />)
-    expect(await screen.findByText('This is a Board file. Update K2 to open it.')).toBeTruthy()
+    expect(await screen.findByText(`This is a Board file. Update ${PRODUCT_NAME} to open it.`)).toBeTruthy()
     expect(daemonCliGet).not.toHaveBeenCalled()
     expect(daemonCliPost).not.toHaveBeenCalled()
   })
@@ -87,7 +88,7 @@ describe('routing', () => {
   it('preview off on the server (a tab restored early): the card, and no write', async () => {
     d.failNext('board/file/read', httpErr(404, 'not_enabled'))
     pane()
-    expect(await screen.findByText('This is a Board file. Update K2 to open it.')).toBeTruthy()
+    expect(await screen.findByText(`This is a Board file. Update ${PRODUCT_NAME} to open it.`)).toBeTruthy()
     expect(daemonCliPost).not.toHaveBeenCalled()
   })
 
@@ -136,7 +137,7 @@ describe('what a file gets instead of a board', () => {
   it('newer: the numbers, never drawn', async () => {
     d.failNext('board/file/read', httpErr(422, 'min_reader_too_high', { needsReader: 3, ours: 1 }))
     pane()
-    expect(await screen.findByText('Made by a newer K2 (needs reader 3, this is 1)')).toBeTruthy()
+    expect(await screen.findByText(`Made by a newer ${PRODUCT_NAME} (needs reader 3, this is 1)`)).toBeTruthy()
     expect(screen.queryByTestId('board-file-frame')).toBeNull()
     expect(daemonCliPost).not.toHaveBeenCalled()
   })
@@ -144,7 +145,7 @@ describe('what a file gets instead of a board', () => {
   it('corrupt: reason, code, part and bad ids, and no way to write', async () => {
     d.failNext('board/file/read', httpErr(422, 'id_invalid', { at: 'board.json', badIds: ['b@d'], badIdsTotal: 7, badIdsTruncated: true }, 'an id isn’t valid'))
     pane()
-    expect(await screen.findByText('K2 can’t read this board')).toBeTruthy()
+    expect(await screen.findByText(`${PRODUCT_NAME} can’t read this board`)).toBeTruthy()
     expect(screen.getByText('an id isn’t valid')).toBeTruthy()
     expect(screen.getByTestId('board-file-code').textContent).toBe('id_invalid (board.json)')
     expect(screen.getByTestId('board-file-bad-ids').textContent).toContain('7 bad ids: b@d…')
@@ -278,7 +279,7 @@ describe('the banners and the chip', () => {
   it('K2 going down with an edit is said on reopen', async () => {
     noteLost(2)
     await open()
-    expect(screen.getByText(/K2 closed with 2 edits to this board that hadn’t been saved/)).toBeTruthy()
+    expect(screen.getByText(new RegExp(`${PRODUCT_NAME_PATTERN} closed with 2 edits to this board that hadn’t been saved`))).toBeTruthy()
     fireEvent.click(screen.getByTestId('board-file-lost-ok'))
     expect(screen.queryByText(/K2 closed with/)).toBeNull()
   })

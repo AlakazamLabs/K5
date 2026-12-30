@@ -63,6 +63,7 @@ import { useProjectsStore } from '@/stores/projects'
 import { usePageViewStore } from '@/stores/page-view'
 import { useWindowRoomStore } from '@/stores/window-room'
 import { resetUsageLimitsForTests } from '@/stores/usage-limits'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone
 
@@ -383,7 +384,7 @@ describe('who may see it', () => {
     render(<TokenUsageSection />)
     // Plain words first, then the server's reason, quietly.
     expect((await screen.findByTestId('usage-tokens-error')).textContent).toBe(
-      'Usage couldn’t loadK2 couldn’t read the usage records on this computer. Try again in a moment.The server said: ledger busy.Try again',
+      `Usage couldn’t load${PRODUCT_NAME} couldn’t read the usage records on this computer. Try again in a moment.The server said: ledger busy.Try again`,
     )
     // Try again asks once more.
     const before = calls('usage/tokens').length
@@ -599,7 +600,7 @@ describe('live and activity', () => {
     }
     render(<TokenUsageSection />)
     expect((await screen.findByTestId('usage-activity-error')).textContent).toBe(
-      'The request log couldn’t loadK2 couldn’t read this range’s requests. The totals above are still current; try again.The server said: database is locked.Try again',
+      `The request log couldn’t load${PRODUCT_NAME} couldn’t read this range’s requests. The totals above are still current; try again.The server said: database is locked.Try again`,
     )
     await screen.findByTestId('usage-tiles')
   })

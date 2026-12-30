@@ -35,6 +35,8 @@ import {
   type PublishedService,
   type SubdomainTargetInfo,
 } from './urls-ports'
+import { ZONE } from '@/lib/hosts'
+import { CLI_NAME } from '@/lib/brand'
 
 describe('nestedPublicUrl', () => {
   it('prefixes the label onto the tunnel public host', () => {
@@ -51,7 +53,7 @@ describe('nestedPublicUrl', () => {
 
   it('falls back to primary label + k2.dev when no public URL', () => {
     expect(nestedPublicUrl('staging', 'rosita', null)).toBe(
-      'https://staging.rosita.k2.dev',
+      `https://staging.rosita.${ZONE}`,
     )
   })
 
@@ -75,7 +77,7 @@ describe('nestedPublicUrl', () => {
 
   it('ignores a non-https publicUrl and uses the primary fallback', () => {
     expect(nestedPublicUrl('staging', 'rosita', 'http://insecure.example')).toBe(
-      'https://staging.rosita.k2.dev',
+      `https://staging.rosita.${ZONE}`,
     )
     expect(nestedPublicUrl('staging', '', 'http://insecure.example')).toBeNull()
   })
@@ -427,8 +429,8 @@ describe('unattributedHint', () => {
 
 describe('PUBLISH_RUN_EXAMPLE (empty-state copy)', () => {
   it('is the canonical run example, not bare k2 publish', () => {
-    expect(PUBLISH_RUN_EXAMPLE).toBe('k2 publish run <name> --cmd "…" --port <n>')
-    expect(PUBLISH_RUN_EXAMPLE).toContain('k2 publish run')
+    expect(PUBLISH_RUN_EXAMPLE).toBe(`${CLI_NAME} publish run <name> --cmd "…" --port <n>`)
+    expect(PUBLISH_RUN_EXAMPLE).toContain(`${CLI_NAME} publish run`)
     expect(PUBLISH_RUN_EXAMPLE).not.toBe('k2 publish')
   })
 })

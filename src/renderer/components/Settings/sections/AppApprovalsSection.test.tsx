@@ -32,6 +32,7 @@ vi.mock('@/lib/host-pool-instance', () => ({
 import type { AppRequest } from './app-approvals-api'
 import { cardLine, diffLines, expiryText } from './app-approvals-api'
 import { AppApprovalsSection, APP_APPROVALS_MANIFEST } from './AppApprovalsSection'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const now = (): number => Math.floor(Date.now() / 1000)
 
@@ -363,7 +364,7 @@ describe('AppApprovalsSection', () => {
     h.daemonCliGet.mockRejectedValue(new Error('{"error":{"code":"unauthorized","hint":"sign in again"}}'))
     render(<AppApprovalsSection />)
     const card = await screen.findByRole('alert')
-    expect(card.textContent).toContain('K2 couldn’t read the waiting requests')
+    expect(card.textContent).toContain(`${PRODUCT_NAME} couldn’t read the waiting requests`)
     expect(card.textContent).toContain('The server said: sign in again.')
   })
 

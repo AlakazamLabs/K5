@@ -119,6 +119,7 @@ import { ZenHost } from './ZenHost'
 import ZenTopBarToggle from '@/components/TopBar/ZenTopBarToggle'
 import { registerZenChrome, registerZenWidget, type ZenChromeProps } from './zen-registry'
 import { useZenBind } from './ZenTemplateControls'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -795,7 +796,7 @@ describe('safe mode', () => {
     }
     mount()
     await enterViaTopBar()
-    await waitFor(() => expect(safeReason()).toBe('Can’t reach K2 on this computer.'))
+    await waitFor(() => expect(safeReason()).toBe(`Can’t reach ${PRODUCT_NAME} on this computer.`))
   })
 
   it('a daemon without Gardens routes says to update it (G19)', async () => {
@@ -805,7 +806,7 @@ describe('safe mode', () => {
     mount()
     await enterViaTopBar()
     await waitFor(() =>
-      expect(safeReason()).toBe('K2 on this computer is older than this app. Update it to use Gardens.'),
+      expect(safeReason()).toBe(`${PRODUCT_NAME} on this computer is older than this app. Update it to use Gardens.`),
     )
   })
 

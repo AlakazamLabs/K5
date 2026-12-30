@@ -33,6 +33,7 @@ vi.mock('@/stores/connect-host', () => ({
 }))
 
 import UsageButton, { chipTitle } from './UsageButton'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function claudeDoc(checkedAt: string, extra: Partial<SubscriptionDoc['harnesses'][number]> = {}): SubscriptionDoc {
   return {
@@ -392,7 +393,7 @@ describe('UsageButton', () => {
     fireEvent.click(chip)
     const menu = await screen.findByTestId('subscription-usage-menu')
     expect(screen.getByTestId('usage-airgap-note').textContent).toBe(
-      'Off in air-gap mode. K2 does not check subscription usage while air-gap is on.',
+      `Off in air-gap mode. ${PRODUCT_NAME} does not check subscription usage while air-gap is on.`,
     )
     expect(menu.textContent).not.toContain('Nothing is signed in')
     expect(menu.textContent).not.toContain('Claude')

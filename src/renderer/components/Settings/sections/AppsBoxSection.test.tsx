@@ -66,6 +66,7 @@ import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
 import { useSettingsStore } from '@/stores/settings'
 import { AppAboutCard, AppsBoxSection } from './AppsBoxSection'
 import { memoryLabel, parseBoxApps, postgresChip, stateLabel } from './app-access-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function project(id: string, name: string, over: Partial<ProjectWithWorkspaces> = {}): ProjectWithWorkspaces {
   return { id, name, path: `/ws/${name}`, color: '#22c55e', iconUrl: null, handle: name, workspaces: [], ...over } as ProjectWithWorkspaces
@@ -167,7 +168,7 @@ describe('parsing', () => {
     expect(postgresChip(apps[1].database)).toBe('Postgres 16 · 17 available')
     expect(postgresChip({ name: 'ws_a', major: 17, available: [], sharedWith: ['b'], unknown: null })).toBe('Postgres 17')
     expect(postgresChip({ name: null, major: null, available: [], sharedWith: [], unknown: 'external' })).toBe(
-      'Postgres: not a K2 database',
+      `Postgres: not a ${PRODUCT_NAME} database`,
     )
     expect(postgresChip(null)).toBeNull()
   })

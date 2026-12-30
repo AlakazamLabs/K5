@@ -14,6 +14,7 @@ import K5FirstScreen, { WAIT_POLL_MS } from './K5FirstScreen'
 import { F } from '@/lib/k5-first/words'
 import { firstScreenWaiting, K5FirstScreenLazy } from '@/lib/k5-first/entry'
 import { BRAND_ID } from '@/lib/brand'
+import { ASKED_BRAND } from '@/test-utils/asked-brand'
 
 let answer: (cmd: string, args?: unknown) => unknown
 
@@ -157,10 +158,16 @@ describe('Start fresh and the other brands', () => {
     for (const w of Object.values(F)) expect(w.toLowerCase()).not.toContain('vault password')
   })
 
-  it('a build of another brand has no first screen and never waits on it', async () => {
-    // The tests build brand k2's renderer (brand.generated.ts): the entry
-    // folds to nothing there.
-    expect(BRAND_ID).toBe('k2')
+  it('a build of another brand has no first screen and never waits on it; brand k5\'s has one, and asks', async () => {
+    // By default the tests build brand k2's renderer (brand.generated.ts):
+    // the entry folds to nothing there.
+    expect(BRAND_ID).toBe(ASKED_BRAND)
+    if (ASKED_BRAND === 'k5') {
+      expect(K5FirstScreenLazy).not.toBe(null)
+      await firstScreenWaiting()
+      expect(calls('k5_home_waiting')).toHaveLength(1)
+      return
+    }
     expect(K5FirstScreenLazy).toBe(null)
     expect(await firstScreenWaiting()).toBe(false)
     expect(calls('k5_home_waiting')).toEqual([])

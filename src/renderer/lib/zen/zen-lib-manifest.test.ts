@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 import { ZEN_LIB_MANIFEST } from './zen-lib-loader'
 import { currentZenLibNotice, renderZenLibNotice } from './zen-lib-notice'
 import { zenLibInlineProblem } from './zen-lib-inline'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const ROOT = resolve(__dirname, '../../../..')
 const LIB_DIR = resolve(ROOT, 'src/renderer/zen-lib')
@@ -87,7 +88,9 @@ describe('NOTICE.md', () => {
   const notice = readFileSync(resolve(ROOT, 'NOTICE.md'), 'utf8')
 
   it('the zen-lib section is exactly what the manifest renders (run scripts/vendor-zen-lib.sh)', () => {
-    expect(currentZenLibNotice(notice)).toBe(renderZenLibNotice(m))
+    // NOTICE.md is one file for every build and stands there with the default brand's name.
+    expect(renderZenLibNotice(m)).toContain(`licences and do **not** relicense ${PRODUCT_NAME}.`)
+    expect(currentZenLibNotice(notice)).toBe(renderZenLibNotice(m).replaceAll(PRODUCT_NAME, 'K2'))
   })
 
   it('has one line per library with its version, licence and copyright', () => {

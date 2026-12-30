@@ -32,6 +32,7 @@ import { getAccountAccessToken } from './K2ConnectSection'
 import { listComputeMachines, ONE_CLICK_NEEDS_UPDATE, requestEnrollOffer, type ComputeMachine } from '../lib/compute-account'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { useProjectsStore } from '@/stores/projects'
+import { ZONE } from '@/lib/hosts'
 
 const m = vi.mocked(api)
 const listMachines = vi.mocked(listComputeMachines)
@@ -118,7 +119,7 @@ describe('Machines you can use', () => {
     render(<MachinesPart list={list([NODE])} onChanged={onChanged} />)
     expect(await screen.findByTestId('compute-oneclick-missing')).toHaveProperty(
       'textContent',
-      'Your k2.dev account needs an update for it. Until then, pair a machine with a pairing code below.',
+      `Your ${ZONE} account needs an update for it. Until then, pair a machine with a pairing code below.`,
     )
     const row = screen.getByTestId('compute-machine-mini-1')
     const sw = within(row).getByRole('switch', { name: 'Use compute from mini-1' })
@@ -236,7 +237,7 @@ describe('Machines you can use', () => {
   it('signed out: asks to sign in and still lists machines added with a code', async () => {
     vi.mocked(getAccountAccessToken).mockResolvedValue(null)
     render(<MachinesPart list={list([NODE])} onChanged={onChanged} />)
-    await screen.findByText(/Sign in to your k2.dev account/)
+    await screen.findByText(new RegExp(`Sign in to your ${ZONE} account`))
     expect(screen.getByTestId('compute-machine-mini-1')).toBeTruthy()
     expect(listMachines).not.toHaveBeenCalled()
   })

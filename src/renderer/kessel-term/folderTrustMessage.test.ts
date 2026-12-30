@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { agentRetiredMessage, duplicateConversationMessage, folderTrustMessage, presetGoneMessage, shellTabNeedsAdminMessage, spawnAlreadyRanMessage } from './folderTrustMessage'
 import { modelTabEnded } from './spawnRefusal'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 describe('folderTrustMessage', () => {
   it('shows the refusal sentence for a held folder', () => {
@@ -18,7 +19,7 @@ describe('folderTrustMessage', () => {
   it('falls back to the decide hint when there is no message', () => {
     const body = JSON.stringify({ error: 'folder_trust_denied', decide: 'k2 workspace trust /w --yes (owner)' })
     expect(folderTrustMessage(409, body)).toBe(
-      'K2 won\'t start programs in this folder: the owner chose "Don\'t trust". k2 workspace trust /w --yes (owner)',
+      `${PRODUCT_NAME} won't start programs in this folder: the owner chose "Don't trust". k2 workspace trust /w --yes (owner)`,
     )
   })
 

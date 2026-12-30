@@ -10,6 +10,7 @@ import { checkForUpdate } from '@/hooks/useUpdateChecker'
 import { setConnectedAirgap } from '@/lib/airgap'
 import { useToastStore } from '@/stores/toast'
 import { setUpdateInstallGuard, useUpdateStore } from '@/stores/update'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const ZST =
   'https://github.com/Alakazam-211/K2/releases/download/v9.9.9/k2-9.9.9-x86_64.pkg.tar.zst'
@@ -147,7 +148,7 @@ describe('checkForUpdate install kind', () => {
     expect(useUpdateStore.getState().status).toBe('idle')
     expect(useUpdateStore.getState().error).toBeNull()
     expect(useToastStore.getState().toasts.map((t) => t.message)).toContain(
-      'K2 is up to date',
+      `${PRODUCT_NAME} is up to date`,
     )
   })
 
@@ -229,7 +230,7 @@ describe('checkForUpdate install kind', () => {
     expect(useUpdateStore.getState().status).toBe('idle')
     expect(useUpdateStore.getState().error).toBeNull()
     expect(useToastStore.getState().toasts.map((t) => t.message)).toContain(
-      'K2 is up to date',
+      `${PRODUCT_NAME} is up to date`,
     )
   })
 })
@@ -341,7 +342,7 @@ describe('Linux package in-app install (pkexec)', () => {
     await useUpdateStore.getState().openAvailableDownload()
     const state = useUpdateStore.getState()
     expect(state.status).toBe('error')
-    expect(state.error).toContain('K2 v9.9.9 is installed. Please reopen K2')
+    expect(state.error).toContain(`${PRODUCT_NAME} v9.9.9 is installed. Please reopen ${PRODUCT_NAME}`)
     expect(state.error).toContain('/usr/bin/k2-gui is missing after the install')
   })
 })

@@ -23,6 +23,7 @@ import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { getDraft, putDraft, OWN_DRAFTS, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { sha256Hex } from '@/lib/editor/save-model/write'
 import { EditorFile } from './EditorFile'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const scope = { hostKey: 'local', connectionKey: 'local' } as never
 const PATH = '/ws/quill/README.md'
@@ -183,8 +184,8 @@ describe('the disk check (409)', () => {
     cmdS()
     await waitFor(() => expect(bar().getAttribute('data-kind')).toBe('merged'))
     expect(ta().value).toBe('A\nB mine\nB theirs\nC\nD\n')
-    expect(bar().textContent).toContain('Saved outside K2. Its changes are merged in.')
-    expect(bar().textContent).toContain('K2 kept both versions for you to tidy')
+    expect(bar().textContent).toContain(`Saved outside ${PRODUCT_NAME}. Its changes are merged in.`)
+    expect(bar().textContent).toContain(`${PRODUCT_NAME} kept both versions for you to tidy`)
     expect([...bar().querySelectorAll('[data-action]')].map((b) => b.textContent)).toEqual(['Compare', 'Undo their save', 'Use their version'])
     expect(bar().querySelector('[aria-label="Dismiss"]')).toBeTruthy()
     // The merged text saves, expecting their save.
@@ -216,7 +217,7 @@ describe('the disk check (409)', () => {
     const merged = ta().value
     click('use-theirs')
     expect(ta().value).toBe('A\nB theirs\nC\n')
-    expect(bar().textContent).toContain('Using the version saved outside K2.')
+    expect(bar().textContent).toContain(`Using the version saved outside ${PRODUCT_NAME}.`)
     click('undo-use-theirs')
     expect(ta().value).toBe(merged)
     click('undo-theirs')
@@ -260,7 +261,7 @@ describe('the disk check (409)', () => {
     type('A\nB mine\nC\n')
     cmdS()
     await waitFor(() => expect(bar().getAttribute('data-kind')).toBe('unmergeable'))
-    expect(bar().textContent).toContain('K2 can’t see its text to merge.')
+    expect(bar().textContent).toContain(`${PRODUCT_NAME} can’t see its text to merge.`)
     expect([...bar().querySelectorAll('[data-action]')].map((b) => b.textContent)).toEqual(['Reload', 'Save a copy'])
     expect(ta().value).toBe('A\nB mine\nC\n')
     expect(word()).toBe('Not saved: the file was changed')
@@ -289,7 +290,7 @@ describe('drafts and the restore bar', () => {
     await putDraft(OWN_DRAFTS, PATH, 'a\nmine\n', 'a\n')
     render(<Harness initial={'a\n'} />)
     await waitFor(() => expect(bar().getAttribute('data-kind')).toBe('restored'))
-    expect(bar().textContent).toContain('Restored your unsaved changes from before K2 quit.')
+    expect(bar().textContent).toContain(`Restored your unsaved changes from before ${PRODUCT_NAME} quit.`)
     expect(bar().textContent).toContain('They save in a moment.')
     expect(ta().value).toBe('a\nmine\n')
     expect(word()).toBe('Saving in a moment')

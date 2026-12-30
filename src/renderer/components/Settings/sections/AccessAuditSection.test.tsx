@@ -43,6 +43,7 @@ vi.stubGlobal('localStorage', {
 import { AccessAuditSection, ACCESS_AUDIT_MANIFEST } from './AccessAuditSection'
 import { useConnectHostStore } from '@/stores/connect-host'
 import type { AuthAuditEvent } from './access-audit-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const OLDEST: AuthAuditEvent = {
   ts: '2026-09-16T13:55:02.000Z',
@@ -241,7 +242,7 @@ describe('AccessAuditSection', () => {
     expect(flagged.length).toBe(1)
     expect(rowsText(container).length).toBe(2)
     expect(flagged[0]?.textContent).toContain('ws-sales agent exported secrets from this server’s vault')
-    expect(flagged[0]?.textContent).toContain('STRIPE_KEY and OPENAI_KEY, copied out to another K2 server')
+    expect(flagged[0]?.textContent).toContain(`STRIPE_KEY and OPENAI_KEY, copied out to another ${PRODUCT_NAME} server`)
     // The raw line and the session id stay in the opened record.
     expect(flagged[0]?.textContent).not.toContain('sess-9')
     expect(container.textContent).not.toContain(AGENT_EXPORT.outcome)

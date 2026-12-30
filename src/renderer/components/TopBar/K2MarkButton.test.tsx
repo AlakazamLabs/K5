@@ -14,6 +14,7 @@ vi.mock('@/lib/is-web', () => ({ isWebClient: () => h.web }))
 vi.mock('./AppMenuPanel', () => ({ default: () => null }))
 
 import K2MarkButton from './K2MarkButton'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const NAVS = {
   mac: { platform: 'MacIntel', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)' },
@@ -53,7 +54,7 @@ describe('K2MarkButton by platform', () => {
     h.web = true
     asOs('mac')
     const { getByRole } = render(<K2MarkButton />)
-    expect(getByRole('button', { name: 'Open the K2 dashboard' })).toBeTruthy()
+    expect(getByRole('button', { name: `Open the ${PRODUCT_NAME} dashboard` })).toBeTruthy()
   })
 })
 

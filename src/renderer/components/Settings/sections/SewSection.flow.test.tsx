@@ -121,8 +121,9 @@ vi.mock('@/stores/session-events', async (orig) => ({
 }))
 
 import { SewSection } from './SewSection'
+import { PRODUCT_NAME } from '@/lib/brand'
 
-const OFFBOX_NOTE = 'Every K2 server shows Degraded until copies of its chat backups and keys are kept on another machine.'
+const OFFBOX_NOTE = `Every ${PRODUCT_NAME} server shows Degraded until copies of its chat backups and keys are kept on another machine.`
 /** The status word; not installed shows its card instead. */
 const chip = (): string => (screen.queryByTestId('sew-not-installed') ? 'Not installed' : (screen.getAllByTestId('sew-state-chip')[0].textContent ?? ''))
 const tab = (name: string): void => {
@@ -173,7 +174,7 @@ describe('Chat Hosting flow against a fake supervisor', () => {
     // Showing it is still there (person confirm), with nothing to tick.
     tab('Backups and keys')
     await tick(10)
-    expect(screen.getByTestId('sew-recovery-in-vault').textContent).toContain('in the K2 vault')
+    expect(screen.getByTestId('sew-recovery-in-vault').textContent).toContain(`in the ${PRODUCT_NAME} vault`)
     fireEvent.click(screen.getByRole('button', { name: 'Show recovery key' }))
     await tick(10)
     fireEvent.click(within(screen.getByTestId('sew-ask')).getByRole('button', { name: 'Continue' }))

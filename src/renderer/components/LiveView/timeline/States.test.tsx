@@ -7,6 +7,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TimelineSample from './TimelineSample'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true })
@@ -92,7 +93,7 @@ describe('outside saves', () => {
     pick('save-ingested')
     step(1)
     const n = screen.getByTestId('lv-notice')
-    expect(n.textContent).toContain('Saved outside K2')
+    expect(n.textContent).toContain(`Saved outside ${PRODUCT_NAME}`)
     expect(within(n).getByRole('button', { name: 'Dismiss' })).toBeTruthy()
   })
 
@@ -140,7 +141,7 @@ describe('holds and refusals', () => {
     await mount()
     pick('holdgone')
     step(1)
-    expect(screen.getByTestId('lv-sentence').textContent).toContain('Brook’s hold on Music ended: the track was renamed outside K2')
+    expect(screen.getByTestId('lv-sentence').textContent).toContain(`Brook’s hold on Music ended: the track was renamed outside ${PRODUCT_NAME}`)
   })
 
   it('let go: Watching says so and the clips it held fade their outline', async () => {

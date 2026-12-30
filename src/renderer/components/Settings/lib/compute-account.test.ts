@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setConnectedAirgap, AIRGAP_TEACHING } from '@/lib/airgap'
 import { connectUrls, setControlHostFallback } from '@/lib/control-hosts'
-import { CONNECT_BASE, CONNECT_FALLBACKS } from '@/lib/hosts'
+import { CONNECT_BASE, CONNECT_FALLBACKS, ZONE } from '@/lib/hosts'
 import {
   COMPUTE_ENROLL_TICKET_URL,
   connectErrorMessage,
@@ -14,6 +14,7 @@ import {
   requestEnrollTicket,
   fetchInOrder,
 } from './compute-account'
+import { LOGIN_NAME } from '@/lib/brand'
 
 const REQ = { controllerSub: 'rosita', nodeFp: 'ab'.repeat(32), nodeName: 'mini-1' }
 
@@ -171,7 +172,7 @@ describe('listComputeMachines', () => {
     expect(await listComputeMachines('acc')).toEqual({ ok: false, unavailable: true, message: ONE_CLICK_NEEDS_UPDATE })
     fetchMock.mockResolvedValueOnce(respond(400, { code: '42P01', message: 'relation does not exist' }))
     expect(await listComputeMachines('acc')).toEqual({ ok: false, unavailable: true, message: ONE_CLICK_NEEDS_UPDATE })
-    expect(ONE_CLICK_NEEDS_UPDATE).toBe('One-click needs a K2 Connect update; meanwhile add a machine with an enroll code')
+    expect(ONE_CLICK_NEEDS_UPDATE).toBe(`One-click needs a ${LOGIN_NAME} update; meanwhile add a machine with an enroll code`)
   })
 
   it('other errors are errors, not the capability notice', async () => {
@@ -212,13 +213,14 @@ describe('requestEnrollOffer', () => {
   it('404 and network failures are the needs-update case; 403 is an error', async () => {
     fetchMock.mockResolvedValueOnce(respond(404, ''))
     expect((await requestEnrollOffer('acc', OFFER)).ok).toBe(false)
-    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    // Every address it tries fails: this build's own, and the twin where it has one to try now.
+    for (const _ of connectUrls('', false)) fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
     expect(await requestEnrollOffer('acc', OFFER)).toEqual({ ok: false, unavailable: true, message: ONE_CLICK_NEEDS_UPDATE })
     fetchMock.mockResolvedValueOnce(respond(403, { error: 'not_owner', detail: "you don't own that server" }))
     expect(await requestEnrollOffer('acc', OFFER)).toEqual({
       ok: false,
       unavailable: false,
-      message: "That server isn't on your k2.dev account",
+      message: `That server isn't on your ${ZONE} account`,
     })
   })
 
@@ -235,21 +237,21 @@ describe('requestEnrollOffer', () => {
     expect(out.ok).toBe(false)
     if (out.ok) throw new Error('expected a refusal')
     expect(out.unavailable).toBe(false)
-    expect(out.message).toMatch(/^That machine hasn't checked in with K2 Connect in the last 10 minutes/)
+    expect(out.message).toMatch(new RegExp(`^That machine hasn't checked in with ${LOGIN_NAME} in the last 10 minutes`))
     expect(out.message).toContain('"Let a server run jobs on this computer" is on')
   })
 })
 
 describe('connectErrorMessage', () => {
   const cases: Array<[number, Record<string, unknown>, string]> = [
-    [403, { error: 'not_owner', detail: "you don't own that server" }, "That server isn't on your k2.dev account"],
+    [403, { error: 'not_owner', detail: "you don't own that server" }, `That server isn't on your ${ZONE} account`],
     [403, { error: 'unknown' }, "Connect doesn't know that server"],
     [429, { error: 'rate_limited', detail: 'too many tickets; try again in a minute' }, 'Too many one-click requests. Wait a minute and try again'],
-    [401, { error: 'invalid_token', detail: 'sign in again' }, 'Your k2.dev sign-in has expired. Sign in again and retry'],
-    [401, { error: 'unauthorized' }, 'Your k2.dev sign-in has expired. Sign in again and retry'],
-    [503, { error: 'service_unavailable' }, 'K2 Connect is busy or being updated. Try again in a few minutes'],
-    [502, { error: 'supabase_error', detail: 'store unavailable' }, "K2 Connect couldn't reach its account store. Try again in a few minutes"],
-    [500, { error: 'internal', detail: 'could not mint' }, 'K2 Connect hit an internal error. Try again in a few minutes'],
+    [401, { error: 'invalid_token', detail: 'sign in again' }, `Your ${ZONE} sign-in has expired. Sign in again and retry`],
+    [401, { error: 'unauthorized' }, `Your ${ZONE} sign-in has expired. Sign in again and retry`],
+    [503, { error: 'service_unavailable' }, `${LOGIN_NAME} is busy or being updated. Try again in a few minutes`],
+    [502, { error: 'supabase_error', detail: 'store unavailable' }, `${LOGIN_NAME} couldn't reach its account store. Try again in a few minutes`],
+    [500, { error: 'internal', detail: 'could not mint' }, `${LOGIN_NAME} hit an internal error. Try again in a few minutes`],
     [400, { error: 'bad_request', detail: 'node_name is invalid' }, "Connect couldn't read the request: node_name is invalid"],
     [400, { error: 'invalid_node_fp' }, "Connect didn't accept the node fp"],
     [400, { error: 'invalid_controller_sub', detail: 'controller_sub must be a label' }, "Connect didn't accept the controller sub: controller_sub must be a label"],

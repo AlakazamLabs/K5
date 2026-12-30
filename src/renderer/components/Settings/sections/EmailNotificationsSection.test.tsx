@@ -99,6 +99,7 @@ import {
   suppressionScopeText,
   NotifyUnreadableError,
 } from './email-notify-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 beforeEach(() => {
   h.gets = []
@@ -126,7 +127,7 @@ describe('EmailNotificationsSection', () => {
     expect(screen.queryByTestId('notify-more-ens_sys')).toBeNull()
     fireEvent.click(screen.getByTestId('notify-resume-ens_shop'))
     const dialog = await screen.findByTestId('notify-resume-dialog')
-    expect(dialog.textContent).toContain('K2 paused it because 7 of its 80 emails in a day bounced')
+    expect(dialog.textContent).toContain(`${PRODUCT_NAME} paused it because 7 of its 80 emails in a day bounced`)
     expect(dialog.textContent).not.toMatch(/confirm it|password/i)
     // Nothing is sent until Resume sending.
     expect(h.posts).toEqual([])
@@ -235,7 +236,7 @@ describe('EmailNotificationsSection', () => {
     render(<EmailNotificationsSection scope={primaryScope()} />)
     const card = await screen.findByTestId('email-notifications-error')
     expect(card.getAttribute('data-load-state')).toBe('error')
-    expect(card.textContent).toContain('sent an answer K2 couldn’t read')
+    expect(card.textContent).toContain(`sent an answer ${PRODUCT_NAME} couldn’t read`)
     h.status = null
     fireEvent.click(screen.getByText('Try again'))
     await screen.findByTestId('email-notifications')
@@ -255,7 +256,7 @@ describe('EmailNotificationsSection', () => {
 describe('email-notify-api words', () => {
   it('names owners, states, pauses, scopes, log rows and confirm methods', () => {
     const base = { id: 'a', address: 'a@b', domain: 'b', path: 'hosted', fromName: 'Shop', state: 'ready', envelope: null, paused: null }
-    expect(ownerText({ ...base, owner: 'system', app: null })).toBe('K2’s own email')
+    expect(ownerText({ ...base, owner: 'system', app: null })).toBe(`${PRODUCT_NAME}’s own email`)
     expect(ownerText({ ...base, owner: 'app:svc', app: 'svc' })).toBe('The Shop App')
     expect(ownerText({ ...base, owner: null, app: null })).toBe('Not used by an App')
     expect(senderStateText('needs_dmarc')).toEqual({ text: 'Needs a DNS record', tone: 'warn' })

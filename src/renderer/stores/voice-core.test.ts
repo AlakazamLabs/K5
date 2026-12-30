@@ -5,6 +5,7 @@ import { FakeVoiceEngine, type FakeEngineScript } from '@/lib/voice/fake-voice-e
 import { VoiceRequestError } from '@/lib/voice/voice-api'
 import type { VoiceJoinAnswer, VoiceRoom, VoiceRoomsList } from '@/lib/voice/voice-wire'
 import { createVoiceController, type VoiceDeps, type VoicePrefs } from './voice-core'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const SEW = 'sewlab.k2.dev'
 const OTHER = 'other.k2.dev'
@@ -157,7 +158,7 @@ describe('voice controller: join and leave', () => {
     await ctl.join(SEW, room1)
     expect(ctl.store.getState().call).toBeNull()
     expect(api.leave).toHaveBeenCalledWith(scopeFor(SEW), 'call-1')
-    expect(ctl.store.getState().notice?.text).toContain("K2 can't use your microphone")
+    expect(ctl.store.getState().notice?.text).toContain(`${PRODUCT_NAME} can't use your microphone`)
   })
 
   it("Sew refusing a client without E2EE says audio comes later, and takes no seat", async () => {
@@ -168,7 +169,7 @@ describe('voice controller: join and leave', () => {
     })
     await ctl.join(SEW, room1)
     expect(ctl.store.getState().call).toBeNull()
-    expect(ctl.store.getState().notice?.text).toContain('Call audio arrives in a later K2 update')
+    expect(ctl.store.getState().notice?.text).toContain(`Call audio arrives in a later ${PRODUCT_NAME} update`)
     expect(engines).toHaveLength(0)
   })
 

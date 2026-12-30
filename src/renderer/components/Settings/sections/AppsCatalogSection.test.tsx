@@ -71,6 +71,7 @@ vi.mock('@/components/Presence/PresenceKickButton', () => ({ fetchViewerRole: vi
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
 import { AppsCatalogSection, nothingPublished } from './AppsCatalogSection'
 import { isActive, plainText, stepLabel, waitText, type CatalogJob } from './app-catalog-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function project(id: string, name: string): ProjectWithWorkspaces {
   return { id, name, path: `/ws/${name}`, color: '#22c55e', iconUrl: null, handle: name, workspaces: [] } as unknown as ProjectWithWorkspaces
@@ -177,7 +178,7 @@ describe('AppsCatalogSection', () => {
     expect(screen.getAllByTestId('catalog-verified')).toHaveLength(1)
     expect(screen.getByTestId('catalog-entry-sew/hearth').querySelector('[data-testid="catalog-verified"]')?.textContent).toBe('Verified by K2')
     expect(screen.getByTestId('catalog-entry-sew/meet').querySelector('[data-testid="catalog-verified"]')).toBeNull()
-    expect(screen.getByTestId('catalog-reason').textContent).toBe('Its first version comes with a K2 update.')
+    expect(screen.getByTestId('catalog-reason').textContent).toBe(`Its first version comes with a ${PRODUCT_NAME} update.`)
     const meet = screen.getByTestId('catalog-entry-sew/meet')
     expect(meet.querySelector('[data-testid="catalog-state"]')?.textContent).toContain('Not published yet')
     expect((screen.getByTestId('catalog-open-sew/meet') as HTMLButtonElement).disabled).toBe(true)
@@ -221,7 +222,7 @@ describe('AppsCatalogSection', () => {
     h.off = false
     h.old = true
     render(<AppsCatalogSection />)
-    expect((await screen.findByTestId('catalog-server-old')).textContent).toContain('Update K2 on this server')
+    expect((await screen.findByTestId('catalog-server-old')).textContent).toContain(`Update ${PRODUCT_NAME} on this server`)
     expect(screen.queryByRole('alert')).toBeNull()
   })
 

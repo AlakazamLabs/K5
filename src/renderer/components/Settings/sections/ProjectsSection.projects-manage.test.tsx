@@ -20,9 +20,10 @@ vi.mock('@/lib/daemon-cli', async (importOriginal) => {
 import * as cli from '@/lib/daemon-cli'
 import { AgentsManageProjectsToggle } from './ProjectsSection'
 import { useProjectsStore, type ProjectWithWorkspaces } from '@/stores/projects'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const post = vi.mocked(cli.daemonCliPost)
-const NAME = 'Let this agent manage K2 projects'
+const NAME = `Let this agent manage ${PRODUCT_NAME} projects`
 
 function project(on: number | undefined): ProjectWithWorkspaces {
   return { id: 'p-pm', name: 'pm', path: '/w/pm', agentsCanManageProjects: on, workspaces: [] } as unknown as ProjectWithWorkspaces

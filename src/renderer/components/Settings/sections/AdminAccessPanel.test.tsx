@@ -50,6 +50,7 @@ vi.mock('@/kessel/daemon-ws', () => ({
 
 import { AdminAccessPanel } from './AdminAccessPanel'
 import { makePassword, passwordProblem, usernameProblem } from './admin-access-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -120,7 +121,7 @@ describe('Admin Access: states', () => {
     render(<AdminAccessPanel />)
     const card = await screen.findByTestId('admin-access-read-failed')
     expect(card.textContent).toContain('Couldn’t load the people on this server')
-    expect(card.textContent).toContain('Try again in a moment. If it keeps failing, restart K2 on the server.')
+    expect(card.textContent).toContain(`Try again in a moment. If it keeps failing, restart ${PRODUCT_NAME} on the server.`)
     expect(card.textContent).toContain('The server said: users file is locked.')
     cli.usersError = null
     act(() => void fireEvent.click(screen.getByRole('button', { name: 'Try again' })))
@@ -321,6 +322,6 @@ describe('Admin Access: password helpers', () => {
     expect(usernameProblem('Riley')).toBeNull()
     expect(usernameProblem('r')).toBe('Use at least 2 characters.')
     expect(usernameProblem('ri ley')).toBe('Use only letters, numbers, - and _.')
-    expect(usernameProblem('owner')).toContain('kept for K2 itself')
+    expect(usernameProblem('owner')).toContain(`kept for ${PRODUCT_NAME} itself`)
   })
 })

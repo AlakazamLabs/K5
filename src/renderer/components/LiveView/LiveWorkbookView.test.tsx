@@ -7,6 +7,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, describe, expect, it } from 'vitest'
 import { SAMPLE_FILE_NAME, SampleWorkbookSource, type SampleScenario } from '@/lib/live-view/sample-source'
 import { LiveWorkbookView } from './LiveWorkbookView'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function mount(scenario: SampleScenario = 'turn'): SampleWorkbookSource {
   const src = new SampleWorkbookSource({ scenario, autoplay: false, loop: false })
@@ -99,7 +100,7 @@ describe('LiveWorkbookView with the sample source', () => {
     stepTo(src, 'turn_end')
     expect(line()).toContain('Atlas is done · deleted row 17 on Budget, a blank row, +7 more')
     stepTo(src, 'rev 29')
-    expect(line()).toBe('budget-golden.xlsx was saved outside K2: C4 and 9 results changed')
+    expect(line()).toBe(`budget-golden.xlsx was saved outside ${PRODUCT_NAME}: C4 and 9 results changed`)
     src.close()
   })
 
@@ -137,7 +138,7 @@ describe('LiveWorkbookView with the sample source', () => {
   it('not opened: the over-32 MiB card', () => {
     const src = mount('none')
     act(() => src.step())
-    expect(screen.getByTestId('lv-none').textContent).toContain('too large for K2')
+    expect(screen.getByTestId('lv-none').textContent).toContain(`too large for ${PRODUCT_NAME}`)
     src.close()
   })
 })

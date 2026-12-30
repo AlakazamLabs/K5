@@ -75,6 +75,7 @@ import {
 import { useSettingsStore } from '@/stores/settings'
 import { PROFILE_PANEL_FLAG } from '@/components/Settings/ProfilePanel/profile-panel-flag'
 import type { ZenWidgetBridge } from '@/lib/zen/zen-bridge'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -295,7 +296,7 @@ describe('preview bar (GS34) and the New badge (GS43b)', () => {
   it('Back to my copy ends the preview and never writes', async () => {
     useZenSyncPreviewStore.getState().start('g-2', 'page')
     render(<ZenSyncPreviewBar gardenId="g-2" gardenName="Garden 2" part="page" />)
-    expect(el('[data-zen-sync-preview-bar]').textContent).toContain('Previewing K2’s default for Garden 2')
+    expect(el('[data-zen-sync-preview-bar]').textContent).toContain(`Previewing ${PRODUCT_NAME}’s default for Garden 2`)
     await act(async () => void fireEvent.click(el('[data-zen-sync-preview-back]')))
     expect(useZenSyncPreviewStore.getState().preview).toBeNull()
     expect(h.calls.filter((c) => c.method !== 'GET')).toEqual([])

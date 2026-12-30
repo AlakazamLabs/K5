@@ -94,6 +94,7 @@ import { FeedbackIcon, TOP_BAR_ICON_ACTIVE_CLASS, TOP_BAR_ICON_REST_CLASS } from
 import { openSendFeedback, useSendFeedbackStore } from '@/stores/send-feedback'
 import { resetRepliesBadgeForTests, useFeedbackRepliesStore } from '@/stores/feedback-replies'
 import { openExternalLink } from '@/lib/open-external-link'
+import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -134,8 +135,8 @@ describe('the top-bar button', () => {
   it('draws message-square at Help\'s size and classes, labelled, and opens the dialog', () => {
     useSendFeedbackStore.setState({ open: false })
     render(<SendFeedbackButton />)
-    const b = screen.getByRole('button', { name: 'Send feedback to K2' })
-    expect(b.getAttribute('title')).toBe('Send feedback to K2')
+    const b = screen.getByRole('button', { name: `Send feedback to ${PRODUCT_NAME}` })
+    expect(b.getAttribute('title')).toBe(`Send feedback to ${PRODUCT_NAME}`)
     const svg = b.querySelector('svg')
     expect(svg?.getAttribute('data-k2-icon')).toBe('feedback')
     expect(svg?.getAttribute('width')).toBe('16')
@@ -175,7 +176,7 @@ describe('the dialog', () => {
     render(<SendFeedbackDialog />)
     await waitFor(() => expect(h.calls.some((c) => c.route === 'product-feedback/settings')).toBe(true))
     expect(screen.getByTestId('send-feedback-whats-sent').textContent).toBe(
-      'Sent to Alakazam Labs with your K2 and OS versions. Nothing else from your computer unless you tick the box below.',
+      `Sent to Alakazam Labs with your ${PRODUCT_NAME} and OS versions. Nothing else from your computer unless you tick the box below.`,
     )
     expect(screen.getByTestId('send-feedback-through').textContent).toBe('Sent through This computer')
     const diag = screen.getByTestId('send-feedback-diagnostics') as HTMLInputElement
@@ -219,7 +220,7 @@ describe('the dialog', () => {
   it('starts with the ask-your-agent hint, and the picker is Bug, Idea, Other (no Praise)', async () => {
     render(<SendFeedbackDialog />)
     await waitFor(() => expect(screen.getByTestId('send-feedback-ask-agent').textContent).toBe(
-      'Or ask your agent: in its chat, say \u201cSend this issue as feedback to K2\u201d and it sends the feedback to us itself, with k2 send-feedback.',
+      `Or ask your agent: in its chat, say “Send this issue as feedback to ${PRODUCT_NAME}” and it sends the feedback to us itself, with ${CLI_NAME} send-feedback.`,
     ))
     const picker = screen.getByTestId('send-feedback-category')
     expect(Array.from(picker.querySelectorAll('button')).map((b) => b.textContent)).toEqual(['Bug', 'Idea', 'Other'])
@@ -509,7 +510,7 @@ describe('the makers\' news in the Sent tab', () => {
     const first = h.calls.find((c) => c.route === 'product-feedback/replies')
     expect(first?.body).toEqual({ open: '1' })
     const b = screen.getByTestId('send-feedback-button')
-    expect(b.getAttribute('aria-label')).toBe('Send feedback to K2 (2 new replies)')
+    expect(b.getAttribute('aria-label')).toBe(`Send feedback to ${PRODUCT_NAME} (2 new replies)`)
     fireEvent.click(b)
     expect(useSendFeedbackStore.getState()).toMatchObject({ open: true, tab: 'sent' })
     // A reply arrives: the event reads the count again (no open=1 this time).
@@ -528,6 +529,6 @@ describe('the makers\' news in the Sent tab', () => {
     render(<SendFeedbackButton />)
     await waitFor(() => expect(h.calls.some((c) => c.route === 'product-feedback/replies')).toBe(true))
     expect(screen.queryByTestId('send-feedback-badge')).toBeNull()
-    expect(screen.getByRole('button', { name: 'Send feedback to K2' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: `Send feedback to ${PRODUCT_NAME}` })).toBeTruthy()
   })
 })

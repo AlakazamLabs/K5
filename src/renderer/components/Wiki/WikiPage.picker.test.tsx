@@ -80,6 +80,7 @@ import WikiPage from './WikiPage'
 import { usePageViewStore } from '@/stores/page-view'
 import { useProjectsStore } from '@/stores/projects'
 import { useFocusGroupsStore } from '@/stores/focus-groups'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const project = (id: string, focusGroupId: string | null, extra: Record<string, unknown> = {}) => ({
   id,
@@ -147,7 +148,7 @@ describe('Wiki header workspace picker', () => {
 
     const menu = openMenu()
     expect(rowValues(menu)).toEqual(['all', '/w/alpha', '/w/bravo', '/w/corvina'])
-    expect(within(menu).getAllByRole('option')[0].textContent).toBe('All of K2')
+    expect(within(menu).getAllByRole('option')[0].textContent).toBe(`All of ${PRODUCT_NAME}`)
     const groups = Array.from(menu.querySelectorAll('[data-agent-list-section]')).map((g) => g.getAttribute('aria-label'))
     expect(groups).toEqual([null, 'Work', 'Play', 'Ungrouped'])
     expect(menu.querySelector('[data-ws-filter-value="/w/alpha"]')?.getAttribute('aria-selected')).toBe('true')
@@ -176,7 +177,7 @@ describe('Wiki header workspace picker', () => {
     expect(screen.queryByRole('button', { name: 'K2' })).toBeNull()
     fireEvent.click(openMenu().querySelector('[data-ws-filter-value="all"]') as HTMLElement)
     await waitFor(() => expect(h.indexCalls).toContainEqual({ project: '/w/alpha', scope: 'k2' }))
-    expect(trigger().getAttribute('aria-label')).toBe('Wiki workspace: All of K2')
+    expect(trigger().getAttribute('aria-label')).toBe(`Wiki workspace: All of ${PRODUCT_NAME}`)
     expect(screen.queryByRole('button', { name: 'Global' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Local' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Projects' })).toBeTruthy()

@@ -39,6 +39,7 @@ import { macStoplightArea } from './zen-chrome'
 import { isZenWindow, zenSupportedOn, ZEN_WINDOWS_ENABLED } from './zen-platform'
 import { TRAFFIC_LIGHT_SPACER_BASE_PX } from '@/lib/desktop-chrome'
 import { ZEN_STOPLIGHT_INSET_PX } from '@/lib/traffic-lights'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function memKv(): KeyValueStorage & { map: Map<string, string> } {
   const map = new Map<string, string>()
@@ -195,8 +196,8 @@ describe('shown (G2)', () => {
       'The Garden switcher isn’t visible.',
     )
     expect(zenSafeCauseText({ kind: 'crash', message: 'x' })).toBe('The page crashed: x')
-    expect(zenSafeCauseText({ kind: 'unreachable', message: 'x' })).toBe('Can’t reach K2 on this computer.')
-    expect(zenSafeCauseText({ kind: 'outdated' })).toBe('K2 on this computer is older than this app. Update it to use Gardens.')
+    expect(zenSafeCauseText({ kind: 'unreachable', message: 'x' })).toBe(`Can’t reach ${PRODUCT_NAME} on this computer.`)
+    expect(zenSafeCauseText({ kind: 'outdated' })).toBe(`${PRODUCT_NAME} on this computer is older than this app. Update it to use Gardens.`)
   })
 })
 

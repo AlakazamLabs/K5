@@ -47,6 +47,7 @@ vi.mock('@/stores/confirm-dialog', () => ({
 import { EmailLinkSection, LinkedCalendarPanel } from './EmailLinkSection'
 import { useCalendarLinkRequestStore } from '@/stores/calendar-link-request'
 import { MailReplyError, parseInboxes, parseOauthConfig, type Inbox } from './email-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const ROW: Inbox = {
   address: 'alex@example.com',
@@ -84,7 +85,7 @@ describe('EmailLinkSection', () => {
     render(<EmailLinkSection />)
     const card = await screen.findByTestId('accounts-error')
     expect(card.textContent).toContain('Couldn’t load your email accounts')
-    expect(card.textContent).toContain('sent an answer K2 couldn’t read')
+    expect(card.textContent).toContain(`sent an answer ${PRODUCT_NAME} couldn’t read`)
     // The raw parser text never shows.
     expect(card.textContent).not.toContain('object without')
     expect(await screen.findByText('Couldn’t load the sign-in apps')).toBeTruthy()

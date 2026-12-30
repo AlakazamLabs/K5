@@ -9,6 +9,7 @@ import { ApprovalCard, approvalLine, approvalRequesterLine, coerceApproval } fro
 
 const WAITING = "Waiting for you. Open it on your phone to read exactly what you'd approve."
 import { threadItemsFromSnapshot, type OverlayThreadItem } from './overlayThread'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 afterEach(() => cleanup())
 
@@ -47,7 +48,7 @@ describe('the card', () => {
   it('says where the answer happens, then how it ended', () => {
     const a = coerceApproval(APPROVAL)!
     expect(approvalLine(a)).toBe(WAITING)
-    expect(approvalRequesterLine(a)).toBe('K2 says k2 asked for this.')
+    expect(approvalRequesterLine(a)).toBe(`${PRODUCT_NAME} says k2 asked for this.`)
     expect(approvalRequesterLine({ ...a, requestedBy: '' })).toBeNull()
     expect(approvalLine({ ...a, status: 'approved', device: 'iPhone 16' })).toBe('Approved on iPhone 16')
     expect(approvalLine({ ...a, status: 'declined' })).toBe('Declined')
@@ -57,7 +58,7 @@ describe('the card', () => {
     const card = screen.getByTestId('approval-card')
     expect(card.getAttribute('data-approval-status')).toBe('waiting')
     expect(card.textContent).toContain(WAITING)
-    expect(card.querySelector('[data-approval-requester]')?.textContent).toBe('K2 says k2 asked for this.')
+    expect(card.querySelector('[data-approval-requester]')?.textContent).toBe(`${PRODUCT_NAME} says k2 asked for this.`)
     expect(card.querySelector('button')).toBeNull()
   })
 

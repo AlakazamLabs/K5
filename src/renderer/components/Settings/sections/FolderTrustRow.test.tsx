@@ -10,6 +10,7 @@ vi.mock('@/lib/daemon-cli', () => ({ daemonCliGet, daemonCliPost }))
 
 import { FolderTrustRow, folderTrustLine, type FolderTrustStatus } from './FolderTrustRow'
 import type { ServerScope } from '@/kessel/server-scope'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const scope = { isPrimary: true } as unknown as ServerScope
 
@@ -39,10 +40,10 @@ describe('folderTrustLine', () => {
     expect(folderTrustLine(status({ state: 'clean' }))).toBe('No risky settings found in this folder')
     expect(folderTrustLine(status({}))).toBe('Trusted this version by rosita on 10-24')
     expect(folderTrustLine(status({ state: 'always' }))).toBe('Always trusted by rosita on 10-24')
-    expect(folderTrustLine(status({ state: 'denied' }))).toBe('Not trusted by rosita on 10-24: K2 starts no programs here')
+    expect(folderTrustLine(status({ state: 'denied' }))).toBe(`Not trusted by rosita on 10-24: ${PRODUCT_NAME} starts no programs here`)
     expect(folderTrustLine(status({ state: 'pending', decided_by: null }))).toBe('Waiting for you: choose here or on the card in Thread')
     expect(folderTrustLine(status({ state: 'trusted', decided_by: 'upgrade' }))).toBe(
-      'Trusted before K2 checked; K2 asks again if these settings change',
+      `Trusted before ${PRODUCT_NAME} checked; ${PRODUCT_NAME} asks again if these settings change`,
     )
   })
 })
@@ -56,7 +57,7 @@ describe('FolderTrustRow', () => {
     expect(daemonCliGet).toHaveBeenCalledWith(scope, 'folder-trust/status', { path: '/w/sales' })
     expect(screen.getByText('.claude/settings.json')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Reset' }))
-    await waitFor(() => expect(screen.getByTestId('folder-trust-line').textContent).toBe('Has risky settings; K2 asks at the next start'))
+    await waitFor(() => expect(screen.getByTestId('folder-trust-line').textContent).toBe(`Has risky settings; ${PRODUCT_NAME} asks at the next start`))
     expect(daemonCliPost).toHaveBeenCalledWith(scope, 'folder-trust/reset', { path: '/w/sales' })
     expect(screen.queryByRole('button', { name: 'Reset' })).toBeNull()
   })

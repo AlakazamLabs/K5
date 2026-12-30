@@ -21,6 +21,7 @@ import {
   LS_LAST_UPDATE_CHECK,
 } from '@/lib/auto-update-checks'
 import { UPDATE_CHECK_INTERVAL } from '@shared/constants'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const START = Date.UTC(2026, 10, 2, 12, 0, 0)
 const STARTUP = 5000
@@ -377,7 +378,7 @@ describe('the update offer across a reload', () => {
     expect(state.version).toBe(FOUND.version)
     expect(state.notes).toBe(FOUND.notes)
     const toasts = second.useToastStore.getState().toasts
-    expect(toasts.map((t) => t.message)).toEqual([`K2 v${FOUND.version} is available`])
+    expect(toasts.map((t) => t.message)).toEqual([`${PRODUCT_NAME} v${FOUND.version} is available`])
     // A normal update's toast says Update; Upgrade is only for moving to K5.
     expect(toasts.map((t) => t.action?.label)).toEqual(['Update'])
   })

@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import { COMING_SOON_BOTS, ComingSoonBotSection, comingSoonBotCopy } from './ComingSoonBotSection'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 afterEach(() => cleanup())
 
@@ -17,7 +18,7 @@ describe('coming-soon bot pages', () => {
       const page = document.querySelector(`[data-coming-soon-bot="${bot.id}"]`) as HTMLElement
       expect(screen.getByRole('heading', { name: bot.name })).toBeTruthy()
       expect(page.querySelector('p')?.textContent).toBe(
-        `${bot.name} support is coming soon — K2 will detect ${bot.name} agents on this server and let you use them like Grok Bot.`,
+        `${bot.name} support is coming soon — ${PRODUCT_NAME} will detect ${bot.name} agents on this server and let you use them like Grok Bot.`,
       )
       expect(comingSoonBotCopy(bot.name)).toBe(page.querySelector('p')?.textContent)
       cleanup()

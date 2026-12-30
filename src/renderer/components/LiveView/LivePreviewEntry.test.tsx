@@ -11,6 +11,7 @@ import { LiveEntrySwitchProvider } from './LiveEntrySwitch'
 import { LivePreviewEntry } from './LivePreviewEntry'
 import { LiveHeader } from './shell/LiveHeader'
 import { LivePreviewSwitches } from './LivePreviewSwitches'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 // A real timeline's socket that never answers: the tab waits on its spinner (TimelineLive's own tests script one).
 const dialled: string[] = []
@@ -50,8 +51,8 @@ describe('LivePreviewEntry', () => {
   })
 
   it.each([
-    ['scene', '/ws/living-room.blend', 'Plays K2’s sample scene, not this file.'],
-    ['timeline', '/ws/edits/rough-cut.otio', 'Plays K2’s sample edit, not this file.'],
+    ['scene', '/ws/living-room.blend', `Plays ${PRODUCT_NAME}’s sample scene, not this file.`],
+    ['timeline', '/ws/edits/rough-cut.otio', `Plays ${PRODUCT_NAME}’s sample edit, not this file.`],
   ] as const)('%s: Watch live mounts its sample tab under the banner; File goes back; the any-file panel hides while live', async (type, path, hint) => {
     setLivePreview(type, true)
     const onLive = vi.fn()

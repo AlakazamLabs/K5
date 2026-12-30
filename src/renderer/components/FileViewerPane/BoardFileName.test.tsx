@@ -5,6 +5,7 @@ import React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { BOARD_MENU_SEARCH_AT, BoardFileName, boardNameOf, boardNameProblem, boardRenameRefusal, type BoardMenuRow, type BoardMenuSource } from './BoardFileName'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const PATH = '/w/Plan.k5board'
 afterEach(cleanup)
@@ -228,7 +229,7 @@ describe('the switcher (this workspace’s boards)', () => {
     draw(undefined, s)
     fireEvent.click(nameBtn())
     s.refuse()
-    expect(screen.getByTestId('board-file-menu-error').textContent).toContain('K2 couldn’t list your boards.')
+    expect(screen.getByTestId('board-file-menu-error').textContent).toContain(`${PRODUCT_NAME} couldn’t list your boards.`)
     fireEvent.click(screen.getByRole('menuitem', { name: 'Try again' }))
     expect(s.subs).toBe(2)
     s.answer([row('Plan'), row('Other')])

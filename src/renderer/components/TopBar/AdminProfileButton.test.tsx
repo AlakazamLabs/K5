@@ -130,6 +130,7 @@ import { CHANGE_PASSWORD_COPY } from '@/lib/password-rotation'
 import { PASSWORD_CHANGED_NOTICE, ownerPasswordChangedNotice } from './AdminProfileButton'
 import { COLOR_NEEDS_NEWER_SERVER, HEX_FORMAT_HINT } from '@/components/Presence/PersonColorPicker'
 import { resetPersonPicturesForTests } from '@/lib/person-pictures'
+import { LOGIN_NAME, PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -474,7 +475,7 @@ describe('the Admin profile modal: who you are', () => {
     expect(rows[0]).toContain('Local network')
     expect(rows[1]).toContain('Signed in')
     expect(rows[1]).toContain('rosita-phone')
-    expect(rows[1]).toContain('K2 Connect')
+    expect(rows[1]).toContain(LOGIN_NAME)
     // A grid: one header row with these columns; each row has one cell per column.
     const grid = screen.getByTestId('admin-profile-sign-in-grid')
     expect(Array.from(grid.querySelectorAll('[role="columnheader"]')).map((c) => c.textContent)).toEqual([
@@ -969,7 +970,7 @@ describe('the Admin profile modal: colour', () => {
     await screen.findByTestId('person-color-needs-newer')
     expect(text('admin-profile-color')).toContain('Colour')
     expect(text('person-color-needs-newer')).toBe(COLOR_NEEDS_NEWER_SERVER)
-    expect(COLOR_NEEDS_NEWER_SERVER).toBe('Needs a newer K2 server.')
+    expect(COLOR_NEEDS_NEWER_SERVER).toBe(`Needs a newer ${PRODUCT_NAME} server.`)
     for (const id of ['person-color-auto', 'person-color-well', 'person-color-hex']) {
       expect((screen.getByTestId(id) as HTMLInputElement).disabled).toBe(true)
     }

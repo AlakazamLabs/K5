@@ -8,6 +8,7 @@ import { describe, expect, it } from 'vitest'
 import type { LiveDocSnapshot } from './live-doc-source'
 import { askAccess, liveNoticeView, readOnlyReason, type EditorLiveNotice } from './live-notices'
 import { LIVE_UI, liveReadOnly, liveSaveStatus, pickLiveNotice, showsMerged } from './pick-notice'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const base: LiveDocSnapshot = {
   tier: 'live',
@@ -84,9 +85,9 @@ describe('the words', () => {
   const v = (n: EditorLiveNotice) => liveNoticeView(n, 'README.md')
   it('connection states (n01–n05), with the same offline count', () => {
     const c = (state: 'reconnecting' | 'trying' | 'cant' | 'offline' | 'back', o: Partial<Extract<EditorLiveNotice, { kind: 'connection' }>> = {}) => v({ kind: 'connection', state, offline: 2, synced: null, caughtUp: 0, retried: false, ...o })
-    expect([c('reconnecting').title, c('reconnecting').line, c('reconnecting').actions.map((a) => a.label)]).toEqual(['Connection lost; K2 keeps trying. 2 offline edits so far.', 'What you type stays only in this window until you’re back online. Keep it open.', ['Retry now']])
+    expect([c('reconnecting').title, c('reconnecting').line, c('reconnecting').actions.map((a) => a.label)]).toEqual([`Connection lost; ${PRODUCT_NAME} keeps trying. 2 offline edits so far.`, 'What you type stays only in this window until you’re back online. Keep it open.', ['Retry now']])
     expect(c('trying').busy).toBe(true)
-    expect(c('trying').actions).toEqual([{ id: 'retry', label: 'Trying now', disabled: true, hint: 'K2 is trying now' }])
+    expect(c('trying').actions).toEqual([{ id: 'retry', label: 'Trying now', disabled: true, hint: `${PRODUCT_NAME} is trying now` }])
     expect(c('cant', { retried: true }).title).toBe('Can’t reach the server. 2 offline edits so far.')
     expect(c('cant', { retried: true }).line).toBe('Tried again just now. What you type stays only in this window until the server is back. Keep it open.')
     expect(c('cant').line).toBe('What you type stays only in this window until the server is back. Keep it open.')
@@ -98,7 +99,7 @@ describe('the words', () => {
 
   it('the merged save and its steps', () => {
     const m = v({ kind: 'merged', comparing: false })
-    expect(m.title).toBe('Saved outside K2. Its changes are merged in.')
+    expect(m.title).toBe(`Saved outside ${PRODUCT_NAME}. Its changes are merged in.`)
     expect(m.actions.map((a) => a.label)).toEqual(['Compare', 'Undo their save', 'Use their version'])
     expect(m.actions[1].hint).toMatch(/This also replaces edits made since/)
     expect(m.closable).toBe(true)

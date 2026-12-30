@@ -129,6 +129,7 @@ import { useContextMenuStore } from '@/stores/context-menu'
 import { fetchProjectGroupShow } from './projects-api'
 import type { ProjectGroup, ProjectGroupShow } from './projects-api'
 import { expectMenuAtItsButton } from '@/test-utils/menu-anchor'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 if (typeof Element !== 'undefined' && typeof Element.prototype.scrollIntoView !== 'function') {
@@ -831,7 +832,7 @@ describe('"Opens in", in an agent\'s right-click menu', () => {
     await renderPage()
     const item = await openMenu('w1', null)
     expect(item.enabled).toBe(false)
-    expect(item.tooltip).toBe('Needs a newer K2 on this server.')
+    expect(item.tooltip).toBe(`Needs a newer ${PRODUCT_NAME} on this server.`)
   })
 
   it('a 403 is one plain sentence, no Try again, and the view rolls back', async () => {

@@ -12,6 +12,7 @@ import { camerasLeftOutWords, failureWords, LEFT_OUT_WHY } from './left-out'
 import { parseSceneListing } from './preview-route'
 import { pictureWords } from './picture-words'
 import type { PictureStatus } from './picture-source'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const DIR = join(__dirname, '..', '..', '..', '..', '..', 'tests', 'fixtures', 'scene-preview')
 const listing = (): Record<string, unknown> => ({ kind: 'scene', ...JSON.parse(readFileSync(join(DIR, 'listing.json'), 'utf8')) })
@@ -35,7 +36,7 @@ describe('cameras left out', () => {
       { name: 'Odd', key: null, reason: 'something_new' },
     ])!
     expect(w.line).toBe('3 cameras can’t be shown here')
-    expect(w.details).toEqual(['Camera.003: it isn’t a perspective camera', 'Camera.004: its sensor fit isn’t known', 'Odd: K2 can’t place it'])
+    expect(w.details).toEqual(['Camera.003: it isn’t a perspective camera', 'Camera.004: its sensor fit isn’t known', `Odd: ${PRODUCT_NAME} can’t place it`])
   })
 
   it('past the cap: the count takes the more, the tooltip ends “…and N more”', () => {
@@ -77,12 +78,12 @@ describe('why a view couldn’t be drawn', () => {
 
   it('the two new codes, in plain words', () => {
     expect(failureWords('pairing_mismatch')).toBe('This view doesn’t match the file’s saved version.')
-    expect(failureWords('invalid')).toBe('K2 couldn’t read this part of the file.')
+    expect(failureWords('invalid')).toBe(`${PRODUCT_NAME} couldn’t read this part of the file.`)
   })
 
   it('says why on the card, and the rest stays live', () => {
     expect(pictureWords(failed('pairing_mismatch'), ctx).card?.body).toBe('This view doesn’t match the file’s saved version. The outliner and numbers are still live.')
-    expect(pictureWords(failed('invalid'), ctx).card?.body).toBe('K2 couldn’t read this part of the file. The outliner and numbers are still live.')
+    expect(pictureWords(failed('invalid'), ctx).card?.body).toBe(`${PRODUCT_NAME} couldn’t read this part of the file. The outliner and numbers are still live.`)
     expect(pictureWords(failed('render_error'), ctx).card?.body).toBe('The picture didn’t finish. The outliner and numbers are still live.')
   })
 

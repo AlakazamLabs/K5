@@ -26,6 +26,8 @@ vi.mock('@/stores/session-events', () => ({
 
 import { DomainsSection, OWNED_ELSEWHERE_COPY, ZONE_MISSING_COPY } from './DomainsSection'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
+import { ZONE } from '@/lib/hosts'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 type Row = Record<string, unknown>
 const PENDING: Row = {
@@ -90,11 +92,11 @@ describe('DomainsSection — reads that fail', () => {
     firewallGet = { status: 200, body: {} }
     render(<DomainsSection />)
     const card = await screen.findByTestId('domains-load-error')
-    expect(within(card).getByText('K2 couldn’t read your domains from this server')).toBeTruthy()
-    expect(card.textContent).toContain('wasn’t a list of domains K2 can read')
+    expect(within(card).getByText(`${PRODUCT_NAME} couldn’t read your domains from this server`)).toBeTruthy()
+    expect(card.textContent).toContain(`wasn’t a list of domains ${PRODUCT_NAME} can read`)
     expect(card.textContent).not.toContain('The server said')
     const fw = await screen.findByTestId('firewall-load-error')
-    expect(within(fw).getByText('K2 couldn’t read the firewall from this server')).toBeTruthy()
+    expect(within(fw).getByText(`${PRODUCT_NAME} couldn’t read the firewall from this server`)).toBeTruthy()
   })
 
   it('a failed read says what failed, then the server’s reason, and Try again reads again', async () => {
@@ -154,7 +156,7 @@ describe('DomainsSection — adding a domain', () => {
     fireEvent.change(within(form).getByLabelText('Domain name'), { target: { value: 'owned.example' } })
     fireEvent.click(within(form).getByRole('button', { name: 'Add domain' }))
     const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toContain('K2 couldn’t add owned.example.')
+    expect(alert.textContent).toContain(`${PRODUCT_NAME} couldn’t add owned.example.`)
     expect(alert.textContent).toContain(OWNED_ELSEWHERE_COPY)
     expect(screen.getByTestId('add-domain-form')).toBeTruthy()
   })
@@ -179,7 +181,7 @@ describe('DomainsSection — a domain’s status (A8.1, DN12)', () => {
     render(<DomainsSection />)
     const block = await screen.findByTestId('pending-ns-pending.example')
     expect(within(block).getByText('ns1.k2.dev')).toBeTruthy()
-    expect(within(block).getByText('K2 also added pending.example to your k2.dev account.')).toBeTruthy()
+    expect(within(block).getByText(`${PRODUCT_NAME} also added pending.example to your ${ZONE} account.`)).toBeTruthy()
     fireEvent.click(within(block).getByRole('button', { name: 'Copy ns2.k2.dev' }))
     expect(navigator.clipboard.writeText).toHaveBeenCalledWith('ns2.k2.dev')
     expect(await within(block).findByText('Copied')).toBeTruthy()
@@ -214,7 +216,7 @@ describe('DomainsSection — a domain’s status (A8.1, DN12)', () => {
     render(<DomainsSection />)
     fireEvent.click(within(await screen.findByTestId('domain-pending.example')).getByRole('button', { name: 'Check again' }))
     const alert = await screen.findByRole('alert')
-    expect(alert.textContent).toContain('K2 couldn’t check pending.example with k2.dev.')
+    expect(alert.textContent).toContain(`${PRODUCT_NAME} couldn’t check pending.example with ${ZONE}.`)
     expect(alert.textContent).toContain('k2.dev unreachable')
   })
 
@@ -238,7 +240,7 @@ describe('DomainsSection — a domain’s status (A8.1, DN12)', () => {
     rows([{ ...ACTIVE, status: 'winddown', dnsWrite: false, readOnly: true }])
     render(<DomainsSection />)
     expect((await screen.findByTestId('domain-status-pending.example')).textContent).toBe('On hold')
-    expect(screen.getByText(/your k2\.dev plan is winddown/)).toBeTruthy()
+    expect(screen.getByText(new RegExp(`your ${ZONE} plan is winddown`))).toBeTruthy()
   })
 
   it('Remove asks first, then POSTs /cli/domains/remove', async () => {
@@ -417,7 +419,7 @@ describe('Firewall (0.46.6)', () => {
     const owner = await screen.findByTestId('fw-row-6000-udp')
     expect(owner.textContent).toContain('Game')
     const front = screen.getByTestId('fw-row-443-tcp')
-    expect(within(front).getByText('Set by K2')).toBeTruthy()
+    expect(within(front).getByText(`Set by ${PRODUCT_NAME}`)).toBeTruthy()
     expect(front.textContent).toContain('Secure web')
     expect(within(screen.getByTestId('fw-row-22-tcp')).queryByRole('button')).toBeNull()
     expect(screen.getByText(/Nothing sets this list at your provider/)).toBeTruthy()

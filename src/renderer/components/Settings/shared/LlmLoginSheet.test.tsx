@@ -42,6 +42,7 @@ vi.mock('@/stores/llm-accounts', async (importOriginal) => {
 import { LlmLoginSheet, maskedTail, signInHost } from './LlmLoginSheet'
 import { primaryScope } from '@/kessel/server-scope'
 import { parseAccountsDoc, resetLlmAccountsForTests, useLlmAccountsStore } from '@/stores/llm-accounts'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 /** Claude's real-shaped sign-in URL (~460 chars). */
 const CLAUDE_URL =
@@ -342,7 +343,7 @@ describe('Add a token: choose, sign in or paste, then done or failed', () => {
     })
     expect(await screen.findByRole('dialog', { name: 'Sign-in didn’t finish' })).toBeTruthy()
     const note = screen.getByTestId('dialog-error')
-    expect(note.textContent).toContain('K2 couldn’t sign in to Claude.')
+    expect(note.textContent).toContain(`${PRODUCT_NAME} couldn’t sign in to Claude.`)
     expect(note.textContent).toContain('Try again, or paste an API token instead.')
     expect(note.textContent).toContain('The server said: the sign-in did not finish.')
     expect(onDone).not.toHaveBeenCalled()
@@ -395,7 +396,7 @@ describe('Add a token: choose, sign in or paste, then done or failed', () => {
     fireEvent.change(screen.getByLabelText('API token'), { target: { value: 'bad key' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add API token' }))
     const note = await screen.findByTestId('dialog-error')
-    expect(note.textContent).toContain('K2 couldn’t add the API token.')
+    expect(note.textContent).toContain(`${PRODUCT_NAME} couldn’t add the API token.`)
     expect(note.textContent).toContain('paste it again')
     expect(note.textContent).toContain('The server said: the API key must be 8–512 characters with no spaces.')
     expect((screen.getByLabelText('API token') as HTMLInputElement).value).toBe('')

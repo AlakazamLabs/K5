@@ -114,6 +114,7 @@ import { useIsYouAuthor } from './useNotifyPrefs'
 import { settingsNav } from '../Settings'
 import { SECTION_LABELS } from '../searchManifest'
 import { noteServerVersion, __resetServerScopesForTests } from '@/kessel/server-scope'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function ws(projectId: string, name: string, over: Json = {}): Json {
   return { projectId, name, handle: name, threadPush: true, source: 'fallback', ...over }
@@ -763,7 +764,7 @@ describe('Settings → Notifications: message previews (pushMessagePreviews)', (
     expect(sw.getAttribute('aria-checked')).toBe('true')
     const row = screen.getByTestId('notifications-push-previews')
     expect(within(row).getByText(PUSH_PREVIEWS_HINT)).toBeTruthy()
-    expect(PUSH_PREVIEWS_HINT).toContain("go through K2's push relay and Apple’s and Google’s push services")
+    expect(PUSH_PREVIEWS_HINT).toContain(`go through ${PRODUCT_NAME}'s push relay and Apple’s and Google’s push services`)
     expect(screen.getByText('Message previews')).toBeTruthy()
   })
 

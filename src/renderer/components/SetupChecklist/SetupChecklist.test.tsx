@@ -72,6 +72,7 @@ import {
 import { isSetupChecklistShowing, resetFirstRunForTests } from '@/stores/first-run'
 import { INFRA_ZONE } from '@/lib/brand'
 import { useSidebarStore } from '@/stores/sidebar'
+import { ZONE } from '@/lib/hosts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -242,7 +243,7 @@ describe('SetupChecklist', () => {
     })
     expect(SETUP_CHECKLIST_COPY.tunnel).toEqual({
       label: 'Choose your server handle',
-      line: 'Gives this server a handle of its own at k2.dev, so your phone, other people and agents can reach it.',
+      line: `Gives this server a handle of its own at ${ZONE}, so your phone, other people and agents can reach it.`,
     })
     expect(NEEDS_TUNNEL_NOTE).toBe('Away from home, your phone needs your server handle first.')
     const first = screen.getByTestId('setup-row-llm_sign_in')

@@ -27,13 +27,22 @@ import {
   resetReportedBrandForTests,
 } from './brand'
 import * as generated from './brand.generated'
+import { ASKED_BRAND, ASKED_BRAND_DIR } from '@/test-utils/asked-brand'
 import { ACCOUNT_DB, ACCOUNT_DB_ANON_KEY } from './brand'
 import { DEFAULT_ACCOUNT_DB_URL, anonKeyHeader } from '@/components/Settings/lib/k2-account'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const RUST = readFileSync(join(HERE, '../../../crates/k2-client/src/brand.rs'), 'utf8')
-/** The default brand file: the names, the site and the support address (k2-brand reads it). */
-const BRAND_FILE = readFileSync(join(HERE, '../../../brand/k2/brand.toml'), 'utf8')
+/** The brand file this run builds from (brand/k2 by default): the names, the site and the support address (k2-brand reads it). */
+const BRAND_FILE = readFileSync(join(ASKED_BRAND_DIR, 'brand.toml'), 'utf8')
+/** brand/k2's, where the repo's URL is written. */
+const DEFAULT_BRAND_FILE = readFileSync(join(HERE, '../../../brand/k2/brand.toml'), 'utf8')
+
+/** Our two brands' values, written out once more: a change in a brand file is seen here. */
+const SPELLED: Record<string, { product: string; lockup: string; login: string; cli: string; aliases: string[]; site: string; zone: string }> = {
+  k2: { product: 'K2', lockup: 'K2 by Alakazam Labs', login: 'K2 Connect', cli: 'k2', aliases: ['k2so'], site: 'https://k2.dev', zone: 'k2.dev' },
+  k5: { product: 'K5', lockup: 'K5 by Alakazam Labs', login: 'K5 Connect', cli: 'k5', aliases: ['k2', 'k2so'], site: 'https://k5.dev', zone: 'k5.dev' },
+}
 /** The bash homes of the release repo's name: the CLI's, the release tooling's and the signer's policy. */
 const CLI_PRELUDE = readFileSync(join(HERE, '../../../cli/src/prelude.sh'), 'utf8')
 const RELEASE_REPO_SH = readFileSync(join(HERE, '../../../scripts/lib/release-repo.sh'), 'utf8')
@@ -60,24 +69,24 @@ function rustRepoNames(): string[] {
   return [...m[1].matchAll(/"([^"]*)"/g)].map((x) => x[1])
 }
 
-/** The body of one `[table]` of the default brand file. */
-function brandTable(name: string): string {
-  const m = BRAND_FILE.match(new RegExp(`^\\[${name}\\]\\n([\\s\\S]*?)(?=^\\[[a-z]+\\]$|(?![\\s\\S]))`, 'm'))
-  if (!m) throw new Error(`no [${name}] in brand/k2/brand.toml`)
+/** The body of one `[table]` of a brand file. */
+function brandTable(name: string, file = BRAND_FILE): string {
+  const m = file.match(new RegExp(`^\\[${name}\\]\\n([\\s\\S]*?)(?=^\\[[a-z]+\\]$|(?![\\s\\S]))`, 'm'))
+  if (!m) throw new Error(`no [${name}] in brand/${ASKED_BRAND}/brand.toml`)
   return m[1]
 }
 
-/** The value of `key = "..."` in one table of the default brand file. */
-function brandString(table: string, key: string): string {
-  const m = brandTable(table).match(new RegExp(`^${key} = "([^"]*)"$`, 'm'))
-  if (!m) throw new Error(`no ${table}.${key} in brand/k2/brand.toml`)
+/** The value of `key = "..."` in one table of a brand file. */
+function brandString(table: string, key: string, file = BRAND_FILE): string {
+  const m = brandTable(table, file).match(new RegExp(`^${key} = "([^"]*)"$`, 'm'))
+  if (!m) throw new Error(`no ${table}.${key} in brand/${ASKED_BRAND}/brand.toml`)
   return m[1]
 }
 
 /** The names in `[cli] aliases = [{ name = "...", mode = "..." }, ...]`, in order. */
 function brandAliases(): string[] {
-  const m = brandTable('cli').match(/^aliases = \[(.*)\]$/m)
-  if (!m) throw new Error('no one-line cli.aliases in brand/k2/brand.toml')
+  const m = brandTable('cli').match(/^aliases = \[([\s\S]*?)\]$/m)
+  if (!m) throw new Error(`no cli.aliases in brand/${ASKED_BRAND}/brand.toml`)
   const names = [...m[1].matchAll(/\{ name = "([^"]*)", mode = "[a-z]+" \}/g)].map((x) => x[1])
   const entries = m[1].split('{').length - 1
   if (names.length !== entries) throw new Error(`cli.aliases has ${entries} entries, read ${names.length}`)
@@ -133,7 +142,7 @@ describe('the renderer brand module', () => {
   it('guard: the sign-in\'s name is the brand file\'s names.login, on both sides, never made from the product\'s', () => {
     expect(LOGIN_NAME).toBe(brandString('names', 'login'))
     expect(LOGIN_NAME).toBe(generated.LOGIN_NAME)
-    expect(LOGIN_NAME).toBe('K2 Connect')
+    expect(LOGIN_NAME).toBe(SPELLED[ASKED_BRAND]?.login)
     // Rust's const reads the same macro, built from the same field.
     expect(RUST).toMatch(/\bLOGIN_NAME\b/)
   })
@@ -142,7 +151,7 @@ describe('the renderer brand module', () => {
     const repo = rustMacro('release_repo')
     // The one place the repo's URL is written for text is brand/k2's
     // links.repo; release_repo!() and every copy below are its owner/name.
-    expect(brandString('links', 'repo')).toBe(`https://github.com/${repo}`)
+    expect(brandString('links', 'repo', DEFAULT_BRAND_FILE)).toBe(`https://github.com/${repo}`)
     expect(RELEASE_REPO_URL).toBe(brandString('links', 'repo'))
     expect(bashVar(CLI_PRELUDE, '_K2_RELEASE_REPO', 'cli/src/prelude.sh')).toBe(repo)
     expect(bashVar(RELEASE_REPO_SH, 'K2_RELEASE_REPO_DEFAULT', 'scripts/lib/release-repo.sh')).toBe(repo)
@@ -184,14 +193,16 @@ describe('the renderer brand module', () => {
   })
 
   it('spells the values out, so a change here is seen', () => {
-    expect(PRODUCT_NAME).toBe('K2')
+    const own = SPELLED[ASKED_BRAND]
+    if (!own) throw new Error(`brand/${ASKED_BRAND} isn't spelled out here`)
+    expect(PRODUCT_NAME).toBe(own.product)
     expect(COMPANY_NAME).toBe('Alakazam Labs')
-    expect(PRODUCT_LOCKUP).toBe('K2 by Alakazam Labs')
-    expect(CLI_NAME).toBe('k2')
-    expect(CLI_ALIASES).toEqual(['k2so'])
-    expect(PUBLIC_SITE).toBe('https://k2.dev')
-    expect(INFRA_ZONE).toBe('k2.dev')
-    expect(HOSTED_ZONES).toEqual(['k2.dev'])
+    expect(PRODUCT_LOCKUP).toBe(own.lockup)
+    expect(CLI_NAME).toBe(own.cli)
+    expect(CLI_ALIASES).toEqual(own.aliases)
+    expect(PUBLIC_SITE).toBe(own.site)
+    expect(INFRA_ZONE).toBe(own.zone)
+    expect(HOSTED_ZONES).toEqual([own.zone])
     expect(SUPPORT_EMAIL).toBe('hello@alakazamlabs.com')
     expect(RELEASE_REPO_NAMES).toEqual(['Alakazam-211/K2', 'AlakazamLabs/K5'])
     expect(RELEASE_REPO_NAMES).toContain(RELEASE_REPO)

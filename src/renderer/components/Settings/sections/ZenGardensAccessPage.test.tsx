@@ -269,6 +269,7 @@ import { sectionLabel } from '../searchManifest'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { gardensLandingFor, gardensLandingSelection, requestGardensLanding, useGardensLandingStore } from '../gardens-landing'
 import { buildGardenMembership, gardenPageUses, sourceNameOn } from '@/lib/zen/garden-membership'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -609,8 +610,8 @@ describe('the Garden pane (G26)', () => {
     expect(q('[data-garden-editor-added]', editors[1]).textContent).toMatch(/^Added automatically at upgrade · /)
     expect(within(pane).getByTestId('garden-sees').textContent).toBe('What it can seeEverything you can see. Its widgets read what you can read on this computer.')
     await waitFor(() => expect(pane.querySelector('[data-zen-garden-lock="g-2"]')).not.toBeNull())
-    expect(q('[data-zen-garden-lock="g-2"]', pane).textContent).toBe('Lock gardenAgents can’t change this Garden. You still can, and K2’s own updates still arrive.')
-    expect(q('[data-zen-garden-sync="g-2"]', pane).textContent).toContain('Get K2’s design updates')
+    expect(q('[data-zen-garden-lock="g-2"]', pane).textContent).toBe(`Lock gardenAgents can’t change this Garden. You still can, and ${PRODUCT_NAME}’s own updates still arrive.`)
+    expect(q('[data-zen-garden-sync="g-2"]', pane).textContent).toContain(`Get ${PRODUCT_NAME}’s design updates`)
     await waitFor(() => expect(pane.querySelectorAll('[data-garden-widget]').length).toBe(2))
     const widgets = [...pane.querySelectorAll('[data-garden-widget]')]
     expect(widgets.map((w) => w.getAttribute('data-garden-widget'))).toEqual(['fleet-rollouts', 'fleet-edge'])
@@ -705,7 +706,7 @@ describe('the history modals (G26a)', () => {
     expect(q('[data-garden-history-title]', modal).textContent).toBe('fleet-edge history')
     await waitFor(() => expect(modal.querySelector('[data-garden-not-signed="fleet-edge"]')).not.toBeNull())
     expect(q('[data-garden-not-signed="fleet-edge"]', modal).textContent).toBe(`${GARDEN_NOT_SIGNED_TEXT}Sign`)
-    expect(q('[data-garden-history-line="w-1"] [data-garden-history-text]', modal).textContent).toBe('Outside K2 changed fleet-edge')
+    expect(q('[data-garden-history-line="w-1"] [data-garden-history-text]', modal).textContent).toBe(`Outside ${PRODUCT_NAME} changed fleet-edge`)
     expect(gets('zen/widget/history')).toEqual([{ widget: 'fleet-edge', limit: 50 }])
     await act(async () => fireEvent.click(q('[data-garden-sign="fleet-edge"]', modal)))
     expect(posts('zen/widget/sign')).toEqual([{ widget: 'fleet-edge', garden: 'g-2' }])

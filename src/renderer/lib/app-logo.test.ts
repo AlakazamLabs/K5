@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import k2Logo from '../assets/k2-logo.png'
 import { APP_LOGO, appLogoSrc, logoRadius } from './app-logo'
 import { BRAND_MARK } from './brand'
+import { ASKED_BRAND_DIR } from '@/test-utils/asked-brand'
 
 describe('the app logo', () => {
   it('is the brand\'s mark when it has one, else the app\'s own', () => {
@@ -13,8 +14,10 @@ describe('the app logo', () => {
   })
 
   it('this build\'s logo follows its brand file (brand/k2: no mark, K2\'s own)', () => {
-    expect(BRAND_MARK).toBeNull()
-    expect(APP_LOGO).toBe(k2Logo)
+    const mark = readFileSync(join(ASKED_BRAND_DIR, 'brand.toml'), 'utf8').match(/^mark = "([^"]+\.png)"$/m)?.[1]
+    const own = mark ? `data:image/png;base64,${readFileSync(join(ASKED_BRAND_DIR, mark)).toString('base64')}` : null
+    expect(BRAND_MARK).toBe(own)
+    expect(APP_LOGO).toBe(own ?? k2Logo)
   })
 })
 

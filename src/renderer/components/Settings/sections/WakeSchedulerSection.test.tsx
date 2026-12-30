@@ -51,6 +51,7 @@ vi.mock('@/lib/heartbeat-delivery', () => ({
 }))
 
 import { PAUSED_TEXT, WakeSchedulerSection, describeDecision, explainRun, heldRunSettled, listReply, unrecordedStreak, waitedText } from './WakeSchedulerSection'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const ROW = {
   id: 'hb1',
@@ -113,7 +114,7 @@ describe('listReply / describeDecision', () => {
     expect(describeDecision('skipped_busy')).toEqual({ text: 'Skipped: the agent was busy', tone: 'skip' })
     expect(describeDecision('skipped_new_thing')?.text).toBe('Skipped: new thing')
     // A missing or unreadable WAKEUP.md is a skip that K2 retries, never a pause.
-    expect(describeDecision('skipped_wakeup_waiting')).toEqual({ text: 'Skipped: its wakeup file was missing or unreadable; K2 retries', tone: 'skip' })
+    expect(describeDecision('skipped_wakeup_waiting')).toEqual({ text: `Skipped: its wakeup file was missing or unreadable; ${PRODUCT_NAME} retries`, tone: 'skip' })
     expect(describeDecision('wakeup_back')?.tone).toBe('ok')
   })
 

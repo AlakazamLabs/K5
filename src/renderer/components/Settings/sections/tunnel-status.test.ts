@@ -3,6 +3,7 @@
 import { describe, it, expect } from 'vitest'
 import { summarizeTunnel, type TunnelFacts } from './tunnel-status'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { ZONE } from '@/lib/hosts'
 
 const base: TunnelFacts = {
   loaded: true,
@@ -35,7 +36,7 @@ describe('summarizeTunnel', () => {
   it('a running tunnel whose listener holds another name needs a repair', () => {
     const s = summarizeTunnel({ ...base, running: true, listenerName: 'old' })
     expect(s).toMatchObject({ state: 'repair', tone: 'warn', action: 'repair' })
-    expect(s.hint).toContain('old.k2.dev')
+    expect(s.hint).toContain(`old.${ZONE}`)
   })
 
   it('connecting while a Turn on is in flight', () => {
@@ -45,7 +46,7 @@ describe('summarizeTunnel', () => {
   it('a failed Turn on says what failed, the reason, and Try again', () => {
     const s = summarizeTunnel({ ...base, startError: 'relay refused the connection' })
     expect(s).toMatchObject({ state: 'failed', tone: 'error', action: 'try-again', detail: 'relay refused the connection' })
-    expect(s.hint).toContain('alex.k2.dev')
+    expect(s.hint).toContain(`alex.${ZONE}`)
   })
 
   it('a missing helper program says how to fix it', () => {

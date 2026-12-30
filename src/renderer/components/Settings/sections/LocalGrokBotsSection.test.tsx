@@ -46,6 +46,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { LocalGrokBotsSection } from './LocalGrokBotsSection'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -74,7 +75,7 @@ describe('Settings → Grok Bot', () => {
   it('nothing found says where K2 looked, and Check again looks again', async () => {
     cli.detect = { installed: false, dataPath: '/Users/alex/sand-data', agents: [] }
     render(<LocalGrokBotsSection />)
-    expect((await screen.findByTestId('grokbots-not-found')).textContent).toContain('K2 looked in /Users/alex/sand-data and found nothing')
+    expect((await screen.findByTestId('grokbots-not-found')).textContent).toContain(`${PRODUCT_NAME} looked in /Users/alex/sand-data and found nothing`)
     expect((screen.getByRole('switch', { name: 'Show Grok Bot agents' }) as HTMLButtonElement).disabled).toBe(true)
     expect(screen.getByTestId('grokbots-show-waits').textContent).toBe('You can turn this on once Grok Bot is installed on this computer.')
     cli.detect = { installed: true, dataPath: '/Users/alex/sand-data', agents: [] }
@@ -87,7 +88,7 @@ describe('Settings → Grok Bot', () => {
     render(<LocalGrokBotsSection />)
     const card = await screen.findByTestId('grokbots-find-error')
     expect((screen.getByRole('switch', { name: 'Show Grok Bot agents' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByTestId('grokbots-show-waits').textContent).toBe('You can turn this on once K2 can check this computer for Grok Bot.')
+    expect(screen.getByTestId('grokbots-show-waits').textContent).toBe(`You can turn this on once ${PRODUCT_NAME} can check this computer for Grok Bot.`)
     expect(card.textContent).toContain('Couldn’t check for Grok Bot')
     expect(card.textContent).toContain('The server said: permission denied.')
     cli.detectFail = null
@@ -153,7 +154,7 @@ describe('Settings → Grok Bot', () => {
     render(<LocalGrokBotsSection />)
     expect(await screen.findByTestId('grokbots-looking')).toBeTruthy()
     expect((screen.getByRole('switch', { name: 'Show Grok Bot agents' }) as HTMLButtonElement).disabled).toBe(true)
-    expect(screen.getByTestId('grokbots-show-waits').textContent).toBe('You can turn this on once K2 has finished looking for Grok Bot.')
+    expect(screen.getByTestId('grokbots-show-waits').textContent).toBe(`You can turn this on once ${PRODUCT_NAME} has finished looking for Grok Bot.`)
     finish(cli.detect)
     await waitFor(() => expect((screen.getByRole('switch', { name: 'Show Grok Bot agents' }) as HTMLButtonElement).disabled).toBe(false))
   })

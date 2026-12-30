@@ -19,6 +19,7 @@ import { FrostCapsule, expectModalOnTopLayer } from '@/test-utils/popover-layer'
 import catalog from '@shared/cli-catalog.generated.json'
 import { buildExplorerModel, searchExplorer, glossaryPages, type CliCatalog } from './cli-explorer'
 import type { ServerScope } from '@/kessel/server-scope'
+import { CLI_NAME } from '@/lib/brand'
 
 /** The server Help reads its glossary from (the top bar's). */
 const SCOPE = { id: 'help-test-scope' } as unknown as ServerScope
@@ -90,7 +91,7 @@ describe('the rail lists the CLI tools and the pages', () => {
     const labels = Array.from(rail.querySelectorAll('h3, button')).map((el) => el.textContent?.trim())
     expect(labels).toEqual([
       'CLI tools',
-      'k2',
+      CLI_NAME,
       'Talk',
       'Inbox & humans',
       'Identity',
@@ -103,7 +104,7 @@ describe('the rail lists the CLI tools and the pages', () => {
       'Help & docs',
       'k2-node',
       'Pages',
-      'k2 study',
+      `${CLI_NAME} study`,
       'Glossary',
     ])
     expect(screen.getByTestId('help-rail-k2').getAttribute('aria-current')).toBe('true')
@@ -160,11 +161,11 @@ describe('the rail lists the CLI tools and the pages', () => {
     fireEvent.click(within(card).getByRole('button', { expanded: false }))
     expect(card.getAttribute('data-expanded')).toBe('true')
     const verbs = within(card).getAllByTestId('help-verb').map((v) => v.getAttribute('data-verb'))
-    const schema = (catalog as CliCatalog).k2.commands.filter((c) => c.name.split(' ')[0] === 'agent').map((c) => `k2 ${c.name}`)
+    const schema = (catalog as CliCatalog).k2.commands.filter((c) => c.name.split(' ')[0] === 'agent').map((c) => `${CLI_NAME} ${c.name}`)
     expect(verbs).toEqual(schema)
-    expect(verbs).toContain('k2 agent hire')
+    expect(verbs).toContain(`${CLI_NAME} agent hire`)
     fireEvent.click(within(screen.getByTestId('help-example-k2:agent')).getByTestId('help-copy'))
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith('k2 agent hire ~/ai/sales --name sales'))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(`${CLI_NAME} agent hire ~/ai/sales --name sales`))
     expect(await within(screen.getByTestId('help-example-k2:agent')).findByText('Copied')).toBeTruthy()
   })
 
@@ -173,17 +174,17 @@ describe('the rail lists the CLI tools and the pages', () => {
     // compute is in --schema now: its card lists the commands, not the captured --help.
     const compute = screen.getByTestId('help-noun-k2:compute')
     fireEvent.click(within(compute).getByRole('button', { expanded: false }))
-    expect(within(compute).getAllByTestId('help-verb').map((v) => v.getAttribute('data-verb'))).toContain('k2 compute run')
+    expect(within(compute).getAllByTestId('help-verb').map((v) => v.getAttribute('data-verb'))).toContain(`${CLI_NAME} compute run`)
     expect(within(compute).queryByText(/run commands on your own machines/)).toBeNull()
     // vault is in --schema now too: its card lists the commands, not the captured --help.
     const vault = screen.getByTestId('help-noun-k2:vault')
     fireEvent.click(within(vault).getByRole('button', { expanded: false }))
-    expect(within(vault).getAllByTestId('help-verb').map((v) => v.getAttribute('data-verb'))).toContain('k2 vault send')
+    expect(within(vault).getAllByTestId('help-verb').map((v) => v.getAttribute('data-verb'))).toContain(`${CLI_NAME} vault send`)
     expect(within(vault).queryByText(/secrets for agents, without showing them the value/)).toBeNull()
-    expect(within(vault).queryByText('k2 help vault')).toBeNull()
+    expect(within(vault).queryByText(`${CLI_NAME} help vault`)).toBeNull()
     // hooks's --help prints without a daemon now, so its card shows the captured --help.
     const hooks = screen.getByTestId('help-noun-k2:hooks')
-    expect(within(hooks).queryByText('k2 help hooks')).toBeNull()
+    expect(within(hooks).queryByText(`${CLI_NAME} help hooks`)).toBeNull()
     fireEvent.click(within(hooks).getByRole('button', { expanded: false }))
     expect(within(hooks).getByText(/k2 hooks status/)).toBeTruthy()
     // onboarding's --help prints without a daemon now too.
@@ -193,7 +194,7 @@ describe('the rail lists the CLI tools and the pages', () => {
     expect(within(onboarding).getByText(/k2 onboarding scan/)).toBeTruthy()
     // commit's --help is not captured (it does not print without a daemon): point at k2 help.
     const commit = screen.getByTestId('help-noun-k2:commit')
-    expect(within(commit).getByText('k2 help commit')).toBeTruthy()
+    expect(within(commit).getByText(`${CLI_NAME} help commit`)).toBeTruthy()
   })
 
   it('k2 study lists the pages and opens one', () => {
@@ -242,7 +243,7 @@ describe('search across tools, nouns, commands and pages', () => {
     const kinds = new Set(results().map((r) => r.getAttribute('data-kind')))
     expect([...kinds].sort()).toEqual(['command', 'noun', 'page', 'term'])
     expect(results()[0].textContent).toContain('Noun')
-    expect(results()[0].textContent).toContain('k2 heartbeat')
+    expect(results()[0].textContent).toContain(`${CLI_NAME} heartbeat`)
     fireEvent.change(search(), { target: { value: 'exit codes' } })
     const page = results().find((r) => r.getAttribute('data-kind') === 'page')
     expect(page?.textContent).toContain('Page')
@@ -252,15 +253,15 @@ describe('search across tools, nouns, commands and pages', () => {
   it('click jumps to that tool + noun (family selected, noun expanded, command highlighted)', () => {
     render(<HelpExplorer scope={SCOPE} onClose={() => {}} />)
     fireEvent.change(search(), { target: { value: 'agent hire' } })
-    const hit = results().find((r) => r.getAttribute('data-kind') === 'command' && r.textContent?.includes('k2 agent hire'))
-    if (!hit) throw new Error('no k2 agent hire result')
+    const hit = results().find((r) => r.getAttribute('data-kind') === 'command' && r.textContent?.includes(`${CLI_NAME} agent hire`))
+    if (!hit) throw new Error('no agent hire result')
     fireEvent.mouseDown(hit)
     expect(search().value).toBe('')
     expect(results()).toHaveLength(0)
     expect(screen.getByTestId('help-rail-k2-agents').getAttribute('aria-current')).toBe('true')
     const card = screen.getByTestId('help-noun-k2:agent')
     expect(card.getAttribute('data-expanded')).toBe('true')
-    expect(card.querySelector('[data-highlight="true"]')?.getAttribute('data-verb')).toBe('k2 agent hire')
+    expect(card.querySelector('[data-highlight="true"]')?.getAttribute('data-verb')).toBe(`${CLI_NAME} agent hire`)
   })
 
   it('↑/↓ move the active result, Enter opens it (a page)', () => {
@@ -313,15 +314,15 @@ describe('searchExplorer (model)', () => {
   const model = buildExplorerModel(catalog as CliCatalog)
 
   it('`k2 msg` and `msg` both rank the msg noun first', () => {
-    for (const q of ['msg', 'k2 msg']) {
+    for (const q of ['msg', `${CLI_NAME} msg`]) {
       const top = searchExplorer(model, [], q)[0]
-      expect([q, top.kind, top.label]).toEqual([q, 'noun', 'k2 msg'])
+      expect([q, top.kind, top.label]).toEqual([q, 'noun', `${CLI_NAME} msg`])
     }
   })
 
   it('aliases find their noun (tickets → feedback, cal → calendar)', () => {
-    expect(searchExplorer(model, [], 'tickets').find((r) => r.kind === 'noun')?.label).toBe('k2 feedback')
-    expect(searchExplorer(model, [], 'cal').some((r) => r.kind === 'noun' && r.label === 'k2 calendar')).toBe(true)
+    expect(searchExplorer(model, [], 'tickets').find((r) => r.kind === 'noun')?.label).toBe(`${CLI_NAME} feedback`)
+    expect(searchExplorer(model, [], 'cal').some((r) => r.kind === 'noun' && r.label === `${CLI_NAME} calendar`)).toBe(true)
   })
 
   it('k2-node commands and the tool itself are searchable', () => {

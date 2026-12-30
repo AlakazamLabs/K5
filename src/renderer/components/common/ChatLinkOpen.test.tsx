@@ -22,6 +22,7 @@ import { installExternalLinkHandler } from '@/lib/external-link-handler'
 import { externalLinkUrl } from '@/lib/open-external-link'
 import { useToastStore } from '@/stores/toast'
 import { useChatLinkCopyStore } from '@/stores/chat-link-copy'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function anchors(container: HTMLElement): HTMLAnchorElement[] {
   return Array.from(container.querySelectorAll('a'))
@@ -132,7 +133,7 @@ describe('chat links open outside K2 (GH#77)', () => {
     expect(ev.defaultPrevented).toBe(true)
     expect(opener.openUrl).not.toHaveBeenCalled()
     expect(offOrigin.openOffOriginHttp).not.toHaveBeenCalled()
-    expect(toasts()).toEqual(['K2 opens only http, https and mailto links.'])
+    expect(toasts()).toEqual([`${PRODUCT_NAME} opens only http, https and mailto links.`])
   })
 
   it.each([

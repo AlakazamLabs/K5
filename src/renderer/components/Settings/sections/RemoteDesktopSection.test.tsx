@@ -53,6 +53,7 @@ import { DESKTOP_ENABLE_CARD, VIRTUAL_ENABLE_CARD, type DesktopPermission, type 
 import { fakeScope } from '@/test-utils/fake-scope'
 import { __resetServerScopesForTests, noteServerVersion } from '@/kessel/server-scope'
 import type { ServerScope } from '@/kessel/server-scope'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function status(over: Omit<Partial<DesktopStatus>, 'you'> & { you?: Partial<DesktopStatus['you']> } = {}): DesktopStatus {
   const { you, ...rest } = over
@@ -241,7 +242,7 @@ describe('RemoteDesktopSection: Admin and Member', () => {
 describe('Remote Desktop availability', () => {
   it('an older server is never asked and says to update K2', async () => {
     await show({ ...fakeScope('old.k2.dev'), serverSupports: () => false })
-    expect(screen.getByTestId('remote-desktop-unsupported').textContent).toContain('Update K2 on this computer')
+    expect(screen.getByTestId('remote-desktop-unsupported').textContent).toContain(`Update ${PRODUCT_NAME} on this computer`)
     expect(daemon.gets).toEqual([])
   })
 
@@ -283,7 +284,8 @@ describe('RemoteDesktopSection: allowing K2 Screen on a Mac', () => {
     daemon.status = status({ enabled: true, state: 'needs_permission', message: 'Someone at this Mac has to allow K2 Screen once.', macPermission: permission(), ...OWNER_EXTRA })
     await show()
     expect(screen.getByTestId('remote-desktop-permission-line').textContent).toBe(
-      'Allow K2 Screen in the window that just opened. K2 notices by itself when you do.',
+      // The first sentence is the server's own line, shown as it came.
+      `Allow K2 Screen in the window that just opened. ${PRODUCT_NAME} notices by itself when you do.`,
     )
     expect([word('screen'), word('accessibility')]).toEqual(['waiting', 'waiting'])
     expect(screen.getByTestId('remote-desktop-permission-screen').textContent).toContain('Screen Recording')

@@ -24,6 +24,7 @@ const setSection = vi.hoisted(() => vi.fn())
 vi.mock('@/stores/settings', () => ({ useSettingsStore: { getState: () => ({ setSection }) } }))
 
 import { CompanionSection, COMPANION_MANIFEST } from './CompanionSection'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const RUNNING = { running: true, public_url: 'https://alex.k2.dev', frpc_installed: true }
 const STOPPED = { running: false, public_url: null, frpc_installed: true }
@@ -56,7 +57,7 @@ describe('Settings → K2 Companion', () => {
     expect(within(statusCard()).getByRole('link', { name: 'https://alex.k2.dev' })).toBeTruthy()
     expect(within(statusCard()).getByRole('button', { name: 'Copy address' })).toBeTruthy()
     // The plain header line, no internal words.
-    expect(document.body.textContent).toContain('Use K2 from your phone.')
+    expect(document.body.textContent).toContain(`Use ${PRODUCT_NAME} from your phone.`)
     expect(document.body.textContent).not.toMatch(/daemon|one tunnel, both clients/)
   })
 
@@ -102,10 +103,10 @@ describe('Settings → K2 Companion', () => {
 
   it('shows both store codes as links and the pairing cards in order', async () => {
     render(<CompanionSection />)
-    const app = screen.getByRole('link', { name: 'Get K2 for iPhone on App Store' })
+    const app = screen.getByRole('link', { name: `Get ${PRODUCT_NAME} for iPhone on App Store` })
     expect(app.getAttribute('href')).toContain('apps.apple.com')
     expect(app.querySelector('[role="img"] svg')).toBeTruthy()
-    expect(screen.getByRole('link', { name: 'Get K2 for Android on Google Play' }).getAttribute('href')).toContain('play.google.com')
+    expect(screen.getByRole('link', { name: `Get ${PRODUCT_NAME} for Android on Google Play` }).getAttribute('href')).toContain('play.google.com')
     await screen.findByText('No phones paired yet')
     const order = Array.from(document.querySelectorAll('[data-settings-id^="companion."]')).map((e) => e.getAttribute('data-settings-id'))
     expect(order).toEqual(['companion.status', 'companion.get-app', 'companion.pair', 'companion.phones'])

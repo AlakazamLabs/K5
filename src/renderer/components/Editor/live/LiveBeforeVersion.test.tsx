@@ -90,6 +90,7 @@ async function open(t: ScriptedTransport, o: { onCoreOff?: () => void; width?: n
   return r
 }
 import { EditorView } from '@codemirror/view'
+import { PRODUCT_NAME } from '@/lib/brand'
 const MERGED = { type: 'outside_save', at_ms: 5, doc: 'd', outcome: 'ingested', rev: 41, before_version: 40 }
 const EARLIER = DOC.replace('Clone it.', 'Clone it now.')
 const notice = (): HTMLElement => screen.getByTestId('ed-save-notice')
@@ -109,7 +110,7 @@ describe('the earlier text from before_version', () => {
     await open(t)
     act(() => t.push(MERGED))
     const bar = await screen.findByTestId('ed-save-notice')
-    expect(bar.textContent).toContain('Saved outside K2. Its changes are merged in.')
+    expect(bar.textContent).toContain(`Saved outside ${PRODUCT_NAME}. Its changes are merged in.`)
     expect(within(bar).getByText('Undo their save')).toBeTruthy()
     fireEvent.click(within(bar).getByText('Compare'))
     expect(get).toHaveBeenCalledWith(scope, 'docs/show', { path: '/w/README.md', version: 40 })
@@ -126,7 +127,7 @@ describe('the earlier text from before_version', () => {
     await open(t)
     act(() => t.push(MERGED))
     fireEvent.click(within(await screen.findByTestId('ed-save-notice')).getByText('Compare'))
-    await waitFor(() => expect(notice().textContent).toContain('K2 couldn’t load the text from before that save.'))
+    await waitFor(() => expect(notice().textContent).toContain(`${PRODUCT_NAME} couldn’t load the text from before that save.`))
     fireEvent.click(within(notice()).getByText('Retry'))
     await waitFor(() => expect(get).toHaveBeenCalledTimes(2))
     expect(await screen.findByTestId('ed-compare')).toBeTruthy()
@@ -152,7 +153,7 @@ describe('the earlier text from before_version', () => {
     act(() => t.push(MERGED))
     fireEvent.click(within(await screen.findByTestId('ed-save-notice')).getByText('Undo their save'))
     fireEvent.click(within(await screen.findByRole('alert')).getByText('Undo their save'))
-    await waitFor(() => expect(notice().textContent).toContain('K2 no longer has the text from before that save.'))
+    await waitFor(() => expect(notice().textContent).toContain(`${PRODUCT_NAME} no longer has the text from before that save.`))
     expect(EditorView.findFromDOM(document.querySelector('.cm-content') as HTMLElement)?.state.doc.toString()).toBe(DOC)
   })
 

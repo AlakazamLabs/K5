@@ -26,6 +26,7 @@ vi.mock('@/lib/daemon-cli', () => ({
 
 import { MailReaderLogSection, MAIL_READER_LOG_MANIFEST } from './MailReaderLogSection'
 import { readerActionLabel, readerActionPhrase, readerActorLabel, readerActorName, readerFromText, readerMailboxText } from './mail-reader-log-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const ROWS = [
   { id: 7, at: 1793000000, actor: 'user:ann', actorRole: 'admin', source: 'hosted', address: 'pat@x.example', kind: 'person', own: false, action: 'reader/message', messageRef: 'm_1', reason: 'billing dispute', ipHint: 'tunnel 203.0.113.5', outcome: 'ok', status: 200 },
@@ -67,7 +68,7 @@ describe('Email Reader Log', () => {
     expect(d).toContain('Allowed')
     fireEvent.click(within(screen.getByTestId('reader-log-row-8')).getByRole('button'))
     const r = screen.getByTestId('reader-log-details-8').textContent ?? ''
-    expect(r).toContain('Refused: K2 didn’t open the mail')
+    expect(r).toContain(`Refused: ${PRODUCT_NAME} didn’t open the mail`)
     expect(r).not.toContain('404')
     expect(screen.getByTestId('reader-log-count').textContent).toBe('2 reads in the last 7 days')
   })
@@ -110,7 +111,7 @@ describe('Email Reader Log', () => {
     render(<MailReaderLogSection />)
     const card = await screen.findByTestId('reader-log-error-state')
     expect(card.getAttribute('data-load-state')).toBe('error')
-    expect(screen.getByTestId('reader-log-error').textContent).toContain('K2 couldn’t read this server’s mailbox log')
+    expect(screen.getByTestId('reader-log-error').textContent).toContain(`${PRODUCT_NAME} couldn’t read this server’s mailbox log`)
     expect(card.textContent).toContain('The server said: requires owner/admin.')
     expect(screen.queryByTestId('reader-log-row-7')).toBeNull()
     h.fail = null
@@ -123,7 +124,7 @@ describe('Email Reader Log', () => {
   it('an answer without rows is an error card, not an empty log or a crash', async () => {
     h.answer = { ok: true }
     render(<MailReaderLogSection />)
-    expect((await screen.findByTestId('reader-log-error')).textContent).toContain('sent an answer K2 couldn’t read')
+    expect((await screen.findByTestId('reader-log-error')).textContent).toContain(`sent an answer ${PRODUCT_NAME} couldn’t read`)
     expect(screen.queryByTestId('reader-log-empty')).toBeNull()
     cleanup()
     h.answer = {}

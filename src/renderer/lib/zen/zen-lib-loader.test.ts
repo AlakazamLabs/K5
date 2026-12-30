@@ -20,6 +20,7 @@ import {
   type ZenLibManifest,
 } from './zen-lib-loader'
 import { zenLibInlineProblem } from './zen-lib-inline'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const LIB_DIR = resolve(__dirname, '../../zen-lib')
 const hex = (b: Buffer | string): string => createHash('sha256').update(b).digest('hex')
@@ -177,14 +178,17 @@ describe('the one resolver, against the shared fixture', () => {
     real: Array<{ request: string; line: string; warns: boolean }>
   }
 
+  // The fixture is written with the default brand's name; the messages say this build's.
+  const named = (want: string): string => want.replace(/\bK2\b/g, PRODUCT_NAME)
+
   it.each(FIXTURE.cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
     const r = zenLibResolve(c.libs, FIXTURE.manifest)
     const errors = r.findings.filter((f) => f.error).map((f) => f.message)
     const warnings = r.findings.filter((f) => !f.error).map((f) => f.message)
     expect(errors.length, JSON.stringify(errors)).toBe(c.errors.length)
-    c.errors.forEach((want, i) => expect(errors[i]).toContain(want))
+    c.errors.forEach((want, i) => expect(errors[i]).toContain(named(want)))
     expect(warnings.length, JSON.stringify(warnings)).toBe(c.warnings.length)
-    c.warnings.forEach((want, i) => expect(warnings[i]).toContain(want))
+    c.warnings.forEach((want, i) => expect(warnings[i]).toContain(named(want)))
     if (errors.length === 0) expect(r.keys).toEqual(c.keys)
   })
 

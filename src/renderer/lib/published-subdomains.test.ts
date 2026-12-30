@@ -31,6 +31,8 @@ import {
   validateTarget,
 } from './published-subdomains'
 import type { ServerScope } from '@/kessel/server-scope'
+import { ZONE } from '@/lib/hosts'
+import { CLI_NAME, PUBLIC_SITE } from '@/lib/brand'
 
 const scope = { connectionKey: 'local', isRemote: false } as unknown as ServerScope
 
@@ -113,7 +115,7 @@ describe('validateTarget', () => {
 
 describe('previewHost', () => {
   it('uses the primary label under k2.dev', () => {
-    expect(previewHost('staging', 'rosita', null)).toBe('staging.rosita.k2.dev')
+    expect(previewHost('staging', 'rosita', null)).toBe(`staging.rosita.${ZONE}`)
   })
 
   it('prefers the running public URL host', () => {
@@ -121,12 +123,12 @@ describe('previewHost', () => {
   })
 
   it('shows placeholders for what is not known yet', () => {
-    expect(previewHost('', 'rosita', null)).toBe('<label>.rosita.k2.dev')
-    expect(previewHost('staging', '', null)).toBe('staging.<your subdomain>.k2.dev')
+    expect(previewHost('', 'rosita', null)).toBe(`<label>.rosita.${ZONE}`)
+    expect(previewHost('staging', '', null)).toBe(`staging.<your subdomain>.${ZONE}`)
   })
 
   it('lowercases what was typed', () => {
-    expect(previewHost('Staging', 'rosita', null)).toBe('staging.rosita.k2.dev')
+    expect(previewHost('Staging', 'rosita', null)).toBe(`staging.rosita.${ZONE}`)
   })
 })
 
@@ -222,7 +224,7 @@ describe('publishedSubdomains(scope)', () => {
     const r = await publishedSubdomains(scope).create('staging', 'localhost:3000', { projectId: 'p1' })
     expect(r.refreshed).toBe(true)
     expect(r.warning).toMatch(/daemon busy/)
-    expect(r.warning).toMatch(/k2 publish subdomain claim staging/)
+    expect(r.warning).toMatch(new RegExp(`${CLI_NAME} publish subdomain claim staging`))
   })
 
   it('a failed refresh still succeeds, with refreshed=false', async () => {
@@ -336,7 +338,7 @@ describe('controlPlaneErrorMessage (cli/k2 table)', () => {
 
   it('pro_required is the plan upsell', () => {
     expect(controlPlaneErrorMessage(403, { error: 'pro_required', detail: 'rosita' })).toBe(
-      'rosita needs the Pro plan to create nested subdomains. Upgrade your plan on the dashboard: https://k2.dev/dashboard',
+      `rosita needs the Pro plan to create nested subdomains. Upgrade your plan on the dashboard: ${PUBLIC_SITE}/dashboard`,
     )
     expect(controlPlaneErrorMessage(403, { error: 'pro_required' })).toMatch(/^This subdomain needs the Pro plan/)
   })

@@ -32,6 +32,7 @@ import { ConnectionsSection } from './ConnectionsSection'
 import { saveRememberedPassword, useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { autoSignIn, savedPasswordFor } from '@/lib/auto-sign-in'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const base: ConnectHost = {
   id: 'h1',
@@ -156,7 +157,7 @@ describe('Connected Servers row actions', () => {
     expect(dialog.confirmDestructive).toBe(true)
     expect(dialog.confirmLabel).toBe('Remove')
     expect(dialog.title).toBe('Remove z3?')
-    expect(dialog.message).toContain('K2 forgets z3 on this computer')
+    expect(dialog.message).toContain(`${PRODUCT_NAME} forgets z3 on this computer`)
     expect(useConnectHostStore.getState().hosts).toHaveLength(1)
   })
 

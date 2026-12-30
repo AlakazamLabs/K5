@@ -18,6 +18,7 @@ import {
   resendAction,
 } from './systemNotice.fixtures'
 import type { OverlayThreadItem } from '@/components/SessionView/overlayThread'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function withDoc(base: OverlayThreadItem, doc: Record<string, unknown>): OverlayThreadItem {
   return { ...base, doc: { ...base.doc, ...doc } as OverlayThreadItem['doc'] }
@@ -62,7 +63,7 @@ describe('parseSystemNotice', () => {
     expect(parseSystemNotice(ACTION_NOTICE)?.kind).toBe('action')
     expect(parseSystemNotice(INFO_NOTICES.jobRemoved)?.text).toBe('job **nightly-backup** removed by ada.')
     // "K2: K2 itself restarted…" keeps the second K2: only the lead goes.
-    expect(parseSystemNotice(DELIVERY_NOTICES.restartMidDelivery)?.text.startsWith('K2 itself restarted')).toBe(true)
+    expect(parseSystemNotice(DELIVERY_NOTICES.restartMidDelivery)?.text.startsWith(`${PRODUCT_NAME} itself restarted`)).toBe(true)
   })
 
   it('hides either text lead, "K2: " or "[K2] "', () => {

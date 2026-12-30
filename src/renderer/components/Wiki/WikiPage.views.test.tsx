@@ -104,6 +104,7 @@ import WikiPage from './WikiPage'
 import { usePageViewStore } from '@/stores/page-view'
 import { useProjectsStore } from '@/stores/projects'
 import { openWikiForView } from '@/lib/wiki-open'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 beforeEach(() => {
   h.noteCalls = []
@@ -187,7 +188,7 @@ describe('All of K2 on arrival; the view survives scope changes', () => {
     render(<WikiPage />)
     await waitFor(() => expect(h.indexCalls).toContainEqual({ project: '/w/alpha', scope: 'k2' }))
     expect(h.indexCalls).not.toContainEqual({ project: '/w/alpha', scope: undefined })
-    expect(pickerLabel()).toBe('Wiki workspace: All of K2')
+    expect(pickerLabel()).toBe(`Wiki workspace: All of ${PRODUCT_NAME}`)
     expect(document.querySelector('[data-wiki-all-k2]')).toBeNull()
     expect(screen.queryByRole('button', { name: 'All of K2' })).toBeNull()
     act(() => usePageViewStore.getState().closeWiki())

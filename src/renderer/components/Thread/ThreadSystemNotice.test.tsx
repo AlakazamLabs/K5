@@ -56,6 +56,7 @@ import {
   OPEN_TERMINAL_ACTION,
   resendAction,
 } from './systemNotice.fixtures'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const FEATURE = 'thread-system-notice-v1'
 
@@ -373,13 +374,13 @@ describe('not a system notice', () => {
     const { container } = draw(LOOKALIKE_AGENT_POST, { openTerminal: vi.fn() })
     expect(screen.queryByTestId('thread-system-notice')).toBeNull()
     const bubble = container.querySelector('[data-zen-bubble="agent"]')!
-    expect(bubble.textContent).toContain("K2: k2-dexter didn't take")
+    expect(bubble.textContent).toContain(`${PRODUCT_NAME}: k2-dexter didn't take`)
     expect(screen.queryByRole('button', { name: 'Send again' })).toBeNull()
   })
 
   it("an old daemon's notice (no stamp, no notice) stays the agent's bubble, words as sent", () => {
     const { container } = draw(OLD_DAEMON_NOTICE)
     expect(screen.queryByTestId('thread-system-notice')).toBeNull()
-    expect(container.querySelector('[data-zen-bubble="agent"]')!.textContent).toContain('K2: k2-dexter')
+    expect(container.querySelector('[data-zen-bubble="agent"]')!.textContent).toContain(`${PRODUCT_NAME}: k2-dexter`)
   })
 })

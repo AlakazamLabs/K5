@@ -45,6 +45,7 @@ import { SECTION_LABELS } from '../searchManifest'
 import { settingsNav } from '../Settings'
 import { readTicketOpenOn, initialTicketScope, ticketPrefOwner } from '@/lib/ticket-open-pref'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function serverSettings(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -200,7 +201,7 @@ describe('Settings → Tickets: server rules', () => {
     await loaded()
     await pick('Default assignee', 'julie')
     expect((await screen.findByTestId('tickets-settings-save-error')).textContent).toContain(
-      'Couldn’t save: K2 couldn’t reach this server. Nothing changed; try again.',
+      `Couldn’t save: ${PRODUCT_NAME} couldn’t reach this server. Nothing changed; try again.`,
     )
   })
 

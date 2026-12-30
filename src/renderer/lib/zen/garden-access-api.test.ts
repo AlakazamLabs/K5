@@ -15,6 +15,7 @@ import {
   parseLocalAgents,
   type GardenHistoryItem,
 } from './garden-access-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const AT = Date.UTC(2026, 9, 12, 12, 0, 0) / 1000
 const NOW = new Date(Date.UTC(2026, 9, 22, 12, 0, 0))
@@ -124,7 +125,7 @@ describe('history', () => {
     expect(gardenActorWords({ kind: 'shell', id: 'p', handle: 'billing', name: 'Billing', color: null })).toBe(
       'A terminal in Billing’s room',
     )
-    expect(gardenActorWords({ kind: 'disk', id: null, handle: null, name: null, color: null })).toBe('Outside K2')
+    expect(gardenActorWords({ kind: 'disk', id: null, handle: null, name: null, color: null })).toBe(`Outside ${PRODUCT_NAME}`)
     expect(gardenHistoryLine(item({ kind: 'access_added', actor: { kind: 'migration', id: null, handle: null, name: null, color: null }, detail: { name: 'ops-bot' } }))).toBe(
       'ops-bot was added automatically at upgrade',
     )

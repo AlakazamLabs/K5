@@ -47,7 +47,7 @@ import {
   type ConnectHost,
 } from './connect-host'
 import { LOGIN_404_K2DEV_MESSAGE } from '@/lib/login-url'
-import { BRAND_ID } from '@/lib/brand'
+import { BRAND_ID, PRODUCT_NAME } from '@/lib/brand'
 
 function makeHost(overrides?: Partial<ConnectHost>): ConnectHost {
   return {
@@ -143,7 +143,7 @@ describe('loginToHost — 404 verdict (D3)', () => {
     expect(r.ok).toBe(false)
     if (!r.ok) {
       expect(r.kind).toBe('not-found')
-      expect(r.reason).toBe('Server returned 404. It may not be a K2 server.')
+      expect(r.reason).toBe(`Server returned 404. It may not be a ${PRODUCT_NAME} server.`)
     }
   })
 })

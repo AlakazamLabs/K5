@@ -10,6 +10,7 @@ import { shellSample } from '@/lib/live-view/shared/samples'
 import { LiveShellView } from './LiveShellView'
 import { SCENE_SHELL } from '../scene/scene-shell'
 import { TIMELINE_SHELL } from '../timeline/timeline-shell'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }))
 afterEach(() => {
@@ -104,7 +105,7 @@ describe('notices', () => {
   it('a connection outranks an outside save; a dismissed save steps aside', () => {
     const src = mount('timeline', 'saves')
     act(() => src.player.step())
-    expect(screen.getByTestId('lv-notice').textContent).toContain('Saved outside K2: that save is now live.')
+    expect(screen.getByTestId('lv-notice').textContent).toContain(`Saved outside ${PRODUCT_NAME}: that save is now live.`)
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(screen.queryByTestId('lv-notice')).toBeNull()
   })

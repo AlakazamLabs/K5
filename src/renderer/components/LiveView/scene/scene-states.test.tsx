@@ -11,6 +11,7 @@ import { SampleSceneSource } from '@/lib/live-view/scene/sample-source'
 import { LiveShellView } from '../shell/LiveShellView'
 import { SCENE_SHELL } from './scene-shell'
 import { LiveEntrySwitchProvider, type LiveEntrySwitchValue } from '../LiveEntrySwitch'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 let src: SampleSceneSource | null = null
 afterEach(() => {
@@ -103,10 +104,10 @@ describe('the connection', () => {
 
 describe('the four outside saves', () => {
   it.each([
-    ['O1', 1, 'save:ingested', 'Saved outside K2 · now in the live file', ['Dismiss']],
-    ['O2', 1, 'save:kept_both', 'Saved outside K2: that save is now live.', ['Open the copy', 'History', 'Dismiss']],
-    ['O4', 1, 'save:declined', 'Saved outside K2, and the file can’t be live any more.', ['Open the saved file']],
-    ['O5', 1, 'save:missing', 'was moved or deleted outside K2.', ['Save it again']],
+    ['O1', 1, 'save:ingested', `Saved outside ${PRODUCT_NAME} · now in the live file`, ['Dismiss']],
+    ['O2', 1, 'save:kept_both', `Saved outside ${PRODUCT_NAME}: that save is now live.`, ['Open the copy', 'History', 'Dismiss']],
+    ['O4', 1, 'save:declined', `Saved outside ${PRODUCT_NAME}, and the file can’t be live any more.`, ['Open the saved file']],
+    ['O5', 1, 'save:missing', `was moved or deleted outside ${PRODUCT_NAME}.`, ['Save it again']],
   ])('%s: %s', (id, step, kind, words, acts) => {
     mount(id, step)
     expect(notice()?.getAttribute('data-kind')).toBe(kind)

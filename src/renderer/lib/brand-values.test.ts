@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, describe, expect, it } from 'vitest'
 import { BRAND_ID, CLI_ALIASES, CLI_NAME, COMPANY_NAME, CONTACT_EMAIL, LOGIN_NAME, PRODUCT_LOCKUP, PRODUCT_NAME, PUBLIC_SITE, RELEASE_REPO, SUPPORT_EMAIL } from './brand'
+import { ASKED_BRAND } from '@/test-utils/asked-brand'
 
 const ROOT = resolve(__dirname, '../../..')
 const SCRIPT = join(ROOT, 'scripts/brand-values.mjs')
@@ -108,16 +109,17 @@ const GOOD = [
 ].join('\n').replace('[package]', `${updateTable(TEST_KEY)}[package]`)
 
 describe('the renderer module', () => {
-  it('is what brand/k2 makes (run `node scripts/brand-values.mjs renderer` when this fails)', () => {
-    expect(run(['renderer', '--check'])).toContain('is current for k2')
+  // brand/k2, unless this run was asked to build another (K2_BRAND_DIR): never the module's own word for it.
+  it('is what the asked brand makes, brand/k2 by default (run `node scripts/brand-values.mjs renderer` when this fails)', () => {
+    expect(run(['renderer', '--check', '--brand', `brand/${ASKED_BRAND}`])).toContain(`is current for ${ASKED_BRAND}`)
   })
 
-  it('carries the default brand file\'s names, each from its own field', () => {
-    const file = join(ROOT, 'brand/k2/brand.toml')
-    expect(BRAND_ID).toBe('k2')
+  it('carries that brand file\'s names, each from its own field', () => {
+    const file = join(ROOT, `brand/${ASKED_BRAND}/brand.toml`)
+    expect(BRAND_ID).toBe(ASKED_BRAND)
     expect(PRODUCT_NAME).toBe(field(file, 'names', 'product'))
     expect(CLI_NAME).toBe(field(file, 'cli', 'name'))
-    expect(CLI_ALIASES).toEqual(['k2so'])
+    expect(CLI_ALIASES).toEqual(ASKED_BRAND === 'k5' ? ['k2', 'k2so'] : ['k2so'])
     expect(COMPANY_NAME).toBe(field(file, 'names', 'company'))
     expect(PRODUCT_LOCKUP).toBe(field(file, 'names', 'lockup'))
     expect(PUBLIC_SITE).toBe(field(file, 'links', 'site'))
@@ -289,9 +291,9 @@ describe('the packaging values', () => {
     expect(desktop).toContain(`Comment=${JSON.parse(run(['tauri'])).bundle.shortDescription}\n`)
   })
 
-  it('the app ships the CLI under the brand\'s command name and its aliases', () => {
+  it('the app ships the CLI under brand/k2\'s command name and its alias (brand/k5\'s bundle is pinned below)', () => {
     const conf = JSON.parse(readFileSync(join(ROOT, 'src-tauri/tauri.conf.json'), 'utf8'))
-    for (const name of [CLI_NAME, ...CLI_ALIASES]) expect(conf.bundle.resources, name).toContain(`../cli/${name}`)
+    for (const name of [field(join(ROOT, 'brand/k2/brand.toml'), 'cli', 'name'), 'k2so']) expect(conf.bundle.resources, name).toContain(`../cli/${name}`)
   })
 
   it('brand/k2\'s update feed is the release repo\'s, as k2-client builds it (APP_FEED_URL)', () => {
@@ -993,18 +995,19 @@ describe('the hosts and names a partner build shows: its own, never ours', () =>
     return m[1]
   }
 
-  it('brand/k2: the values the renderer spelled before, appended after the base exports', () => {
-    const brand = run(['renderer', '--print'])
+  it('brand/k2 (or our other brand, when this run builds it): the values the renderer spelled before, appended after the base exports', () => {
+    const brand = run(['renderer', '--print', '--brand', `brand/${ASKED_BRAND}`])
     expect(exported(brand, 'SERVER_AGENT_NAME')).toBe("'Kessel'")
     expect(exported(brand, 'TERMINAL_ENGINE_NAME')).toBe("'Kessel'")
     expect(exported(brand, 'REPO_URL')).toBe("'https://github.com/AlakazamLabs/K5'")
     expect(exported(brand, 'TERMS_URL')).toBe("''")
     expect(exported(brand, 'PRIVACY_URL')).toBe("''")
     const hosts = readFileSync(join(ROOT, 'src/renderer/lib/hosts.generated.ts'), 'utf8')
-    expect(exported(hosts, 'DASHBOARD_URL')).toBe("'https://k2.dev/dashboard'")
-    expect(exported(hosts, 'RELAY_HOST')).toBe("'relay.k2.dev'")
-    expect(exported(hosts, 'CONNECT_BASE')).toBe("'https://connect.k2.dev'")
-    expect(exported(hosts, 'PLATFORM_ZONES')).toBe("['k2.dev', 'k5.dev']")
+    const own = ASKED_BRAND === 'k5' ? ['k5.dev', 'k2.dev'] : ['k2.dev', 'k5.dev']
+    expect(exported(hosts, 'DASHBOARD_URL')).toBe(`'https://${own[0]}/dashboard'`)
+    expect(exported(hosts, 'RELAY_HOST')).toBe(`'relay.${own[0]}'`)
+    expect(exported(hosts, 'CONNECT_BASE')).toBe(`'https://connect.${own[0]}'`)
+    expect(exported(hosts, 'PLATFORM_ZONES')).toBe(`['${own[0]}', '${own[1]}']`)
     const k5Hosts = run(['hosts', '--print', '--brand', 'brand/k5'])
     expect(exported(k5Hosts, 'PLATFORM_ZONES')).toBe("['k5.dev', 'k2.dev']")
   })

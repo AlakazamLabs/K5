@@ -52,6 +52,7 @@ import {
   useLlmAccountsStore,
   watchLlmAccounts,
 } from '@/stores/llm-accounts'
+import { PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 const REMOTE: ConnectHost = {
   id: 'h-z3',
@@ -209,7 +210,7 @@ describe('LLM tokens store follows the window server', () => {
     await waitFor(() => expect(primaryEntry()?.error).not.toBeNull())
     expect(primaryEntry()?.doc).toBeNull()
     expect(primaryEntry()?.error).toBe(
-      'Z3 build runs a K2 older than 0.45.0, which has no LLM tokens. Update that server to manage its tokens here.',
+      `Z3 build runs a ${PRODUCT_NAME} older than 0.45.0, which has no LLM tokens. Update that server to manage its tokens here.`,
     )
   })
 
@@ -236,16 +237,16 @@ describe('LLM tokens store follows the window server', () => {
   it('this computer reads in lower case mid-sentence; a saved server keeps its name', () => {
     expect(serverInSentence(primaryScope())).toBe('this computer')
     expect(loadErrorText(primaryScope(), new Error('database is locked'))).toBe("Couldn't load LLM tokens from this computer: database is locked")
-    expect(loadErrorText(primaryScope(), new Error('route_unclassified'))).toMatch(/^This computer runs a K2 older than 0\.45\.0/)
+    expect(loadErrorText(primaryScope(), new Error('route_unclassified'))).toMatch(new RegExp(`^This computer runs a ${PRODUCT_NAME_PATTERN} older than 0\\.45\\.0`))
   })
 
   it('a role refusal and an old server read as sentences, not codes', () => {
     expect(errorText(new Error('role_required'))).toBe("Your login on this server isn't allowed to change LLM tokens.")
     expect(errorText(new Error('route_unclassified'))).toBe(
-      'This server runs a K2 older than 0.45.0, which has no LLM tokens.',
+      `This server runs a ${PRODUCT_NAME} older than 0.45.0, which has no LLM tokens.`,
     )
     expect(errorText(new Error('route not found: /cli/llm/accounts/switch'))).toBe(
-      'This server runs a K2 older than 0.45.0, which has no LLM tokens.',
+      `This server runs a ${PRODUCT_NAME} older than 0.45.0, which has no LLM tokens.`,
     )
   })
 })
@@ -302,7 +303,7 @@ describe('Tokens column follows the window server', () => {
     )
     act(() => switchTo(REMOTE))
     const err = await screen.findByTestId('llm-accounts-error')
-    expect(err.textContent).toContain('Z3 build runs a K2 older than 0.45.0')
+    expect(err.textContent).toContain(`Z3 build runs a ${PRODUCT_NAME} older than 0.45.0`)
     expect(screen.queryByTestId('llm-account-acc_local')).toBeNull()
     expect(screen.queryByTestId('llm-tool-claude')).toBeNull()
   })

@@ -16,6 +16,7 @@ import {
   type GrokHostSnapshot,
 } from './grokbots'
 import { homeAddress } from './home-address'
+import { PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 const ID = '0e5f5de8-7619-4ba4-9753-32c5470b2346'
 
@@ -144,7 +145,7 @@ describe('parsing', () => {
     const plain = parseGrokThread({ supported: true, messages: [] })
     expect(plain.addr).toBeNull()
     expect(plain.stale).toBe(false)
-    expect(grokStartText('Grok', 1_792_070_000_000)).toMatch(/^K2 started collecting Grok's messages here on .+\.$/)
+    expect(grokStartText('Grok', 1_792_070_000_000)).toMatch(new RegExp(`^${PRODUCT_NAME_PATTERN} started collecting Grok's messages here on .+\\.$`))
   })
 
   it('merges pages by seq, a later read replaces the line', () => {

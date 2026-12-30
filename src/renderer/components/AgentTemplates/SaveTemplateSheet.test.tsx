@@ -37,6 +37,7 @@ import { SAVE_ERROR_COPY, SAVE_UNSUPPORTED_TEXT } from '@/lib/agent-templates-ap
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { primaryScope } from '@/kessel/server-scope'
 import { resetAgentTemplatesForTests, useAgentTemplatesStore } from '@/stores/agent-templates'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -173,7 +174,7 @@ describe('SaveTemplateSheet', () => {
     const skip = screen.getByTestId('save-template-skip').textContent
     expect(skip).toContain('Skill')
     expect(skip).toContain('k2-cli')
-    expect(skip).toContain('K2 provides it')
+    expect(skip).toContain(`${PRODUCT_NAME} provides it`)
     expect(screen.getByTestId('save-template-review-head').textContent).toContain('Byrosita')
   })
 

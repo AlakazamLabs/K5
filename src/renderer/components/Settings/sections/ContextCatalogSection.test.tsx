@@ -29,6 +29,7 @@ vi.mock('@/lib/context-stack', async (importOriginal) => {
 import { ContextCatalogSection } from './ContextCatalogSection'
 import type { ContextCatalogEntry } from '@/lib/context-stack'
 import { createFailureNext, shortNameFrom, shortNameProblem } from './context-catalog-copy'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const user = (slug: string, label: string, extra: Partial<ContextCatalogEntry> = {}): ContextCatalogEntry => ({
   id: `user:${slug}`,
@@ -140,7 +141,7 @@ describe('ContextCatalogSection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create pack' }))
     const note = await screen.findByTestId('dialog-error')
     expect(note.textContent).toContain('Couldn’t create Manager.')
-    expect(note.textContent).toContain('K2 keeps this short name for its own packs.')
+    expect(note.textContent).toContain(`${PRODUCT_NAME} keeps this short name for its own packs.`)
     expect(note.textContent).toContain('The server said: reserved catalog id alias: user:manager.')
     expect(screen.getByTestId('new-pack-dialog')).toBeTruthy()
   })

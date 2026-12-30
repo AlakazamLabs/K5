@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import catalog from '@shared/cli-catalog.generated.json'
 import { K2_EXPLORER_INTRO, K2_NODE_BLURBS, K2_NOUN_GROUPS } from './k2Nouns'
+import { CLI_NAME } from '@/lib/brand'
 
 const items = K2_NOUN_GROUPS.flatMap((g) => g.items)
 
 describe('K2 noun families (Help explorer)', () => {
   it('intro talks about K2 nouns, never K2SO', () => {
-    expect(K2_EXPLORER_INTRO).toContain('k2 <noun>')
+    expect(K2_EXPLORER_INTRO).toContain(`${CLI_NAME} <noun>`)
     expect(K2_EXPLORER_INTRO.toLowerCase()).not.toContain('k2so')
   })
 
@@ -57,11 +58,11 @@ describe('K2 noun families (Help explorer)', () => {
     expect(items.flatMap((i) => [i.noun, ...(i.also ?? []), ...(i.leftover ?? [])])).not.toContain('checkin')
   })
 
-  it('examples use k2, never k2so; blurbs never say k2so', () => {
+  it('examples use this build\'s command, never k2so; blurbs never say k2so', () => {
     const examples = items.map((i) => i.example).filter((e): e is string => Boolean(e))
     expect(examples.length).toBeGreaterThan(30)
     for (const example of examples) {
-      expect([example, example.startsWith('k2 ')]).toEqual([example, true])
+      expect([example, example.startsWith(`${CLI_NAME} `)]).toEqual([example, true])
       expect(example.toLowerCase()).not.toContain('k2so')
     }
     for (const group of K2_NOUN_GROUPS) {

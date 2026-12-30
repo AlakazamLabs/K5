@@ -51,6 +51,7 @@ import {
 import { desktopDataFromSerializedBrowser, desktopTabTitle, isServerDesktop, sameDesktop, serializeDesktopItem } from './desktop-serialize'
 import { cardFor, openDesktopIsForMe, readDesktopList, startRefusalText, STATE_CARDS, tabState, type DesktopStatus } from './desktop-state'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const REPO = join(__dirname, '../../../..')
 
@@ -168,7 +169,7 @@ describe('virtual desktop wire (contract-virtual-desktop-wire-v1)', () => {
     const refusal = (code: string, hint: string, extra: Record<string, unknown> = {}): DaemonHttpError =>
       new DaemonHttpError(hint, 409, code, { code, hint }, { ok: false, error: { code, hint }, ...extra })
     expect(startRefusalText(refusal('low_memory', 'Only 600 MB of memory is free; a desktop needs 1 GB.'))).toBe('Only 600 MB of memory is free; a desktop needs 1 GB.')
-    expect(startRefusalText(refusal('low_memory', ''))).toBe('This server is low on memory, so K2 didn’t start a desktop.')
+    expect(startRefusalText(refusal('low_memory', ''))).toBe(`This server is low on memory, so ${PRODUCT_NAME} didn’t start a desktop.`)
     expect(startRefusalText(refusal('owner_or_admin', ''))).toBe('Starting a desktop is for Owners and Admins.')
     expect(startRefusalText(refusal('linux_only', ''))).toBe('Linux servers only.')
     expect(startRefusalText(refusal('desktop_gone', ''))).toBe('This desktop no longer exists.')
@@ -179,7 +180,7 @@ describe('virtual desktop wire (contract-virtual-desktop-wire-v1)', () => {
     expect(startRefusalText(refusal('setup_failed', '', { manual: 'sudo apt-get install xvfb' }))).toBe(
       'Installing the desktop packages failed. To install them by hand: sudo apt-get install xvfb',
     )
-    expect(startRefusalText(new Error(''))).toBe('K2 couldn’t do that.')
+    expect(startRefusalText(new Error(''))).toBe(`${PRODUCT_NAME} couldn’t do that.`)
   })
 })
 

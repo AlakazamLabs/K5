@@ -58,6 +58,7 @@ vi.mock('@/components/Presence/PresenceKickButton', () => ({ fetchViewerRole: vi
 
 import { AppsResourcesSection } from './AppsResourcesSection'
 import { biggestRows, parseClean, parseUsage, sizeLabel, sparkPoints } from './app-resources-api'
+import { PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 const GIB = 1073741824
 
@@ -157,7 +158,7 @@ describe('AppsResourcesSection', () => {
     expect(screen.queryByTestId('box-usage-row-service-plans-desk-api')).toBeNull()
     expect(screen.getByTestId('box-usage-row-owner-agent-acme').textContent).toContain('agent-acme')
     expect(screen.getByTestId('box-usage-row-owner-agent-acme').textContent).not.toContain('::')
-    expect(screen.getByText(/K2 clears 2.6 GB of old starter copies/)).not.toBeNull()
+    expect(screen.getByText(new RegExp(`${PRODUCT_NAME_PATTERN} clears 2.6 GB of old starter copies`))).not.toBeNull()
     await waitFor(() => expect(screen.getByTestId('box-trend-CPU').textContent).toContain('2.25 of 8 cores'))
     expect(screen.getByTestId('box-trend-RAM').querySelector('polyline')).not.toBeNull()
     expect(screen.getByTestId('box-budgets').textContent).toContain('jobs peaked at 1.6 GB of its 2.1 GB memory')
@@ -171,7 +172,7 @@ describe('AppsResourcesSection', () => {
     fireEvent.click(await screen.findByTestId('box-clean-plan'))
     const list = await screen.findByTestId('box-clean-plan-list')
     expect(h.posts).toEqual([{ route: 'app/resources/clean', body: { dryRun: true } }])
-    expect(list.textContent).toContain('K2 can free about 2.7 GB')
+    expect(list.textContent).toContain(`${PRODUCT_NAME} can free about 2.7 GB`)
     expect(list.textContent).toContain('Unused starter copy')
     expect(list.textContent).toContain('Never touched: App data')
     await waitFor(() => expect(screen.getByTestId('box-clean-now')).not.toBeNull())

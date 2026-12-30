@@ -80,6 +80,7 @@ import {
 } from '@/lib/local-health'
 import { gridDialBackoffRemainingMs, noteGridDialFailure, resetGridDialQueueForTests } from '@/lib/grid-dial-queue'
 import { GETTING_READY_TEXT } from '@/lib/getting-ready'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const B_KEY = 'b.k2.dev'
 const B: ConnectHost = {
@@ -190,7 +191,7 @@ describe('a slow local server shows the light note, never the blocking overlay (
     // The first probe waits out its 2 s budget, then the note shows.
     const note = await screen.findByTestId('local-health-note', undefined, { timeout: 4_000 })
     expect(note.getAttribute('data-local-health')).toBe('busy')
-    expect(note.textContent).toContain('This computer’s K2 server is busy. Reconnecting…')
+    expect(note.textContent).toContain(`This computer’s ${PRODUCT_NAME} server is busy. Reconnecting…`)
     // Non-blocking: it passes input through, and the app is still there.
     expect(note.style.pointerEvents).toBe('none')
     expect(screen.queryByText('Connecting…')).toBeNull()
@@ -216,7 +217,7 @@ describe('a slow local first connect (a reload while the server is busy)', () =>
     h.localBoot = 'hang'
     render(<ConnectionGate />)
     await screen.findByText(
-      'This computer’s K2 server is busy. Waiting for it to answer…',
+      `This computer’s ${PRODUCT_NAME} server is busy. Waiting for it to answer…`,
       undefined,
       { timeout: 4_000 },
     )

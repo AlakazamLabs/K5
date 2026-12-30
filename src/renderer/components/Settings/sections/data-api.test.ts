@@ -33,6 +33,7 @@ import {
   liveStateWord,
   type SqlDatabase,
 } from './data-api'
+import { CLI_NAME } from '@/lib/brand'
 
 const post = vi.mocked(daemonCliPost)
 
@@ -103,7 +104,7 @@ describe('data-api helpers', () => {
     expect(blob).not.toContain('superuser')
     expect(SAMPLE_STATUS.supported).toBe(false)
     expect(SAMPLE_STATUS.port).toBe(5432)
-    expect(SAMPLE_STATUS.publishHint).toContain('k2 publish subdomain')
+    expect(SAMPLE_STATUS.publishHint).toContain(`${CLI_NAME} publish subdomain`)
     expect(blob).not.toContain('static ip')
   })
 

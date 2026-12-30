@@ -19,6 +19,7 @@ import {
   type ZenCustomStoreDeps,
   type ZenStoreError,
 } from './zen-custom-store'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Any = any
@@ -76,7 +77,7 @@ describe('the store: a snapshot read always gets an answer', () => {
     await vi.advanceTimersByTimeAsync(DEADLINE - 1)
     expect(outcome).toBe('pending')
     await vi.advanceTimersByTimeAsync(1)
-    expect(outcome).toEqual({ code: 'unreachable', message: 'no answer from K2 in 20 s' })
+    expect(outcome).toEqual({ code: 'unreachable', message: `no answer from ${PRODUCT_NAME} in 20 s` })
     // The request itself is given up at the same deadline (an aborted fetch).
     expect(d.calls).toEqual([{ verb: 'compute.nodes', opts: { timeoutMs: DEADLINE } }])
   })
@@ -187,7 +188,9 @@ describe('k2:canvas@1 Compute load on the store', () => {
 
     // The first read never comes back: the tile says so at the deadline...
     await vi.advanceTimersByTimeAsync(DEADLINE)
-    expect(doc.querySelector('.cv-tile-note').textContent).toBe('K2 didn’t read the nodes (unreachable: no answer from K2 in 20 s).')
+    // The widget's own words are read here as its file has them (the server writes this build's name into
+    // them); the reason in brackets is the store's.
+    expect(doc.querySelector('.cv-tile-note').textContent).toBe(`K2 didn’t read the nodes (unreachable: no answer from ${PRODUCT_NAME} in 20 s).`)
     // ...and reads again 30 s later, drawing what the nodes are now.
     await vi.advanceTimersByTimeAsync(30_000)
     expect(d.calls).toHaveLength(2)

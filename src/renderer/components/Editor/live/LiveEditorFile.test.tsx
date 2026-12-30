@@ -31,6 +31,7 @@ import type { ServerScope } from '@/kessel/server-scope'
 import type { TappedWelcome } from '@/lib/editor/live/transport-tap'
 import { RoomProvider } from '@/components/Room/RoomContext'
 import { LiveEditorFile } from './LiveEditorFile'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const openFileAsTab = vi.fn()
 
@@ -143,7 +144,7 @@ describe('disconnected', () => {
     act(() => t.end({ reason: 'network', retry: true }))
     const bar = await screen.findByTestId('ed-save-notice')
     expect(bar.getAttribute('data-kind')).toBe('live:connection:reconnecting')
-    expect(bar.textContent).toContain('Connection lost; K2 keeps trying.')
+    expect(bar.textContent).toContain(`Connection lost; ${PRODUCT_NAME} keeps trying.`)
     expect(screen.getByTestId('editor-tab').hasAttribute('data-offline')).toBe(true)
     expect(screen.getByTestId('lv-state').textContent).toBe('Reconnecting')
     expect(screen.getByTestId('ed-live-tab-count').hasAttribute('data-stale')).toBe(true)
@@ -164,11 +165,11 @@ describe('an outside save merged in', () => {
     await open(t)
     act(() => t.push({ type: 'outside_save', at_ms: 5, doc: 'd', outcome: 'ingested', rev: 41 }))
     const bar = await screen.findByTestId('ed-save-notice')
-    expect(bar.textContent).toContain('Saved outside K2. Its changes are merged in.')
+    expect(bar.textContent).toContain(`Saved outside ${PRODUCT_NAME}. Its changes are merged in.`)
     await waitFor(() => expect(status()).toContain('Merged · All changes saved'))
     fireEvent.click(within(bar).getByText('Use their version'))
     await waitFor(() => expect(post).toHaveBeenCalledWith(byThis, 'docs/use-theirs', { path: '/w/README.md', rev: 41 }))
-    await waitFor(() => expect(screen.getByTestId('ed-save-notice').textContent).toContain('Using the version saved outside K2.'))
+    await waitFor(() => expect(screen.getByTestId('ed-save-notice').textContent).toContain(`Using the version saved outside ${PRODUCT_NAME}.`))
     expect(within(screen.getByTestId('ed-save-notice')).getByText('Undo')).toBeTruthy()
   })
 
@@ -180,7 +181,7 @@ describe('an outside save merged in', () => {
     await open(t)
     act(() => t.push({ type: 'outside_save', at_ms: 5, doc: 'd', outcome: 'ingested', rev: 41 }))
     fireEvent.click(within(await screen.findByTestId('ed-save-notice')).getByText('Use their version'))
-    await waitFor(() => expect(screen.getByTestId('ed-save-notice').textContent).toContain('K2 no longer has the text of that save.'))
+    await waitFor(() => expect(screen.getByTestId('ed-save-notice').textContent).toContain(`${PRODUCT_NAME} no longer has the text of that save.`))
   })
 
   it('missing: Save it again writes the live text as a new file', async () => {
@@ -188,7 +189,7 @@ describe('an outside save merged in', () => {
     await open(t)
     act(() => t.push({ type: 'outside_save', at_ms: 6, doc: 'd', outcome: 'missing' }))
     const bar = await screen.findByTestId('ed-save-notice')
-    expect(bar.textContent).toContain('README.md was deleted or moved outside K2.')
+    expect(bar.textContent).toContain(`README.md was deleted or moved outside ${PRODUCT_NAME}.`)
     await waitFor(() => expect(status()).toContain('Not saved: the file was deleted or moved'))
     fireEvent.click(within(bar).getByText('Save it again'))
     await waitFor(() => expect(post).toHaveBeenCalledWith(byThis, 'fs/write-file', { path: '/w/README.md', content: DOC, expect: 'absent' }))

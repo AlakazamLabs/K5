@@ -28,8 +28,9 @@ import { renderInPrimaryRoom } from '@/test-utils/primary-room'
 import { LOCAL_HOME_HOST } from '@/lib/host-key'
 import { noteServerVersion } from '@/kessel/server-scope'
 import { FileViewerPane, type FileViewerHandle } from './FileViewerPane'
+import { PRODUCT_NAME } from '@/lib/brand'
 
-const CARD = 'This is a Board file. Update K2 to open it.'
+const CARD = `This is a Board file. Update ${PRODUCT_NAME} to open it.`
 const allCalls = (): string[] => [...daemonCliGet.mock.calls, ...daemonCliPost.mock.calls].map(([, route]) => String(route))
 
 beforeEach(() => {

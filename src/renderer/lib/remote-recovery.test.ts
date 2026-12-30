@@ -17,6 +17,7 @@ import {
   RECOVERY_HEALTH_POLL_MS,
   RECOVERY_RECONNECT_MAX_MS,
 } from './remote-recovery'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 describe('deriveRecovery — boot state dominates', () => {
   it('unreachable host → reconnecting (no boot phase), REGARDLESS of auth', () => {
@@ -123,7 +124,7 @@ describe('recoveryStatusText — the shared user-facing copy', () => {
 
   it('wedged says the connection is stuck and asks for an app restart (0.40.48)', () => {
     expect(recoveryStatusText('rpm', { kind: 'wedged' })).toBe(
-      'Connection to rpm is stuck at the system network layer. Restart K2 to clear it.',
+      `Connection to rpm is stuck at the system network layer. Restart ${PRODUCT_NAME} to clear it.`,
     )
   })
 })

@@ -12,6 +12,7 @@ import type { CallPerson } from '@/lib/voice/video-labels'
 import { createVideoController } from '@/stores/video-core'
 import VideoStage, { STAGE_INSET, gridColumns, gridRows, stageTileWidth } from './VideoStage'
 import { CameraPicker, ScreenPicker, VideoCallButtons, VideoNoticeLine } from './VideoControls'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const people: CallPerson[] = [
   { memberId: 'me', isSelf: true, user: 'You', speaking: false, muted: false },
@@ -454,7 +455,7 @@ describe('the controls', () => {
     s.engine.devices = async () => ({ cameras: [{ id: 'cam:1', label: 'Acme HD Camera', facing: null, isDefault: true }], camera: null, permission: { camera: 'denied', screen: 'granted' } })
     render(<Controls s={s} />)
     await ready(s)
-    await waitFor(() => expect(screen.getByTestId('video-notice').textContent).toBe("K2 isn't allowed to use your camera. Open privacy settings"))
+    await waitFor(() => expect(screen.getByTestId('video-notice').textContent).toBe(`${PRODUCT_NAME} isn't allowed to use your camera. Open privacy settings`))
   })
 
   it('picks a camera beside the audio devices', async () => {
@@ -478,7 +479,7 @@ describe('the controls', () => {
       s.ctl.setActive({ enabled: true, inCall: true })
       await new Promise((r) => setTimeout(r, 0))
     })
-    expect((await screen.findByTestId('video-unavailable')).textContent).toBe("Video isn't in this version of K2 yet.")
+    expect((await screen.findByTestId('video-unavailable')).textContent).toBe(`Video isn't in this version of ${PRODUCT_NAME} yet.`)
     expect(screen.queryByTestId('video-camera')).toBeNull()
   })
 })

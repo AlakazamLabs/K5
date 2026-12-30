@@ -21,6 +21,7 @@ import { useTerminalSettingsStore } from '@/stores/terminal-settings'
 import { getStyle } from '@/styles.generated'
 import { STYLES_MANIFEST, STYLES_SPLIT_MIN_PX, StylesSection } from './StylesSection'
 import { SECTION_LABELS, searchManifest } from '../searchManifest'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 afterEach(() => {
   cleanup()
@@ -359,7 +360,7 @@ describe('Reset to defaults', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reset to defaults' }))
     await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1))
     expect(confirm).toHaveBeenCalledWith({
-      title: 'Put Themes back to how K2 ships?',
+      title: `Put Themes back to how ${PRODUCT_NAME} ships?`,
       message: 'Your look, light and dark, palettes and accent colours go back to the defaults on this computer.',
       confirmLabel: 'Reset',
     })

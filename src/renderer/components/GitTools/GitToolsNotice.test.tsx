@@ -17,6 +17,7 @@ vi.mock('@/lib/git-tools', async (orig) => ({
 }))
 
 import { GIT_TOOLS_POLL_MS, GitToolsBanner, GitToolsRow } from './GitToolsNotice'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const MAC_HOW_TO = [
   'touch /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress',
@@ -87,7 +88,7 @@ describe('GitToolsRow (Settings → General)', () => {
     expect(screen.getByTestId('git-tools-state').textContent).toBe("Installing Apple's command line tools…")
     expect(screen.queryByTestId('git-tools-install')).toBeNull()
     expect(screen.getByTestId('git-tools-installer-hint').textContent).toBe(
-      "Apple's installer is open (it can be behind the K2 window; look for it in the Dock). Click Install, not Get Xcode (that opens the App Store for the full Xcode), agree to Apple's licence, then wait for the download (about 5–15 min).",
+      `Apple's installer is open (it can be behind the ${PRODUCT_NAME} window; look for it in the Dock). Click Install, not Get Xcode (that opens the App Store for the full Xcode), agree to Apple's licence, then wait for the download (about 5–15 min).`,
     )
   })
 
@@ -193,7 +194,7 @@ describe('GitToolsBanner (Add workspace)', () => {
     render(<GitToolsBanner />)
     await settle()
     const banner = screen.getByTestId('git-tools-banner')
-    expect(banner.textContent).toContain("git isn't installed on this Mac yet. K2 adds the workspace now")
+    expect(banner.textContent).toContain(`git isn't installed on this Mac yet. ${PRODUCT_NAME} adds the workspace now`)
     expect(banner.textContent).toContain("Xcode isn't needed")
     expect(screen.getByTestId('git-tools-install')).toBeTruthy()
   })
@@ -203,7 +204,7 @@ describe('GitToolsBanner (Add workspace)', () => {
     render(<GitToolsBanner />)
     await settle()
     const hint = screen.getByTestId('git-tools-installer-hint').textContent ?? ''
-    expect(hint).toContain('it can be behind the K2 window')
+    expect(hint).toContain(`it can be behind the ${PRODUCT_NAME} window`)
     expect(hint).toContain('Click Install, not Get Xcode (that opens the App Store for the full Xcode)')
     expect(hint).toContain("agree to Apple's licence")
     expect(hint).toContain('about 5–15 min')

@@ -8,6 +8,7 @@ import { EMPTY, OPEN } from './scenarios'
 import { simulate } from './sim'
 import { stageCard } from './stage-card'
 import { CTX } from './world'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const empty = EMPTY.find((s) => s.id === 'empty')!
 const errors = EMPTY.find((s) => s.id === 'errors')!
@@ -45,7 +46,7 @@ describe('the monitor with no edit to show', () => {
     expect(c).toEqual({
       kind: 'declined',
       title: 'This file holds 3 timelines',
-      line: 'K2 watches one timeline per file live. You can still open the saved file.',
+      line: `${PRODUCT_NAME} watches one timeline per file live. You can still open the saved file.`,
       actions: [
         { id: 'open-saved-file', label: 'Open the saved file', primary: true },
         { id: 'ask', label: 'Ask Atlas' },

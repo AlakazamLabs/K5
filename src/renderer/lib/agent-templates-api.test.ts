@@ -34,6 +34,7 @@ import {
 } from './agent-templates-api'
 import { DaemonHttpError } from './daemon-http-error'
 import { primaryScope } from '@/kessel/server-scope'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function t(id: string, over: Partial<TemplateSummary> = {}): TemplateSummary {
   return { id, version: 1, name: id, summary: '', kind: 'agent', aliases: [], author: 'K2', origin: 'builtin', hash: '', ...over }
@@ -131,7 +132,7 @@ describe('hire errors', () => {
     expect(hireErrorView(new DaemonHttpError('x', 409, 'folder_exists')).folderProblem).toBe(true)
     expect(hireErrorView(new DaemonHttpError('x', 409, 'template_conflict')).folderProblem).toBe(true)
     expect(hireErrorView(new DaemonHttpError('mkdir: Permission denied', 500, 'internal')).folderProblem).toBe(true)
-    expect(hireErrorView(new DaemonHttpError('nope', 400, 'usage')).text).toBe('K2 couldn’t make the agent.')
+    expect(hireErrorView(new DaemonHttpError('nope', 400, 'usage')).text).toBe(`${PRODUCT_NAME} couldn’t make the agent.`)
     expect(hireErrorView(new DaemonHttpError('route not found', 404, null)).text).toBe(CREATE_UNSUPPORTED_TEXT)
   })
 })

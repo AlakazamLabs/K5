@@ -17,6 +17,7 @@ import { PanelSection } from './PanelSection'
 import { SayBar } from './SayBar'
 import { StateChip } from './StateChip'
 import { WatchingList } from './WatchingList'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 afterEach(() => cleanup())
 
@@ -249,7 +250,7 @@ describe('NoticeBar', () => {
     const save = { outcome: 'kept_both' as const, rev: 3, kept: 2, copy: { name: 'c.otio', path: '/ws/c.otio', doc: 'doc-9' } }
     render(<NoticeBar notice={{ kind: 'outside_save', save }} ctx={ctx} onAction={onAction} />)
     const bar = screen.getByRole('alert')
-    expect(bar.textContent).toContain('Saved outside K2: that save is now live.')
+    expect(bar.textContent).toContain(`Saved outside ${PRODUCT_NAME}: that save is now live.`)
     fireEvent.click(within(bar).getByRole('button', { name: 'Open the copy' }))
     expect(onAction).toHaveBeenCalledWith('open-copy', { kind: 'outside_save', save })
     fireEvent.click(within(bar).getByRole('button', { name: 'Dismiss' }))
@@ -258,9 +259,9 @@ describe('NoticeBar', () => {
 
   it('each outcome says its own words with its own next step', () => {
     const cases = [
-      [{ outcome: 'ingested', rev: 2 }, 'status', 'Saved outside K2 · now in the live file', ['Dismiss']],
-      [{ outcome: 'declined', code: 'x', message: 'Not a timeline.' }, 'alert', 'Saved outside K2, and the file can’t be live any more.', ['Open the saved file']],
-      [{ outcome: 'missing' }, 'alert', 'rough-cut was moved or deleted outside K2.', ['Save it again']],
+      [{ outcome: 'ingested', rev: 2 }, 'status', `Saved outside ${PRODUCT_NAME} · now in the live file`, ['Dismiss']],
+      [{ outcome: 'declined', code: 'x', message: 'Not a timeline.' }, 'alert', `Saved outside ${PRODUCT_NAME}, and the file can’t be live any more.`, ['Open the saved file']],
+      [{ outcome: 'missing' }, 'alert', `rough-cut was moved or deleted outside ${PRODUCT_NAME}.`, ['Save it again']],
     ] as const
     for (const [save, role, title, actions] of cases) {
       const { unmount } = render(<NoticeBar notice={{ kind: 'outside_save', save: save as never }} ctx={ctx} onAction={() => {}} />)

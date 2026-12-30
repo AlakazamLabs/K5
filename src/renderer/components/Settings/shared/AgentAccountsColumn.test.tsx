@@ -40,6 +40,7 @@ import { AGENTS_MANIFEST } from '../sections/AgentsSection'
 import { LLM_TOKENS_MANIFEST, LlmTokensSection } from '../sections/LlmTokensSection'
 import { useLlmSignInRequestStore } from '@/stores/llm-sign-in-request'
 import { CHOOSE_TOOL_COPY, noSignInHereText } from './LlmLoginSheet'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function account(over: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -225,8 +226,8 @@ describe('Tokens column', () => {
     })
     await renderColumn()
     const chip = screen.getByTestId('llm-outside-acc_outside')
-    expect(chip.textContent).toBe('Added outside K2')
-    expect(chip.getAttribute('title')).toContain('outside K2')
+    expect(chip.textContent).toBe(`Added outside ${PRODUCT_NAME}`)
+    expect(chip.getAttribute('title')).toContain(`outside ${PRODUCT_NAME}`)
     expect(screen.queryByTestId('llm-outside-acc_work')).toBeNull()
     expect(screen.queryByTestId('llm-outside-acc_home')).toBeNull()
   })
@@ -261,7 +262,7 @@ describe('Tokens column', () => {
     expect(dialog.textContent).toContain('To: Claude · home')
     confirmIn('llm-switch-confirm', 'Make default')
     await waitFor(() => expect(h.daemonCliPost).toHaveBeenCalledWith('llm/accounts/switch', { id: 'acc_home' }))
-    expect(document.body.textContent).toContain('K2 never switches on its own')
+    expect(document.body.textContent).toContain(`${PRODUCT_NAME} never switches on its own`)
   })
 
   it('Remove is in the row menu, asks first (quiet, destructive), then posts remove; it is off on the server default', async () => {
@@ -274,7 +275,7 @@ describe('Tokens column', () => {
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
     fireEvent.click(menuItem('home', 'Remove'))
     const dialog = screen.getByRole('dialog', { name: 'Remove “home”?' })
-    expect(dialog.textContent).toContain('K2 stops using this Claude subscription on this server.')
+    expect(dialog.textContent).toContain(`${PRODUCT_NAME} stops using this Claude subscription on this server.`)
     expect(within(dialog).getByRole('button', { name: 'Remove' }).className).toContain('bg-[var(--color-danger-muted)]')
     expect(h.daemonCliPost).not.toHaveBeenCalledWith('llm/accounts/remove', expect.anything())
     confirmIn('llm-remove-confirm', 'Remove')
@@ -538,7 +539,7 @@ describe('Workspace/chat tokens and API tokens', () => {
     fireEvent.change(screen.getByLabelText('API token'), { target: { value: 'short key' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add API token' }))
     const alert = await screen.findByTestId('dialog-error')
-    expect(alert.textContent).toContain('K2 couldn’t add the API token.')
+    expect(alert.textContent).toContain(`${PRODUCT_NAME} couldn’t add the API token.`)
     expect(alert.textContent).toContain('8–512 characters')
     expect((screen.getByLabelText('API token') as HTMLInputElement).value).toBe('')
   })
@@ -578,7 +579,7 @@ describe('Sign-in sheet', () => {
     act(() => useLlmSignInRequestStore.getState().request({ tool: 'codex', toolLabel: 'Codex' }))
     await renderColumn()
     const sheet = await screen.findByRole('dialog', { name: 'Add a token' })
-    expect(within(sheet).getByText('Codex runs its own sign-in on the server. K2 never sees your password.')).toBeTruthy()
+    expect(within(sheet).getByText(`Codex runs its own sign-in on the server. ${PRODUCT_NAME} never sees your password.`)).toBeTruthy()
     expect(useLlmSignInRequestStore.getState().pending).toBeNull()
   })
 
@@ -597,7 +598,7 @@ describe('Sign-in sheet', () => {
     expect(h.daemonCliPost).not.toHaveBeenCalledWith('llm/accounts/add', expect.anything())
     // Picking one opens that tool's own form.
     fireEvent.click(radios[1])
-    expect(within(sheet).getByText('Codex runs its own sign-in on the server. K2 never sees your password.')).toBeTruthy()
+    expect(within(sheet).getByText(`Codex runs its own sign-in on the server. ${PRODUCT_NAME} never sees your password.`)).toBeTruthy()
   })
 
   it('a request for Gemini keeps Gemini: its API token form, never Claude’s sign-in', async () => {

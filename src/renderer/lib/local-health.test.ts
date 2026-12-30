@@ -16,6 +16,7 @@ import {
   startLocalHealthWatch,
   type LocalProbeOutcome,
 } from './local-health'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 /** A scripted probe: each call parks until the test answers it. */
 function scriptedProbe() {
@@ -86,7 +87,7 @@ describe('local health (0.46.18)', () => {
     await flush()
     expect(localHealthStore.getState().health.kind).toBe('busy')
     expect(localHealthText(localHealthStore.getState().health)).toBe(
-      'This computer’s K2 server is busy. Reconnecting…',
+      `This computer’s ${PRODUCT_NAME} server is busy. Reconnecting…`,
     )
     expect(p.calls[1]!.timeoutMs).toBe(LOCAL_PROBE_TIMEOUTS_MS[1])
 
@@ -127,7 +128,7 @@ describe('local health (0.46.18)', () => {
     await flush()
     expect(localHealthStore.getState().health.kind).toBe('unreachable')
     expect(localHealthText(localHealthStore.getState().health)).toBe(
-      'Can’t reach this computer’s K2 server. Reconnecting…',
+      `Can’t reach this computer’s ${PRODUCT_NAME} server. Reconnecting…`,
     )
   })
 

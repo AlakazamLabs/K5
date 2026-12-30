@@ -49,6 +49,7 @@ import {
   type ZenNews,
 } from './zen-sync'
 import { fetchZenPage } from './zen-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const SYNC_ANSWER = {
   ok: true,
@@ -211,7 +212,7 @@ describe('the What’s new side card rule (GS42, GS43)', () => {
     expect(zenNewsCardText(update)).toEqual({
       title: 'Garden 1 has a fresh look',
       lead: null,
-      body: 'It syncs with K2’s default, so it got this release’s improvements.',
+      body: `It syncs with ${PRODUCT_NAME}’s default, so it got this release’s improvements.`,
       button: 'Keep my previous look',
     })
     const noPrev = { ...update, keepPrevious: false } as typeof update

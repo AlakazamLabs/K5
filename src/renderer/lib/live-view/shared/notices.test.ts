@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { noticeView, pickNotice, type LiveNotice } from './notices'
 import { liveTabState, stateChip } from './state'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const ctx = { fileName: 'rough-cut', kept: 'who’s watching, the changes and your playhead' }
 const ids = (n: LiveNotice): string[] => noticeView(n, ctx).actions.map((a) => a.id)
@@ -13,7 +14,7 @@ const labels = (n: LiveNotice): string[] => noticeView(n, ctx).actions.map((a) =
 describe('outside saves', () => {
   it('taken in', () => {
     const v = noticeView({ kind: 'outside_save', save: { outcome: 'ingested', rev: 31 } }, ctx)
-    expect(v).toMatchObject({ tone: 'info', role: 'status', title: 'Saved outside K2 · now in the live file' })
+    expect(v).toMatchObject({ tone: 'info', role: 'status', title: `Saved outside ${PRODUCT_NAME} · now in the live file` })
     expect(v.line).toBe('The changes show as an outside change.')
     expect(labels({ kind: 'outside_save', save: { outcome: 'ingested', rev: 31 } })).toEqual(['Dismiss'])
   })
@@ -21,7 +22,7 @@ describe('outside saves', () => {
   it('kept both: open the copy (by its doc when the host gives one, else its path), History, Dismiss', () => {
     const save = { outcome: 'kept_both' as const, rev: 32, kept: 30, copy: { name: 'rough-cut (conflict Atlas).otio', path: '/ws/edits/rough-cut (conflict Atlas).otio' } }
     const v = noticeView({ kind: 'outside_save', save }, ctx)
-    expect(v).toMatchObject({ tone: 'warn', role: 'alert', title: 'Saved outside K2: that save is now live.', line: 'What was live before is kept as a copy.' })
+    expect(v).toMatchObject({ tone: 'warn', role: 'alert', title: `Saved outside ${PRODUCT_NAME}: that save is now live.`, line: 'What was live before is kept as a copy.' })
     expect(v.actions.map((a) => [a.id, a.label, !!a.primary])).toEqual([
       ['open-copy', 'Open the copy', true],
       ['history', 'History', false],
@@ -36,15 +37,15 @@ describe('outside saves', () => {
 
   it('declined: edits pause, and the saved file is the next step', () => {
     const v = noticeView({ kind: 'outside_save', save: { outcome: 'declined', code: 'not_a_timeline', message: 'The save isn’t a timeline K2 can read.' } }, ctx)
-    expect(v).toMatchObject({ tone: 'bad', role: 'alert', title: 'Saved outside K2, and the file can’t be live any more.' })
+    expect(v).toMatchObject({ tone: 'bad', role: 'alert', title: `Saved outside ${PRODUCT_NAME}, and the file can’t be live any more.` })
     expect(v.line).toBe('The save isn’t a timeline K2 can read. Edits are paused.')
     expect(ids({ kind: 'outside_save', save: { outcome: 'declined', code: 'x', message: '' } })).toEqual(['open-saved-file'])
-    expect(noticeView({ kind: 'outside_save', save: { outcome: 'declined', code: 'x', message: '' } }, ctx).line).toBe('K2 can’t watch this save live. Edits are paused.')
+    expect(noticeView({ kind: 'outside_save', save: { outcome: 'declined', code: 'x', message: '' } }, ctx).line).toBe(`${PRODUCT_NAME} can’t watch this save live. Edits are paused.`)
   })
 
   it('missing: the live version is kept, save it again', () => {
     const v = noticeView({ kind: 'outside_save', save: { outcome: 'missing' } }, ctx)
-    expect(v).toMatchObject({ tone: 'warn', role: 'alert', title: 'rough-cut was moved or deleted outside K2.', line: 'The live version is kept. Save it again to keep working on it.' })
+    expect(v).toMatchObject({ tone: 'warn', role: 'alert', title: `rough-cut was moved or deleted outside ${PRODUCT_NAME}.`, line: 'The live version is kept. Save it again to keep working on it.' })
     expect(labels({ kind: 'outside_save', save: { outcome: 'missing' } })).toEqual(['Save it again'])
   })
 })
@@ -66,7 +67,7 @@ describe('connection', () => {
   it('can’t reconnect: Retry and the saved file; says when a retry failed', () => {
     const v = noticeView({ kind: 'connection', state: 'cant' }, ctx)
     expect(v).toMatchObject({ tone: 'bad', role: 'alert', title: 'Can’t reach this file’s server.' })
-    expect(v.line).toBe('K2 stopped trying. You see things as they were; anything new shows when you’re back.')
+    expect(v.line).toBe(`${PRODUCT_NAME} stopped trying. You see things as they were; anything new shows when you’re back.`)
     expect(v.actions.map((a) => [a.label, !!a.primary])).toEqual([['Retry', true], ['Open the saved file', false]])
     expect(noticeView({ kind: 'connection', state: 'cant', retried: true }, ctx).line).toMatch(/^Tried again just now: still no answer\. /)
   })

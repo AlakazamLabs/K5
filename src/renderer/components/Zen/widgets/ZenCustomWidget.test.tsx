@@ -55,6 +55,7 @@ import type { ZenWidgetDecl } from '@/lib/zen/zen-page'
 import { __resetZenCustomRunForTests, pauseZenWidgetPosting, useZenCustomRunStore } from '@/lib/zen/zen-custom-run'
 import { resetZenPausedStartForTests, takeZenPausedAtBoot, zenWidgetsRunningKey } from '@/lib/zen/zen-widgets-running'
 import { ZenCustomWidget } from './ZenCustomWidget'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -161,7 +162,7 @@ describe('No permissions: a widget runs with zero clicks', () => {
 
   it('a widget that is not from your own Garden (v4) never runs: a card, no frame', () => {
     mount(payload({ origin: 'other', caps: [] }))
-    expect(q('[data-zen-custom-card="not-local"]').textContent).toBe('This widget came from somewhere else. K2 can’t run shared widgets yet.')
+    expect(q('[data-zen-custom-card="not-local"]').textContent).toBe(`This widget came from somewhere else. ${PRODUCT_NAME} can’t run shared widgets yet.`)
     expect(document.querySelector('[data-zen-custom-frame-slot]')).toBeNull()
   })
 })
@@ -211,7 +212,7 @@ describe('R6: the runaway pause', () => {
     }
     mount(payload({ paused: { at: 'x', reason: 'runaway' } }))
     await act(async () => void fireEvent.click(q('[data-zen-custom-action="resume"]')))
-    expect(q('[data-zen-custom-strip="paused"]').textContent).toContain('Only you can resume a widget, from the K2 app on this computer.')
+    expect(q('[data-zen-custom-strip="paused"]').textContent).toContain(`Only you can resume a widget, from the ${PRODUCT_NAME} app on this computer.`)
   })
 })
 
@@ -241,7 +242,7 @@ describe('TUW3.1: the sealed frame', () => {
     mount(payload())
     await vi.waitFor(() => expect(document.querySelector('[data-zen-custom-card="older-daemon"]')).not.toBeNull())
     expect(q('[data-zen-custom-card="older-daemon"]').textContent).toBe(
-      'K2 on this computer is older than this app. Update it to run custom widgets.',
+      `${PRODUCT_NAME} on this computer is older than this app. Update it to run custom widgets.`,
     )
   })
 
@@ -270,7 +271,7 @@ describe('paused start and broken', () => {
     expect(takeZenPausedAtBoot(null, { label: 'main', storage, now: 5_000 })).toEqual({ garden: 'g-test0001', reason: 'starting' })
     mount(payload())
     expect(q('[data-zen-custom-card="paused"]').textContent).toContain(
-      'K2 restarted again right after relaunching this Garden’s widgets. They’re paused.',
+      `${PRODUCT_NAME} restarted again right after relaunching this Garden’s widgets. They’re paused.`,
     )
     expect(document.querySelector('[data-zen-custom-frame-slot]')).toBeNull()
     act(() => void fireEvent.click(q('[data-zen-custom-action="run-them"]')))

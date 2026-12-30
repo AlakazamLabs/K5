@@ -45,6 +45,7 @@ import { useTabsStore, type TerminalItemData } from '@/stores/tabs'
 import { useToastStore } from '@/stores/toast'
 import { renderInPrimaryRoom } from '@/test-utils/primary-room'
 import { SESSION_PIN_NOTE } from '@/components/Settings/shared/LlmLoginPicker'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const CWD = '/ws/sales'
 const PROJECT = { id: 'proj-sales', name: 'sales', path: CWD, workspaces: [] } as unknown as ProjectWithWorkspaces
@@ -185,7 +186,7 @@ describe('tab right-click Token submenu', () => {
     expect(useContextMenuStore.getState().isOpen).toBe(false)
     await waitFor(() =>
       expect(useToastStore.getState().toasts.map((t) => t.message)).toEqual([
-        "This chat runs on this token from its next start. K2 copies this chat's Claude history to this subscription when it restarts.",
+        `This chat runs on this token from its next start. ${PRODUCT_NAME} copies this chat's Claude history to this subscription when it restarts.`,
       ]),
     )
   })

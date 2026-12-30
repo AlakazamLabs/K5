@@ -35,6 +35,7 @@ import {
   sewFailure,
   sewStatusCached,
 } from './sew-api'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const sewSrc = resolve(here, '../../../../../crates/k2-daemon/src/sew')
@@ -114,8 +115,9 @@ describe('tables match the daemon', () => {
     expect(alarmInfo('brand_new')).toEqual({
       severity: 'warn',
       title: 'brand_new',
-      fix: 'K2 has no description for this one yet.',
+      fix: `${PRODUCT_NAME} has no description for this one yet.`,
       ask: 'Ask an admin to check chat’s status on the server.',
+      // A server that hasn't said its command's name is taken for an old one, under any of our names.
       command: 'k2 hostchat status',
     })
   })
@@ -212,7 +214,7 @@ describe('download note (0.46.7)', () => {
     for (const k of ['"file"', '"label"', '"url"', '"bytes"', '"total"', '"source"']) expect(src).toContain(k)
     expect(downloadNote({ label: 'Sew 0.5.0', source: 'download', bytes: 12_300_000, total: 24_667_386 })).toBe('Sew 0.5.0: 12.3 of 24.7 MB')
     expect(downloadNote({ label: 'Sew 0.5.0', source: 'download', bytes: 1_000_000, total: null })).toBe('Sew 0.5.0: 1.0 MB')
-    expect(downloadNote({ label: 'Sew 0.5.0', source: 'cache' })).toBe("Sew 0.5.0 from K2's download cache")
+    expect(downloadNote({ label: 'Sew 0.5.0', source: 'cache' })).toBe(`Sew 0.5.0 from ${PRODUCT_NAME}'s download cache`)
     expect(downloadNote({ label: 'Sew 0.5.0', source: 'tarball' })).toBe('Sew 0.5.0 from the file you named')
     expect(downloadNote(null)).toBeNull()
   })

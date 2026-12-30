@@ -20,6 +20,7 @@ import { doneCountsLine } from './CloneOptionsBlocks'
 import { MEMBER_NO_COPY_LINE, normalizePreview, type ClonePreview } from '../../lib/clone-options'
 import { parseProposal } from '../../lib/clone-proposals'
 import type { VaultRecipientLookup } from '../../lib/clone-vault'
+import { CLI_NAME } from '@/lib/brand'
 
 const flush = (): Promise<void> => new Promise((r) => setTimeout(r, 0))
 
@@ -119,7 +120,7 @@ describe('CloneToDialog options (0.46.0)', () => {
       'These 4 files stay behind; tick to send them (needs Touch ID or your password).',
     )
     expect(screen.getByTestId('clone-secret-files-warning').textContent).not.toMatch(/vault password/)
-    expect(screen.getByText('k2 vault import .env')).toBeTruthy()
+    expect(screen.getByText(`${CLI_NAME} vault import .env`)).toBeTruthy()
     const env = screen.getByTestId('clone-env-files') as HTMLInputElement
     expect(env.checked).toBe(false)
     fireEvent.click(env)

@@ -52,6 +52,7 @@ vi.mock('@/stores/session-events', async (orig) => ({
 import { SewSection, SEW_MANIFEST } from './SewSection'
 import { SEW_NO_PERMISSION } from './sew-api'
 import { useToastStore } from '@/stores/toast'
+import { PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 const YOU_OWNER = {
   canManage: true,
@@ -418,7 +419,7 @@ describe('recovery key (person-only)', () => {
     await renderReady('Running')
     tab('Backups and keys')
     // One line says where it is; nothing asks to save it.
-    expect(screen.getByTestId('sew-recovery-in-vault').textContent).toContain('in the K2 vault')
+    expect(screen.getByTestId('sew-recovery-in-vault').textContent).toContain(`in the ${PRODUCT_NAME} vault`)
     expect(document.body.textContent).not.toContain('Save your recovery key')
     fireEvent.click(screen.getByRole('button', { name: 'Show recovery key' }))
     await answer('Show the recovery key?', 'Continue')
@@ -785,7 +786,7 @@ describe('panels', () => {
     expect(document.body.textContent).toContain(`The server said: ${reason}.`)
     const radio = screen.getByLabelText("Backups: with this server's own backup") as HTMLInputElement
     expect(radio.checked).toBe(true)
-    expect(screen.getAllByText(/K2 can’t see the server’s backup keep them on another machine yet\. Check that scheduled backups are turned on\./).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(new RegExp(`${PRODUCT_NAME_PATTERN} can’t see the server’s backup keep them on another machine yet\\. Check that scheduled backups are turned on\\.`)).length).toBeGreaterThan(0)
     expect(screen.queryByLabelText("Keys: with this server's own backup")).toBeNull()
     const save = screen.getAllByRole('button', { name: 'Save' })[0] as HTMLButtonElement
     expect(save.disabled).toBe(true)
@@ -833,7 +834,7 @@ describe('panels', () => {
     await waitFor(() => expect(screen.queryByTestId('sew-unbind-choice')).toBeNull())
     expect(screen.getByTestId('sew-notice').textContent).toContain('Everyone stays in it.')
     fireEvent.click(screen.getByRole('button', { name: /^Disconnect the Hearth App/ }))
-    fireEvent.click(screen.getByLabelText('Remove the people K2 added'))
+    fireEvent.click(screen.getByLabelText(`Remove the people ${PRODUCT_NAME} added`))
     fireEvent.click(within(screen.getByTestId('sew-unbind-choice')).getByRole('button', { name: 'Disconnect' }))
     await waitFor(() =>
       expect(postBodies('sew/app-spaces/unbind')).toEqual([

@@ -19,6 +19,7 @@ vi.mock('@/stores/voice', () => ({
 }))
 
 import { instantSelfViewShown, VoiceSection, VOICE_INSTANT_MANIFEST, VOICE_MANIFEST } from './VoiceSection'
+import { PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 afterEach(() => {
   cleanup()
@@ -51,7 +52,7 @@ describe('VoiceSection', () => {
   it('the web client says it applies in the desktop app', () => {
     h.web = true
     render(<VoiceSection />)
-    expect(screen.getByText(/Applies to calls in the K2 desktop app/)).toBeTruthy()
+    expect(screen.getByText(new RegExp(`Applies to calls in the ${PRODUCT_NAME_PATTERN} desktop app`))).toBeTruthy()
   })
 
   it('search finds it under Voice', () => {

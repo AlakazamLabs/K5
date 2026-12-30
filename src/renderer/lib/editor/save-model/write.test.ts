@@ -17,6 +17,7 @@ vi.mock('@/lib/daemon-cli', () => ({
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { getDraft, OWN_DRAFTS, resetDraftsForTests } from './drafts'
 import { conflictOf, failureReason, leaveWrite, mayHaveLanded, sha256Hex, writeChecked, writeTimeoutMs } from './write'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const scope = { hostKey: 'local' } as never
 const EMPTY_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
@@ -79,7 +80,7 @@ describe('writeChecked', () => {
 describe('failureReason', () => {
   it('says why in plain words', () => {
     expect(failureReason(new Error('No space left on device (os error 28)'))).toBe('the drive is full')
-    expect(failureReason(new Error('Permission denied (os error 13)'))).toBe('K2 isn’t allowed to write it')
+    expect(failureReason(new Error('Permission denied (os error 13)'))).toBe(`${PRODUCT_NAME} isn’t allowed to write it`)
     expect(failureReason(new Error('Read-only file system (os error 30)'))).toBe('the drive is read-only')
     expect(failureReason(new Error('Failed to fetch'))).toBe('the server can’t be reached')
     expect(failureReason(new Error('Something odd.'))).toBe('something odd')

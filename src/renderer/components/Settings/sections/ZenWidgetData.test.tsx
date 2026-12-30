@@ -164,6 +164,7 @@ import { pickValue, waitForMenuOptions } from '@/test-utils/setting-dropdown'
 import ConfirmDialog from '@/components/ConfirmDialog/ConfirmDialog'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { buildDataLines, exportJsonl, formatBytes, makerText, ZenWidgetData } from './ZenWidgetData'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -451,7 +452,7 @@ describe('ZenWidgetData', () => {
     vi.mocked(api.listGardenSpaces).mockRejectedValueOnce(new Error('store_unavailable'))
     render(<ZenWidgetData />)
     const err = await screen.findByTestId('garden-data-load-error')
-    expect(err.textContent).toContain('K2 couldn’t read the widget data on this computer')
+    expect(err.textContent).toContain(`${PRODUCT_NAME} couldn’t read the widget data on this computer`)
     expect(err.textContent).toContain('The server said: store_unavailable.')
     await act(async () => {
       fireEvent.click(screen.getByText('Try again'))

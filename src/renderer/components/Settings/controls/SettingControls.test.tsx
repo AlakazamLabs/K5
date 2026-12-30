@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { applyAppZoomForTest, resetAppZoomForTest, setScreenRect, setWindowSize } from '@/test-utils/app-zoom'
 import { menuLayerForTrigger, SaveError, SaveNote, SETTING_LIST_ROW_BAND, SETTING_LIST_ROW_HOVER, SETTING_ROW_HINT, SETTING_SERVER_REASON, SettingDropdown, SettingRow, SettingsGroup, SettingsLoadState, useSaveStatus } from './SettingControls'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function triggerUnder(...layers: Array<{ zIndex?: string; position?: string }>): HTMLElement {
   const root = document.createElement('div')
@@ -276,7 +277,7 @@ describe('Save confirmation', () => {
   it('a failure with no message still says something', () => {
     render(<SaveHarness fail={{}} />)
     fireEvent.click(screen.getByRole('button', { name: 'Write' }))
-    expect(screen.getByRole('alert').textContent).toContain('K2 couldn\u2019t reach this server')
+    expect(screen.getByRole('alert').textContent).toContain(`${PRODUCT_NAME} couldn’t reach this server`)
   })
 })
 

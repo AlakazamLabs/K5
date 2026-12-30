@@ -23,6 +23,7 @@ import { AutoNextRow, autoNextByText } from './AutoNextRow'
 import { AUTO_NEXT_TERMS, parseAccountsDoc, resetLlmAccountsForTests, type LlmTool } from '@/stores/llm-accounts'
 import { primaryScope } from '@/kessel/server-scope'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 function tool(autoNext: unknown): LlmTool {
   const doc = parseAccountsDoc({ tools: [{ tool: 'claude', display: 'Claude', supported: true, subscription: true, accounts: [], autoNext }] })
@@ -50,7 +51,7 @@ describe('AutoNextRow', () => {
     render(<AutoNextRow scope={primaryScope()} tool={tool(undefined)} canChange changeReason={null} />)
     const sw = screen.getByRole('switch', { name: 'Switch Claude automatically at the limit' })
     expect(sw.getAttribute('aria-checked')).toBe('false')
-    expect(document.body.textContent).toContain('Off: K2 never switches on its own.')
+    expect(document.body.textContent).toContain(`Off: ${PRODUCT_NAME} never switches on its own.`)
   })
 
   it('asks first with the one terms line and Cancel / Turn on, then turns it on with no password (0.47.0)', async () => {
