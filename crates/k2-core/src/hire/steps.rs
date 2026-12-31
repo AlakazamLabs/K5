@@ -18,6 +18,65 @@ pub enum PersonaSource {
     /// A whole ROLE.md file as given (`k2 agent hire --persona <file>` and
     /// the CLI's template file, frontmatter included).
     Raw(String),
+    /// The words of a whole file ([`role_words`]); `kind`: its `type:`.
+    Words { kind: Option<String>, body: String },
+}
+
+/// What a role file says in words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RoleWords {
+    pub name: Option<String>,
+    pub role: Option<String>,
+    pub kind: Option<String>,
+    pub body: String,
+    /// The other settings the file had: left out.
+    pub left_out: Vec<String>,
+}
+
+/// The settings of a role file that start, allow or set something.
+const NOT_WORDS: &[&str] = &["launch", "hooks", "env", "command", "args", "permissions", "mcp", "mcpServers", "mcp_servers"];
+
+/// The words of a whole ROLE.md: the text below its settings, and of the
+/// settings only `name` (or `display_name`), `role` and `type`, one line each.
+/// One of [`NOT_WORDS`] is refused by its name: only an Owner or Admin gives
+/// those. Any other (`description`) is left out, and named in the answer.
+pub fn role_words(raw: &str) -> Result<RoleWords, HireError> {
+    let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    let Some(settings) = crate::workspace::launch_profile::extract_frontmatter(raw) else {
+        return Ok(RoleWords { body: raw.to_string(), ..Default::default() });
+    };
+    let bad = |what: String| HireError::new(403, "role_words_only", format!("a Member login gives a new agent its role in words: {what}. Take it out of the file, or ask an Owner or Admin to hire this agent"));
+    let read: Option<std::collections::BTreeMap<String, serde_yaml::Value>> =
+        serde_yaml::from_str(settings).map_err(|e| bad(format!("the settings at the top of the file can't be read ({e})")))?;
+    let mut out = RoleWords::default();
+    for (key, value) in read.unwrap_or_default() {
+        let place = match key.as_str() {
+            "name" | "display_name" => &mut out.name,
+            "role" => &mut out.role,
+            "type" => &mut out.kind,
+            k if NOT_WORDS.iter().any(|n| n.eq_ignore_ascii_case(k)) => return Err(bad(format!("the setting `{key}` isn't taken"))),
+            _ => {
+                out.left_out.push(key.chars().filter(|c| !c.is_control()).take(40).collect());
+                continue;
+            }
+        };
+        let text = match &value {
+            serde_yaml::Value::Null => continue,
+            serde_yaml::Value::String(s) => s.trim().to_string(),
+            serde_yaml::Value::Number(n) => n.to_string(),
+            serde_yaml::Value::Bool(b) => b.to_string(),
+            _ => return Err(bad(format!("the setting `{key}` isn't one line of text"))),
+        };
+        crate::workspace::agent::one_line(&key, &text).map_err(HireError::usage)?;
+        *place = Some(text).filter(|t| !t.is_empty());
+    }
+    if let Some(name) = out.name.as_deref() {
+        crate::workspace::display::validate_display_name(name).map_err(HireError::usage)?;
+    }
+    // Below the line that closes the settings.
+    let below = &raw[settings.as_ptr() as usize - raw.as_ptr() as usize + settings.len()..];
+    out.body = below.trim_start_matches('\n').split_once('\n').map(|(_, text)| text.trim_start_matches(['\r', '\n']).to_string()).unwrap_or_default();
+    Ok(out)
 }
 
 pub(crate) fn ctx_err(e: ContextError) -> HireError {
@@ -59,6 +118,7 @@ pub fn ensure_persona(path: &str, role: Option<&str>, source: &PersonaSource) ->
     let agent_name = technical_agent_name(path);
     let (role_s, agent_type, prompt) = match source {
         PersonaSource::Body(b) => (role.unwrap_or("custom").to_string(), None, Some(b.clone())),
+        PersonaSource::Words { kind, body } => (role.unwrap_or("custom").to_string(), kind.clone(), Some(body.clone())),
         PersonaSource::Raw(_) | PersonaSource::Default => {
             (role.map(str::to_string).unwrap_or_else(|| agent_name.clone()), None, None)
         }

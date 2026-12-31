@@ -219,12 +219,20 @@ pub fn list(project_path: String) -> Result<Vec<K2AgentInfo>, String> {
     Ok(agents)
 }
 
+/// A setting in a role file is one line.
+pub fn one_line(what: &str, text: &str) -> Result<(), String> {
+    if text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err(format!("{what} must be one line, with no control characters; longer words go into the role's text"));
+    }
+    Ok(())
+}
+
 /// Create a new agent dir (`.k2so/agents/<name>/`) + frontmatter-
 /// wrapped `AGENT.md` + scaffold inbox/active/done + write the
 /// per-agent SKILL.md + scaffold WAKEUP.md (for types that use it).
 ///
 /// `agent_type` defaults to `"agent-template"`. Name must be
-/// alphanumeric (plus `-` / `_`).
+/// alphanumeric (plus `-` / `_`); role and type are one line each.
 pub fn create(
     project_path: String,
     name: String,
@@ -235,6 +243,8 @@ pub fn create(
     if !name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
         return Err("Agent name must be alphanumeric (hyphens and underscores allowed)".to_string());
     }
+    one_line("role", &role)?;
+    one_line("type", agent_type.as_deref().unwrap_or_default())?;
 
     // 0.37.0 unification awareness: if the workspace has been migrated
     // and the unified primary at .k2so/agent/ already exists, "creating"

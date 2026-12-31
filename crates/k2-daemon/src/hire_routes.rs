@@ -1411,10 +1411,18 @@ fn cli_converge_steps(who: &Who, body: &[u8]) -> CliResponse {
 fn passport_authority(who: &Who) -> Result<ConvergeAuthority, HireError> {
     if who.passport().is_some() {
         ConvergeAuthority::create_only()
-    } else if matches!(who, Who::Login { role, .. } if *role < Role::Admin) {
+    } else if let Who::Login { username, role } = who {
+        if *role >= Role::Admin {
+            return Ok(ConvergeAuthority::unrestricted());
+        }
         // 0.46.20: a Member hires, but a new hire's folder is made only in
-        // the hire root, never at a folder the Member names.
-        ConvergeAuthority::in_hire_root()
+        // the hire root, never at a folder the Member names. What else it
+        // may name: `converge::check_member`.
+        ConvergeAuthority::in_hire_root(converge::MemberHire {
+            login: username.clone(),
+            may_change: crate::member_workspace::may_change,
+            may_start: crate::session_preset::member_may_pick,
+        })
     } else {
         Ok(ConvergeAuthority::unrestricted())
     }

@@ -727,8 +727,11 @@ fn a_member_s_hire_never_sets_database_access() {
         assert!(!Path::new(&fresh).exists(), "{access}: refused before any write");
         assert_eq!(k2_core::workspace::settings::db_agent_access_for_path(&existing), "off", "{access}");
     }
-    let r = hire(&member, json!({ "path": existing, "dbAccess": "off" }));
-    assert_eq!(r.status, "200 OK", "a Member's hire with off is as before: {}", r.body);
+    let own = ensure_test_root().join(uniq("mdbo")).to_string_lossy().into_owned();
+    for what in ["new", "its own again"] {
+        let r = hire(&member, json!({ "path": own, "dbAccess": "off" }));
+        assert_eq!(r.status, "200 OK", "a Member's hire with off, {what}: {}", r.body);
+    }
     for (who, label) in [(login("hire-olive", Role::Owner), "owner"), (login("hire-ada", Role::Admin), "admin")] {
         let path = ensure_test_root().join(uniq(label)).to_string_lossy().into_owned();
         // 0.47.0 (as in 0.46.19): an Owner's or Admin's hire sets it.

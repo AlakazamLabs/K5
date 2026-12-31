@@ -292,6 +292,8 @@ fn v1_hire_steps(principal: &V1Principal, body: &[u8]) -> CliResponse {
                 // a new workspace only; a plain converge of a granted one
                 // stays as it was.
                 new_only: req.template.as_deref().is_some_and(|t| !t.trim().is_empty()),
+                // No login comes in here (`routes::http::v1_principal`).
+                member: None,
             };
             (caller, auth, door.limits.map(|l| (p.id.clone(), l)))
         }

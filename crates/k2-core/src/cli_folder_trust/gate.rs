@@ -2009,6 +2009,21 @@ pub fn scope_for(path: &str) -> Option<String> {
     Some(main_checkout(&cwd, &home).unwrap_or(cwd).to_string_lossy().to_string())
 }
 
+/// Is what lies in `folder` trusted with no more questions ("always")? What
+/// can't be read is a yes.
+pub(crate) fn always_trusted(folder: &Path) -> bool {
+    let Some(scope) = scope_for(&folder.to_string_lossy()) else { return false };
+    let row = {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        load_row(&conn, &scope)
+    };
+    match row {
+        Ok(row) => row.and_then(|r| r.decision) == Some(Decision::Always),
+        Err(_) => true,
+    }
+}
+
 /// The fingerprint a pending card for `scope` was presented for (the
 /// card's answer applies that one).
 pub fn pending_of(scope: &str) -> Option<Pending> {

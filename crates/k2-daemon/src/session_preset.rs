@@ -546,6 +546,28 @@ pub(crate) fn member_may_start(preset_id: Option<&str>, main_chat: bool, program
     program == its_program && named(program) && as_saved
 }
 
+/// May a login below Admin give an agent it hires the preset `named` (its id,
+/// or its command's word)? One whose program it may start itself
+/// ([`crate::session_origin::member_may_start`]), or a custom one
+/// ([`member_may_start`]).
+pub(crate) fn member_may_pick(named: &str) -> bool {
+    let rows = match k2_core::db_ops::presets_list() {
+        Ok(rows) => rows,
+        Err(e) => {
+            k2_core::log_debug!("[session-preset] presets can't be read: {e}");
+            return false;
+        }
+    };
+    let program = |command: &str| k2_core::workspace::agent_resolve::parse_command_string(command).0;
+    let by_id = rows.iter().any(|r| r.id == named);
+    let mut its = rows.iter().filter(|r| if by_id { r.id == named } else { program(&r.command) == named }).peekable();
+    its.peek().is_some()
+        && its.all(|r| {
+            let program = program(&r.command);
+            crate::session_origin::member_may_start(Some(&program), false) || member_may_start(Some(&r.id), true, Some(&program), &[], None)
+        })
+}
+
 /// The model's own settings folders (`profile.reads`) a fenced
 /// session of it reads, read-only: only when the very revision it runs is
 /// approved, names folders of its own, and was approved by the Owner, which

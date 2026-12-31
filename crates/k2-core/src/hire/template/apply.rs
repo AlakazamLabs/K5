@@ -920,8 +920,12 @@ pub fn apply_with(req: &ApplyRequest, caller: &HireCaller, auth: &ConvergeAuthor
     if auth.create_only || converge::lookup_project_row(&path).is_none() {
         converge::check_new_workspace_root(&path, auth)?;
     }
+    // As converge does, so the dry run says it too, before anything is read.
+    let there = converge::lookup_project_row(&path).map(|(_, row)| row);
+    converge::check_member(&path, there.as_ref(), None, None, caller, auth)?;
     check_lock(&path, &tpl)?;
-    steps::check_preset(req.tool.as_deref())?;
+    let tool = steps::check_preset(req.tool.as_deref())?;
+    converge::check_member(&path, there.as_ref(), tool.as_deref(), req.model.as_deref(), caller, auth)?;
     // The dry run answers as the hire would.
     converge::check_db_access(caller, req.db_access.as_deref(), auth.max_db)?;
     let name = req.name.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);

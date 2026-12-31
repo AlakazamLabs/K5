@@ -106,11 +106,25 @@ pub struct ConvergeAuthority {
     /// template (and its permissions) to an existing workspace. Re-applying
     /// stays a person's. An agent's hire is [`Self::create_only`].
     pub new_only: bool,
+    /// The hire of a login below Admin, and what it may name
+    /// ([`check_member`]).
+    pub member: Option<MemberHire>,
+}
+
+/// A login below Admin that hires: whose agents it changes and which presets
+/// it starts, as its other doors decide them.
+#[derive(Debug, Clone)]
+pub struct MemberHire {
+    pub login: String,
+    /// May this login change the workspace with this id?
+    pub may_change: fn(&str, &str) -> bool,
+    /// May a login below Admin start this preset (an id or a command's word)?
+    pub may_start: fn(&str) -> bool,
 }
 
 impl ConvergeAuthority {
     pub fn unrestricted() -> Self {
-        Self { new_workspace_root: None, may_create: true, max_db: None, create_refusal: None, create_only: false, new_only: false }
+        Self { new_workspace_root: None, may_create: true, max_db: None, create_refusal: None, create_only: false, new_only: false, member: None }
     }
 
     /// An agent passport's hire: creates a new workspace inside the hire
@@ -121,16 +135,106 @@ impl ConvergeAuthority {
 
     /// A Member or Voice & Chat login's hire (0.46.20): a NEW workspace's
     /// folder is made only inside the hire root, never at a path the login
-    /// names; a workspace that is already registered converges as before.
-    pub fn in_hire_root() -> Result<Self, HireError> {
-        Ok(Self { new_workspace_root: Some(super::root::hire_root()?), ..Self::unrestricted() })
+    /// names; one that is already registered changes only when it is the
+    /// login's own ([`check_member`]).
+    pub fn in_hire_root(member: MemberHire) -> Result<Self, HireError> {
+        Ok(Self { new_workspace_root: Some(super::root::hire_root()?), member: Some(member), ..Self::unrestricted() })
     }
+}
+
+fn who_hires(caller: &HireCaller) -> &'static str {
+    match caller {
+        HireCaller::Login { .. } => "a Member login",
+        c if c.is_agent() => "an agent",
+        _ => "an API key",
+    }
+}
+
+/// What the hire of a login below Admin may name ([`ConvergeAuthority::member`];
+/// anyone else: anything). A new agent goes into a new, empty folder of its
+/// own. A workspace that is there changes only when it is the login's own. Its
+/// preset is one the login may start.
+pub fn check_member(
+    path: &str,
+    existing: Option<&ProjectRow>,
+    preset: Option<&str>,
+    model: Option<&str>,
+    caller: &HireCaller,
+    auth: &ConvergeAuthority,
+) -> Result<(), HireError> {
+    let Some(member) = auth.member.as_ref() else { return Ok(()) };
+    match existing {
+        Some(row) if !(member.may_change)(&member.login, &row.id) => {
+            return Err(HireError::new(
+                403,
+                "existing_workspace",
+                format!("{path} is already an agent's folder, and not one of yours: a Member login changes only the agents it hired. Pick a new folder (or leave it out to make one in the hire root), or ask an Owner or Admin"),
+            ));
+        }
+        Some(_) => {}
+        None => {
+            check_new_workspace_root(path, auth)?;
+            check_new_folder(caller, path)?;
+            refuse_inside_another(path, auth)?;
+        }
+    }
+    if let Some(p) = preset.map(str::trim).filter(|p| !p.is_empty() && !(member.may_start)(p)) {
+        return Err(HireError::new(403, "preset_needs_admin", format!("only an Owner or Admin can give an agent the preset {p}: a Member login can't start it. Pick another tool")));
+    }
+    if model.map(str::trim).is_some_and(|m| !m.is_empty() && !crate::app_settings::valid_model_id(m)) {
+        return Err(HireError::usage("defaultModel must be a model id: 1 to 128 letters, digits and . _ - : / @ [ ], not starting with -"));
+    }
+    Ok(())
+}
+
+/// Refuse a new folder below another workspace's, or in a git checkout below
+/// the hire root. A checkout the hire root itself lies in (agents kept in git)
+/// is fine unless its trust is "always".
+fn refuse_inside_another(path: &str, auth: &ConvergeAuthority) -> Result<(), HireError> {
+    let refused = |around: &Path, what: &str| {
+        HireError::new(
+            403,
+            "inside_another_folder",
+            format!("{path} lies in {}, which is {what}. A Member login hires into a folder of its own: pick one that lies directly in the hire root, or ask an Owner or Admin", around.display()),
+        )
+    };
+    let real = super::root::resolve_existing_prefix(Path::new(path));
+    let root = auth.new_workspace_root.as_deref().map(super::root::resolve_existing_prefix).unwrap_or_default();
+    let home = crate::cli_folder_trust::current_home().map(|h| dunce::canonicalize(&h).unwrap_or(h)).unwrap_or_default();
+    if let Some(top) = real.parent().and_then(|p| crate::cli_folder_trust::worktree_top(p, &home)) {
+        if !root.starts_with(&top) {
+            return Err(refused(&top, "a git repository"));
+        }
+        if crate::cli_folder_trust::gate::always_trusted(&top) {
+            return Err(HireError::new(
+                403,
+                "inside_another_folder",
+                format!(
+                    "new agents' folders lie in the git repository {}, which is set to be always trusted. An Owner or Admin can hire this agent there, or choose to be asked again: `{} workspace trust {} --yes`",
+                    top.display(),
+                    crate::brand::CLI_NAME,
+                    top.display()
+                ),
+            ));
+        }
+    }
+    let projects = crate::projects_ops::projects_list().map_err(|e| HireError::internal(format!("read workspaces: {e}")))?;
+    for p in projects.iter().filter(|p| !p.path.trim().is_empty()) {
+        let at = super::root::resolve_existing_prefix(Path::new(&p.path));
+        // A workspace that holds the hire root itself holds every new agent.
+        // By its own name too.
+        let inside = (real != at && real.starts_with(&at)) || (Path::new(path) != Path::new(&p.path) && Path::new(path).starts_with(&p.path));
+        if inside && !root.starts_with(&at) {
+            return Err(refused(&at, "another agent's folder"));
+        }
+    }
+    Ok(())
 }
 
 /// [`ConvergeAuthority::new_only`]: refuse a folder that is a registered
 /// workspace, or exists with anything in it.
 pub fn check_new_folder(caller: &HireCaller, path: &str) -> Result<(), HireError> {
-    let who = if caller.is_agent() { "an agent" } else { "an API key" };
+    let who = who_hires(caller);
     if lookup_project_row(path).is_some() {
         return Err(HireError::new(
             403,
@@ -490,6 +594,7 @@ fn walk_refusal(e: super::folder_walk::WalkError, root_real: &Path) -> HireError
 fn key_folder(
     path: &str,
     root: &Path,
+    who: &str,
     new_only: bool,
     register: &dyn Fn(&str) -> Result<String, String>,
     steps_out: &mut Vec<StepReport>,
@@ -516,7 +621,7 @@ fn key_folder(
         return Err(HireError::new(
             403,
             "existing_workspace",
-            format!("{target_s} already exists: an API key hires only into a new, empty folder (leave out <dir> for <hire root>/<handle>)"),
+            format!("{target_s} already exists: {who} hires only into a new, empty folder (leave out <dir> for <hire root>/<handle>)"),
         ));
     }
     steps_out.push(if first.made { done("create-dir") } else { skipped("create-dir", "exists") });
@@ -533,7 +638,7 @@ fn key_folder(
     if let Err(e) = register(&target_s) {
         undo(first.made);
         if crate::workspace::lifecycle::is_already_registered(&e) {
-            return Err(HireError::new(403, "existing_workspace", format!("{target_s} is already a workspace: an API key's hire makes or takes on a folder that isn't one")));
+            return Err(HireError::new(403, "existing_workspace", format!("{target_s} is already a workspace: the hire of {who} makes or takes on a folder that isn't one")));
         }
         return Err(HireError::usage(e));
     }
@@ -635,15 +740,18 @@ pub fn converge(
             None => (expanded, None),
         }
     };
+    check_member(&path, existing.as_ref(), None, None, caller, auth)?;
     // prd-retire-agent-v1 S1: a hire onto a retired agent would bring it
     // back by the side door. Its owner unretires it first.
     if let Some(row) = existing.as_ref() {
         refuse_retired(&row.id, caller)?;
     }
-    // An API key's hire of a folder that isn't a workspace yet: its own
+    // An API key's hire (and a Member login's) of a folder that isn't a
+    // workspace yet: its own
     // branch below (a plain converge of a granted workspace stays as it was).
-    let key_root = match (caller.api_key_id(), auth.new_workspace_root.as_deref()) {
-        (Some(_), Some(root)) if existing.is_none() && !auth.create_only => Some(root.to_path_buf()),
+    let by_steps = caller.api_key_id().is_some() || auth.member.is_some();
+    let key_root = match (by_steps, auth.new_workspace_root.as_deref()) {
+        (true, Some(root)) if existing.is_none() && !auth.create_only => Some(root.to_path_buf()),
         _ => None,
     };
     // First, for a new workspace inside a hire root (a key's, an agent's)
@@ -666,6 +774,13 @@ pub fn converge(
     if (template.is_some() as u8 + persona.is_some() as u8 + persona_raw.is_some() as u8) > 1 {
         return Err(HireError::usage("template and persona are mutually exclusive — pass one or the other"));
     }
+    crate::workspace::agent::one_line("role", req.role.as_deref().unwrap_or_default()).map_err(HireError::usage)?;
+    // A Member login's role is words: of a whole file only its text, its role
+    // and its name are taken, and written the way a hire writes one.
+    let words = match persona_raw.filter(|_| auth.member.is_some()) {
+        Some(raw) => Some(steps::role_words(raw)?),
+        None => None,
+    };
     let tpl = match template {
         Some(t) => {
             let tpl = super::template::resolve(t)?;
@@ -697,6 +812,7 @@ pub fn converge(
     };
     check_db_access(caller, req.db_access.as_deref(), auth.max_db)?;
     let preset = steps::check_preset(req.preset.as_deref())?;
+    check_member(&path, existing.as_ref(), preset.as_deref(), req.default_model.as_deref(), caller, auth)?;
     if existing.is_none() {
         if !auth.may_create {
             return Err(HireError::new(
@@ -741,7 +857,7 @@ pub fn converge(
         #[cfg(test)]
         test_hook::run(test_hook::Stage::AfterChecks, &path);
         let register = |p: &str| crate::workspace::lifecycle::open_workspace_ex(p, !no_wiki, seed_agents_md, fanout);
-        path = key_folder(&path, root, auth.new_only, &register, &mut steps_out)?;
+        path = key_folder(&path, root, who_hires(caller), auth.new_only || auth.member.is_some(), &register, &mut steps_out)?;
         changed = true;
         created = true;
     } else if existing.is_none() {
@@ -832,20 +948,26 @@ pub fn converge(
     } else {
         let source = if let Some(p) = persona {
             PersonaSource::Body(p.to_string())
+        } else if let Some(w) = words.as_ref() {
+            PersonaSource::Words { kind: w.kind.clone(), body: w.body.clone() }
         } else if let Some(raw) = persona_raw {
             PersonaSource::Raw(raw.to_string())
         } else {
             PersonaSource::Default
         };
-        if steps::ensure_persona(&path, req.role.as_deref(), &source)? {
+        let role = req.role.as_deref().filter(|r| words.is_none() || !r.trim().is_empty());
+        if steps::ensure_persona(&path, role.or(words.as_ref().and_then(|w| w.role.as_deref())), &source)? {
             changed = true;
-            steps_out.push(done("write-persona"));
+            let left_out = words.as_ref().map(|w| w.left_out.join(", ")).filter(|l| !l.is_empty());
+            let reason = left_out.map(|l| format!("left out of the role file: {l}"));
+            steps_out.push(StepReport { reason, ..done("write-persona") });
         } else {
             steps_out.push(skipped("write-persona", "exists"));
         }
     }
 
-    if let Some(name) = req.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let named = req.name.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if let Some(name) = named.or(words.as_ref().filter(|_| created).and_then(|w| w.name.as_deref())) {
         if steps::set_display_name(&path, name)? {
             changed = true;
             steps_out.push(done("set-name"));

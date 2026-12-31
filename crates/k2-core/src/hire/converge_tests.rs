@@ -66,6 +66,7 @@ fn key_hire(root: &Path, path: &Path, template: bool) -> Result<ConvergeOutcome,
         create_refusal: None,
         create_only: false,
         new_only: template,
+        member: None,
     };
     let out = converge(&req, &caller, &auth);
     test_hook::set(None);

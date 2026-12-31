@@ -271,10 +271,11 @@ fn a_record_failure_names_what_was_already_granted() {
 
 /// `--allow` lifts a held decline only for a caller who could grant the
 /// switch itself, with a role at least the decliner's, and reach is
-/// checked before the record is touched: a Member's `--allow` and an
-/// Admin's on an Owner's decline are refused and the decline stays (a later
-/// re-run still leaves it off); the Owner lifts it. An Admin lifts a
-/// Member's decline.
+/// checked before the record is touched: an Admin's `--allow` on an Owner's
+/// decline is refused and the decline stays (a later re-run still leaves it
+/// off); the Owner lifts it. A Member's hire onto that agent is refused
+/// altogether; on its own agent its `--allow` is, and an Admin lifts its
+/// decline.
 #[test]
 fn allow_lifts_a_decline_only_for_a_role_at_least_the_decliners() {
     let _home = k2_core::test_env::TempHome::new();
@@ -292,15 +293,12 @@ fn allow_lifts_a_decline_only_for_a_role_at_least_the_decliners() {
     let id = out["id"].as_str().unwrap().to_string();
     assert_eq!(rank(&id), Some(records::RANK_OWNER));
 
-    // A Member can't grant it: refused, the decline stays, nothing on.
+    // It isn't the Member's agent: nothing of the hire happens.
     let member = login(Role::Member);
     let (st, v) = cli(member, json!({ "template": "developer", "name": name, "allowPermissions": ["compute.use"] }));
-    assert_eq!(st, 200, "the hire itself goes ahead: {v}");
-    assert_eq!(status(&v, "compute.use"), "refused", "{v}");
-    assert!(row(&v, "compute.use")["hint"].as_str().unwrap().contains("--allow compute.use"), "{v}");
+    assert_eq!((st, v["error"]["code"].as_str()), (403, Some("existing_workspace")), "{v}");
     assert_eq!(rank(&id), Some(records::RANK_OWNER), "the record is unchanged");
     assert!(!crate::first_run_grants::switch_on(&id, "compute"));
-    assert_eq!(events(&id, "compute.use", "refused:allow_role"), 1, "{v}");
 
     // An Admin could grant it, but an Owner declined it: refused.
     let admin = login(Role::Admin);
@@ -323,13 +321,21 @@ fn allow_lifts_a_decline_only_for_a_role_at_least_the_decliners() {
     assert_eq!(rank(&id), None, "lifted");
     assert!(crate::first_run_grants::switch_on(&id, "compute"));
 
-    // A Member's decline: an Admin lifts it.
+    // A Member's decline on its own agent: it can't grant the switch, so its
+    // own `--allow` is refused and the decline stays; an Admin lifts it.
     let name2 = uniq("Dev");
     let member = login(Role::Member);
-    let (st, out) = cli(member, json!({ "template": "developer", "name": name2, "declinePermissions": ["compute.use"], "launch": false }));
+    let (st, out) = cli(member.clone(), json!({ "template": "developer", "name": name2, "declinePermissions": ["compute.use"], "launch": false }));
     assert_eq!(st, 200, "{out}");
     let id2 = out["id"].as_str().unwrap().to_string();
     assert_eq!(rank(&id2), Some(records::RANK_MEMBER));
+    let (st, v) = cli(member, json!({ "template": "developer", "name": name2, "allowPermissions": ["compute.use"] }));
+    assert_eq!(st, 200, "the hire itself goes ahead: {v}");
+    assert_eq!(status(&v, "compute.use"), "refused", "{v}");
+    assert!(row(&v, "compute.use")["hint"].as_str().unwrap().contains("--allow compute.use"), "{v}");
+    assert_eq!(rank(&id2), Some(records::RANK_MEMBER), "the record is unchanged");
+    assert!(!crate::first_run_grants::switch_on(&id2, "compute"));
+    assert_eq!(events(&id2, "compute.use", "refused:allow_role"), 1, "{v}");
     let (_, v) = cli_then_on(admin, json!({ "template": "developer", "name": name2, "allowPermissions": ["compute.use"] }));
     left_off(&v, "compute.use");
     assert_eq!(rank(&id2), None);
