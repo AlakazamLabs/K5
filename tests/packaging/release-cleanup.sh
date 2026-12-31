@@ -36,7 +36,7 @@ set -euo pipefail
 log() { echo "$1" >> "$T_EV"; }
 for f in k2_standalone_macos_daemon_kill k2_step105_kill k2_web_prebuild_kill k2_mac_build_kill k2_vm_smoke_bg_kill \
     k2cr_rolling_kill k2rg_mac_check_bg_kill k2_gates_bg_kill k2_intel_compute_cancel k2cr_cancel_open k2ccr_cancel_open \
-    k2_upload_kill k2rg_local_clean_done k2_release_restore_leftovers; do
+    k2_upload_kill k2rg_local_clean_done k2_release_restore_leftovers k2_intel_collect_bg_kill k2_notices_restore k2_release_python_done; do
     eval "$f() { log $f; }"
 done
 k2rg_cancel_open() { log k2rg_cancel_open; }

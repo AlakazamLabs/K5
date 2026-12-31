@@ -325,6 +325,7 @@ part_web() {
         "bash tests/packaging/release-compute-mode.sh" \
         "bash tests/packaging/linux-gate.sh" \
         "bash tests/packaging/release-gates.sh" \
+        "bash tests/packaging/release-cleanup.sh" \
         "bash tests/packaging/release-help-pipe.sh" \
         "bash tests/packaging/verb-list-gate.sh" \
         "bash tests/packaging/release-refuses-rehearsal.sh" \
