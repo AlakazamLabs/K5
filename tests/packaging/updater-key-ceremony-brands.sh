@@ -19,19 +19,19 @@ trap 'rm -rf "$tmp"' EXIT
 export PYTHONDONTWRITEBYTECODE=1
 python3 -I -c 'import tomllib' || { echo "FAIL: python3 has no tomllib (3.11+ needed)" >&2; exit 1; }
 
-FILES="crates/k2-release-keys/src/lib.rs cli/k2 cli/src/daemon-install.sh scripts/install-daemon.sh src-tauri/tauri.conf.json brand/k2/brand.toml brand/k5/brand.toml brand/k5-preview/brand.toml crates/k2-brand/src/ours.rs"
+FILES="crates/k2-release-keys/src/lib.rs cli/k2 cli/src/daemon-install.sh scripts/install-daemon.sh scripts/provision-k5-server.sh src-tauri/tauri.conf.json brand/k2/brand.toml brand/k5/brand.toml brand/k5-preview/brand.toml crates/k2-brand/src/ours.rs"
 SRC="$tmp/src"
 for f in $FILES; do mkdir -p "$SRC/$(dirname "$f")"; cp "$ROOT/$f" "$SRC/$f"; done
 cp -R "$SRC" "$tmp/orig"
 fake() { python3 -I -c 'import base64, secrets; print(base64.b64encode(b"Ed" + secrets.token_bytes(40)).decode())'; }
-F2="$(fake)"; F2B="$(fake)"; F3="$(fake)"
-# The real list since 0.47.4: U2 (z3mbpZ) and U2b (the M5) primary, U3 backup.
+F2="$(fake)"; F2B="$(fake)"; F2C="$(fake)"; F2D="$(fake)"; F3="$(fake)"
+# The real list: a primary per signing Mac (U2, U2b, ...), U3 the backup.
 REAL_KEYS="$(sed -n 's/^ *public_key_b64: "\(.*\)",$/\1/p' "$ROOT/crates/k2-release-keys/src/lib.rs")"
-[ "$(printf '%s\n' "$REAL_KEYS" | grep -c .)" = 3 ] && [ "$(printf '%s\n' "$REAL_KEYS" | sort -u | grep -c .)" = 3 ] \
-    || { echo "FAIL: lib.rs should list exactly three distinct update keys (U2, U2b, U3), got:" >&2; printf '%s\n' "$REAL_KEYS" >&2; exit 1; }
-REAL_U2="$(printf '%s\n' "$REAL_KEYS" | sed -n 1p)"
-REAL_U2B="$(printf '%s\n' "$REAL_KEYS" | sed -n 2p)"
-REAL_U3="$(printf '%s\n' "$REAL_KEYS" | sed -n 3p)"
+REAL_N="$(printf '%s\n' "$REAL_KEYS" | grep -c .)"
+[ "$REAL_N" -ge 3 ] && [ "$(printf '%s\n' "$REAL_KEYS" | sort -u | grep -c .)" = "$REAL_N" ] \
+    || { echo "FAIL: lib.rs should list three or more distinct update keys (a primary per signing Mac, then U3), got:" >&2; printf '%s\n' "$REAL_KEYS" >&2; exit 1; }
+# shellcheck disable=SC2206 # key lines hold no blanks
+REAL=($REAL_KEYS)
 
 # consistent <label> <key lines...>: every copy carries exactly these keys,
 # in order, the last as backup; each brand equals lib.rs (brand_keys.rs's
@@ -55,7 +55,7 @@ for b in ("k2", "k5", "k5-preview"):
     strip = lambda s: re.sub(r'(?ms)^\[update\]\nkeys = \[\n.*?^\]\n', "[update]\n<keys>\n", s)
     assert strip(t) == strip(open(orig + "/" + rel).read()), (rel, "changed outside [update] keys")
 for f, var in (("cli/k2", "_DAEMON_UPDATE_PUBKEYS"), ("cli/src/daemon-install.sh", "_DAEMON_UPDATE_PUBKEYS"),
-               ("scripts/install-daemon.sh", "K2_DAEMON_PUBKEYS")):
+               ("scripts/install-daemon.sh", "K2_DAEMON_PUBKEYS"), ("scripts/provision-k5-server.sh", "K5_UPDATE_PUBKEYS")):
     got = re.findall(r'^%s="([^"]*)"$' % var, open(root + "/" + f).read(), re.M)
     assert got == [" ".join(lines)], (f, got)
 pk = json.load(open(root + "/src-tauri/tauri.conf.json"))["plugins"]["updater"]["pubkey"]
@@ -72,18 +72,18 @@ same_as() { # <dir>: the fixture's files equal <dir>'s, byte for byte
 }
 cer() { bash "$CER" pubkeys "$@" >"$tmp/cer.out" 2>&1; }
 
-echo "== the real tree already carries what pubkeys writes for U2 U2b U3 (dry run) =="
-if cer --dry-run "$REAL_U2" "$REAL_U2B" "$REAL_U3" && grep -q "nothing to change" "$tmp/cer.out"; then
-    pass "pubkeys --dry-run <U2> <U2b> <U3> on the repo: nothing to change (every copy, brands included, is in its format)"
+echo "== the real tree already carries what pubkeys writes for its $REAL_N keys (dry run) =="
+if cer --stand-in --dry-run "${REAL[@]}" && grep -q "nothing to change" "$tmp/cer.out"; then
+    pass "pubkeys --dry-run <its keys> on the repo: nothing to change (every copy, brands included, is in its format)"
 else fail "real tree" "$(cat "$tmp/cer.out")"; fi
 
 echo "== three fake keys (U2, U2b, U3) =="
-if cer --root "$SRC" --dry-run "$F2" "$F2B" "$F3" && grep -q "dry run: 8 of 8 copies would change" "$tmp/cer.out" \
-    && [ "$(grep -c '^+++ b/' "$tmp/cer.out")" = 8 ] && grep -q '^+++ b/brand/k5-preview/brand.toml' "$tmp/cer.out" && same_as "$tmp/orig" >/dev/null; then
-    pass "--dry-run: a diff for all 8 copies (the three brands included), nothing written"
+if cer --root "$SRC" --dry-run "$F2" "$F2B" "$F3" && grep -q "dry run: 9 of 9 copies would change" "$tmp/cer.out" \
+    && [ "$(grep -c '^+++ b/' "$tmp/cer.out")" = 9 ] && grep -q '^+++ b/brand/k5-preview/brand.toml' "$tmp/cer.out" && same_as "$tmp/orig" >/dev/null; then
+    pass "--dry-run: a diff for all 9 copies (the three brands included), nothing written"
 else fail "dry run" "$(tail -5 "$tmp/cer.out"; same_as "$tmp/orig")"; fi
 if cer --root "$SRC" "$F2" "$F2B" "$F3"; then pass "pubkeys <F2> <F2b> <F3>: written"; else fail "3-key run" "$(cat "$tmp/cer.out")"; fi
-consistent "lib.rs, cli/k2 + its part, install-daemon.sh, tauri.conf.json and all three brand.toml agree: F2, F2b primary, F3 backup" "$F2" "$F2B" "$F3"
+consistent "lib.rs, cli/k2 + its part, install-daemon.sh, provision-k5-server.sh, tauri.conf.json and all three brand.toml agree: F2, F2b primary, F3 backup" "$F2" "$F2B" "$F3"
 cp -R "$SRC" "$tmp/three"
 if cer --root "$SRC" "$F2" "$F2B" "$F3" && grep -q "nothing to change" "$tmp/cer.out" && same_as "$tmp/three" >/dev/null; then
     pass "a second identical run: succeeds, changes nothing (idempotent)"
@@ -92,12 +92,29 @@ if cer --root "$SRC" --dry-run "$F2" "$F2B" "$F3" && grep -q "nothing to change"
     pass "--dry-run on a written tree: nothing to change"
 else fail "dry run after" "$(cat "$tmp/cer.out")"; fi
 
+echo "== a key per signing Mac: four and five keys =="
+if cer --root "$SRC" "$F2" "$F2B" "$F2C" "$F3"; then pass "three signing Macs: written"; else fail "4-key run" "$(cat "$tmp/cer.out")"; fi
+consistent "every copy: three primaries, F3 the backup" "$F2" "$F2B" "$F2C" "$F3"
+if cer --root "$SRC" "$F2" "$F2B" "$F2C" "$F2D" "$F3"; then pass "four signing Macs: written"; else fail "5-key run" "$(cat "$tmp/cer.out")"; fi
+consistent "every copy: four primaries, F3 the backup" "$F2" "$F2B" "$F2C" "$F2D" "$F3"
+if cer --root "$SRC" "$F2"; then fail "one key" "accepted"; else pass "one key alone is refused"; fi
+
+echo "== a stand-in line is no key =="
+STAND="$(python3 -I -c 'import base64, hashlib; print(base64.b64encode(b"EdNOTAREAL" + hashlib.sha256(b"no secret key exists for this line").digest()).decode())')"
+rm -rf "$tmp/before-stand"; cp -R "$SRC" "$tmp/before-stand"
+if cer --root "$SRC" "$F2" "$STAND" "$F3"; then fail "a stand-in" "accepted"
+elif grep -q "stand-in line, not a key" "$tmp/cer.out" && same_as "$tmp/before-stand" >/dev/null; then pass "refused without --stand-in, nothing written"
+else fail "a stand-in" "$(cat "$tmp/cer.out")"; fi
+if cer --root "$SRC" --stand-in "$F2" "$STAND" "$F3" && ( K2_UPDATER_SRC_ROOT="$SRC"; export K2_UPDATER_SRC_ROOT; . "$ROOT/scripts/lib/sign-updater.sh"; ! k2u_source_keys all ) >"$tmp/src.out" 2>&1 \
+    && grep -q "nothing is signed from this tree" "$tmp/src.out"; then pass "with --stand-in it is written, and the signing side reads no key from that tree"
+else fail "stand-in tree" "$(cat "$tmp/cer.out" "$tmp/src.out" 2>/dev/null)"; fi
+
 echo "== two keys again =="
 if cer --root "$SRC" "$F2" "$F3"; then pass "pubkeys <F2> <F3>: written"; else fail "2-key run" "$(cat "$tmp/cer.out")"; fi
-consistent "every copy is back to two keys (F2 primary, F3 backup), F2b gone from all of them" "$F2" "$F3"
+consistent "every copy is back to two keys (F2 primary, F3 backup), the others gone from all of them" "$F2" "$F3"
 grep -rqF -- "$F2B" "$SRC" && fail "F2b left behind" "$(grep -rlF -- "$F2B" "$SRC")" || pass "F2b is in no file"
-if cer --root "$SRC" "$REAL_U2" "$REAL_U2B" "$REAL_U3" && same_as "$tmp/orig"; then
-    pass "pubkeys <real U2> <real U2b> <real U3> restores every file byte for byte"
+if cer --root "$SRC" --stand-in "${REAL[@]}" && same_as "$tmp/orig"; then
+    pass "pubkeys <the real keys> restores every file byte for byte"
 else fail "restore" "$(cat "$tmp/cer.out"; same_as "$tmp/orig")"; fi
 
 echo "== refusals write nothing =="

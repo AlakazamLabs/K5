@@ -24,18 +24,25 @@
 #       password manager, check it against UPDATER_KEYS' backup key, then
 #       delete the restored key file (pass or fail).
 #
-#   bash scripts/updater-key-ceremony.sh pubkeys [--root DIR] [--dry-run] <U2-line> [<U2b-line>] <U3-line>
+#   bash scripts/updater-key-ceremony.sh pubkeys [--root DIR] [--dry-run] <U2-line> [<another Mac's line>…] <U3-line>
 #       K2 (a builder), in the repo: writes the public keys (one primary per
-#       signing Mac, the backup last) into every verifier copy:
+#       signing Mac, as many as there are, the backup last) into every
+#       verifier copy:
 #       crates/k2-release-keys/src/lib.rs (UPDATER_KEYS), cli/k2 and its
 #       part cli/src/daemon-install.sh (_DAEMON_UPDATE_PUBKEYS),
 #       scripts/install-daemon.sh (K2_DAEMON_PUBKEYS),
+#       scripts/provision-k5-server.sh (K5_UPDATE_PUBKEYS),
 #       src-tauri/tauri.conf.json (the first primary) and our brands'
 #       `[update] keys` (brand/k2, brand/k5, brand/k5-preview: brand_keys.rs
 #       stops the build unless they equal UPDATER_KEYS, in order). Nothing is
 #       written unless every copy can be; keys already in every copy is a
 #       success that changes nothing; --dry-run prints the diff only.
-#       The k2-release-keys `copies` test then checks they agree.
+#       The k2-release-keys `copies` test then checks they agree, and
+#       tests/packaging/update-key-copies.sh that no other file holds one.
+#       `pubkeys --files` prints the files it writes, one per line.
+#       A stand-in line (key id bytes NOTAREAL, no secret key) is taken only
+#       with --stand-in; while the tree holds one, no release build compiles,
+#       nothing is signed and the copies test fails.
 #
 # Secrets never go on argv or into the environment: minisign and `security`
 # prompt for passwords themselves. Nothing here touches U1 (today's key).
@@ -57,20 +64,30 @@ die() { printf 'updater-key-ceremony: ERROR: %s\n' "$*" >&2; exit 1; }
 say() { printf '%s\n' "$*"; }
 
 pubkeys() {
-    local root="$ROOT" dry=0
+    local root="$ROOT" dry=0 standin=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --root) root="${2:?--root DIR}"; shift 2 ;;
             --dry-run) dry=1; shift ;;
+            --files) dry=files; shift ;;
+            --stand-in) standin=1; shift ;;
             *) break ;;
         esac
     done
-    [ $# -eq 2 ] || [ $# -eq 3 ] || die "usage: updater-key-ceremony.sh pubkeys [--root DIR] [--dry-run] <U2 line> [<U2b line>] <U3 line>   (one primary per signing Mac, the backup last)"
-    python3 -I - "$root" "$U1_LINE" "$dry" "$@" <<'PY'
+    if [ "$dry" = files ]; then
+        [ $# -eq 0 ] || die "usage: updater-key-ceremony.sh pubkeys [--root DIR] --files"
+        # The keys the tree holds now: nothing would change.
+        # shellcheck disable=SC2046 # key lines hold no blanks
+        set -- $(sed -n 's/^ *public_key_b64: "\(.*\)",$/\1/p' "$root/crates/k2-release-keys/src/lib.rs")
+        standin=1
+    fi
+    [ $# -ge 2 ] || die "usage: updater-key-ceremony.sh pubkeys [--root DIR] [--dry-run] <U2 line> [<another Mac's line>...] <U3 line>   (one primary per signing Mac, the backup last)"
+    python3 -I - "$root" "$U1_LINE" "$dry" "$standin" "$@" <<'PY'
 import base64, difflib, json, os, re, sys
-root, u1, dry = sys.argv[1:4]
-primaries, backup = sys.argv[4:-1], sys.argv[-1]
+root, u1, dry, standin = sys.argv[1:5]
+primaries, backup = sys.argv[5:-1], sys.argv[-1]
 primary = primaries[0]
+files = dry == "files"
 dry = dry == "1"
 
 def key_id(line):
@@ -86,7 +103,9 @@ lines = primaries + [backup]
 ids = [key_id(l) for l in lines]
 roles = ["backup" if i == len(lines) - 1 else "primary" for i in range(len(lines))]
 if len(set(ids)) != len(ids):
-    sys.exit("every key must be a different key (U2, U2b, U3)")
+    sys.exit("every key must be a different key (one per signing Mac, then U3)")
+if standin != "1" and any(base64.b64decode(l)[2:10] == b"NOTAREAL" for l in lines):
+    sys.exit("that is a stand-in line, not a key: nothing can be signed with it (--stand-in takes it, for a try)")
 if u1 in lines:
     sys.exit("that is U1, the retired key; it must never be a trusted update key")
 
@@ -182,12 +201,17 @@ edit("cli/k2", shell("_DAEMON_UPDATE_PUBKEYS"))
 if os.path.isdir(os.path.join(root, "cli/src")):
     edit("cli/src/daemon-install.sh", shell("_DAEMON_UPDATE_PUBKEYS"))
 edit("scripts/install-daemon.sh", shell("K2_DAEMON_PUBKEYS"))
+if os.path.isfile(os.path.join(root, "scripts/provision-k5-server.sh")):
+    edit("scripts/provision-k5-server.sh", shell("K5_UPDATE_PUBKEYS"))
 edit("src-tauri/tauri.conf.json", conf)
 if os.path.isdir(os.path.join(root, "brand")):
     for b in our_brands():
         rel = "brand/%s/brand.toml" % b
         edit(rel, brand(rel))
 
+if files:
+    print("\n".join(seen))
+    sys.exit(0)
 what = "%s (primary) and %s (backup)" % (" and ".join(ids[:-1]), ids[-1])
 if not pending:
     print("already written: %s in every copy under %s (%d files); nothing to change" % (what, root, len(seen)))

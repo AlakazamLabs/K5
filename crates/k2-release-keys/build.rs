@@ -72,6 +72,11 @@ fn main() {
         .unwrap_or_else(|e| stop(format!("k2-release-keys: can't read src/lib.rs ({e})")));
     let (own, retired) =
         brand_keys::own_keys(&lib_rs).unwrap_or_else(|e| stop(format!("k2-release-keys: {e}")));
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        if let Some(k) = own.iter().find(|k| brand_keys::is_stand_in(k)) {
+            stop(format!("k2-release-keys: UPDATER_KEYS holds the stand-in line {}, not a key; a release build doesn't compile with it", k.key_id));
+        }
+    }
     let (id, keys) =
         brand_keys::brand_keys(&text).unwrap_or_else(|e| stop(format!("brand file {shown}: {e}")));
     // The app update's file names (app_update_asset): the product's name

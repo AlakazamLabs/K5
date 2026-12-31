@@ -123,6 +123,38 @@ fn latest_json(version: &str, url: &str, u1_sig: &str, k2: Option<(&str, &str)>)
     serde_json::json!({ "version": version, "platforms": { "darwin-aarch64": entry } })
 }
 
+/// An entry may carry a signature per signing Mac: an app takes the one of a
+/// key it knows and passes over the others, wherever they stand.
+#[test]
+fn an_app_takes_the_signature_it_knows_among_several() {
+    let (first, second, next, backup) = (new_key(), new_key(), new_key(), new_key());
+    let today = [first.trusted("primary"), second.trusted("primary"), backup.trusted("backup")];
+    let later = [first.trusted("primary"), second.trusted("primary"), next.trusted("primary"), backup.trusted("backup")];
+    let (data, v) = (b"the app's bytes".as_slice(), "0.48.0");
+    let asset = app_update_asset("darwin-aarch64", v).expect("asset");
+    let url = format!("https://example.invalid/v{v}/{asset}");
+    let entry = |sigs: &[(&TestKey, String)]| {
+        let mut m = latest_json(v, &url, "", None);
+        for (k, s) in sigs {
+            m["platforms"]["darwin-aarch64"]["k2_signatures"][key_id_of(&k.line).expect("id")] = b64(s).into();
+        }
+        m
+    };
+    let (a, n) = (first.sign(data, &tc(&asset, v)), next.sign(data, &tc(&asset, v)));
+    let both = entry(&[(&next, n.clone()), (&first, a)]);
+    for keys in [today.as_slice(), later.as_slice()] {
+        let got = verify_app_update_with(keys, &both, &url, v, data).expect("one it knows is there");
+        assert_eq!(Some(got.key_id), key_id_of(&first.line));
+        assert!(verify_app_update_with(keys, &both, &url, v, b"other bytes").is_err());
+    }
+    let only_next = entry(&[(&next, n.clone())]);
+    assert!(verify_app_update_with(&today, &only_next, &url, v, data).unwrap_err().contains("no signature from a key this build trusts"));
+    verify_app_update_with(&later, &only_next, &url, v, data).expect("known from the next list on");
+    // A known key's name over another key's signature is no signature.
+    let swapped = entry(&[(&first, n)]);
+    assert!(verify_app_update_with(&today, &swapped, &url, v, data).is_err());
+}
+
 /// What a 0.46.3 app does (tauri-plugin-updater 2.13 `verify_signature`):
 /// the plugin's one config key, the `signature` field, legacy allowed, and
 /// a `version:` only checked when present.
@@ -346,6 +378,8 @@ fn key_copies_are_equal_and_u1_is_in_no_verifier() {
     let inst = repo_file("scripts/install-daemon.sh");
     assert_eq!(shell_list(&cli, "_DAEMON_UPDATE_PUBKEYS"), ours, "cli/k2 _DAEMON_UPDATE_PUBKEYS");
     assert_eq!(shell_list(&inst, "K2_DAEMON_PUBKEYS"), ours, "scripts/install-daemon.sh K2_DAEMON_PUBKEYS");
+    let server = repo_file("scripts/provision-k5-server.sh");
+    assert_eq!(shell_list(&server, "K5_UPDATE_PUBKEYS"), ours, "scripts/provision-k5-server.sh K5_UPDATE_PUBKEYS");
     // The first U2-signed version: one value in all three verifiers (the
     // shell installers refuse older --version requests with it).
     assert_eq!(shell_list(&cli, "_DAEMON_FIRST_U2_VERSION"), [FIRST_U2_SIGNED_VERSION], "cli/k2 _DAEMON_FIRST_U2_VERSION");
@@ -360,7 +394,7 @@ fn key_copies_are_equal_and_u1_is_in_no_verifier() {
     assert_eq!(pk, want, "tauri.conf.json plugins.updater.pubkey");
     // U1, raw or wrapped, appears in no verifier.
     let u1_wrapped = tauri_pubkey(LEGACY_UPDATER_KEY_B64).expect("U1");
-    for (name, text) in [("cli/k2", &cli), ("scripts/install-daemon.sh", &inst)] {
+    for (name, text) in [("cli/k2", &cli), ("scripts/install-daemon.sh", &inst), ("scripts/provision-k5-server.sh", &server)] {
         assert!(!text.contains(LEGACY_UPDATER_KEY_B64) && !text.contains(&u1_wrapped), "{name} still carries U1");
     }
     for f in ["crates/k2-daemon/src/update_routes.rs", "crates/k2-daemon/src/update_routes_tests.rs", "src-tauri/src/commands/updater.rs"] {

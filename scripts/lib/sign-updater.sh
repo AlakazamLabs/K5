@@ -195,7 +195,7 @@ k2u_keychain_service() {
 #   k2u_source_keys all      every UPDATER_KEYS line (U2, U3), one per line
 k2u_source_keys() {
     python3 -I - "$K2U_SRC_ROOT/crates/k2-release-keys/src/lib.rs" "$1" <<'PY'
-import re, sys
+import base64, re, sys
 src, which = open(sys.argv[1]).read(), sys.argv[2]
 if which == "legacy":
     m = re.search(r'pub const LEGACY_UPDATER_KEY_B64: &str = "([^"]+)";', src)
@@ -203,6 +203,8 @@ if which == "legacy":
     sys.exit(0)
 block = src[src.index("// BEGIN UPDATER_KEYS"):src.index("// END UPDATER_KEYS")]
 keys = re.findall(r'role: "([a-z]+)",\s*key_id: "([0-9A-F]{16})",\s*public_key_b64: "([^"]+)"', block)
+if any(base64.b64decode(k[2])[2:10] == b"NOTAREAL" for k in keys):
+    sys.exit("UPDATER_KEYS holds a stand-in line, not a key (scripts/updater-key-ceremony.sh pubkeys --stand-in): nothing is signed from this tree")
 if which == "all":
     print("\n".join(k[2] for k in keys))
 elif which == "primaries":
@@ -619,6 +621,7 @@ k2u_preflight() {
     v="$(minisign -v 2>&1 | sed -n 's/^minisign \([0-9][0-9.]*\).*/\1/p' | head -1)"
     python3 -I -c 'import sys; p=[int(x) for x in sys.argv[1].split(".")]; sys.exit(0 if p >= [0,11] else 1)' "${v:-0}" \
         || { k2u_fail "minisign ${v:-?} is too old; 0.11 or newer signs prehashed by default (brew upgrade minisign)"; return 1; }
+    v="$(k2u_source_keys all 2>&1)" || case "$v" in *"stand-in line"*) k2u_fail "$v"; return 1 ;; esac
     [ -n "$(k2u_source_keys all 2>/dev/null)" ] \
         || { k2u_fail "UPDATER_KEYS in crates/k2-release-keys/src/lib.rs is empty: the update-key ceremony (scripts/updater-key-ceremony.sh) has not landed. A release now would ship installs that can never update."; return 1; }
     # Before anything is built: installs on the previous release must trust

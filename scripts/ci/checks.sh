@@ -296,6 +296,8 @@ part_web() {
         "bash tests/packaging/compute-release.sh" \
         "bash tests/packaging/release-intel-fetch-retry.sh" \
         "bash tests/packaging/updater-signing.sh" \
+        "bash tests/packaging/updater-key-ceremony-brands.sh" \
+        "bash tests/packaging/update-key-copies.sh" \
         "bash tests/packaging/ci-gate.sh" \
         "bash tests/packaging/checks-collect.sh" \
         "bash tests/packaging/test-sharded.sh" \

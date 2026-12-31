@@ -76,6 +76,16 @@ fn quoted_after(s: &str, from: usize, name: &str) -> Option<(String, usize)> {
     Some((s[at..end].to_string(), end))
 }
 
+/// The key id of a stand-in line (its bytes are `NOTAREAL`; ids print them in
+/// reverse): no secret key exists for it. `updater-key-ceremony.sh pubkeys
+/// --stand-in` writes one for a try; a release build refuses it (build.rs).
+pub const STAND_IN_ID: &str = "4C41455241544F4E";
+
+/// Whether `k` is a stand-in, by its id or by the id inside its line.
+pub fn is_stand_in(k: &Key) -> bool {
+    k.key_id == STAND_IN_ID || key_id_of(&k.pubkey).as_deref() == Some(STAND_IN_ID)
+}
+
 /// K2's own keys (the ceremony's `UPDATER_KEYS` block in `lib.rs`) and the
 /// retired key U1 (`LEGACY_UPDATER_KEY_ID` / `_B64`).
 pub fn own_keys(lib_rs: &str) -> Result<(Vec<Key>, Key), String> {
@@ -307,6 +317,17 @@ pub(crate) mod tests {
     pub(crate) fn this_brand() -> String {
         let p = env!("K2_UPDATE_KEYS_BRAND_FILE");
         std::fs::read_to_string(p).unwrap_or_else(|e| panic!("read {p}: {e}"))
+    }
+
+    #[test]
+    fn a_stand_in_is_told_from_a_key() {
+        let key = |key_id: &str, pubkey: &str| Key { role: "primary".into(), key_id: key_id.into(), pubkey: pubkey.into() };
+        assert!(is_stand_in(&key(STAND_IN_ID, "")));
+        let line = |id: &[u8]| base64::engine::general_purpose::STANDARD.encode([b"Ed".as_slice(), id, &[7u8; 32]].concat());
+        assert!(is_stand_in(&key("", &line(b"NOTAREAL"))), "by its line, whatever id is written beside it");
+        assert!(!is_stand_in(&key("", &line(b"NOTAREAM"))), "all eight bytes of the id count");
+        let (own, retired) = own_keys(include_str!("lib.rs")).expect("lib.rs");
+        assert!(own.iter().filter(|k| !is_stand_in(k)).count() >= 3 && !is_stand_in(&retired));
     }
 
     #[test]
