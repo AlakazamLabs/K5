@@ -101,7 +101,7 @@ K5_DOWNLOADS="https://dl.k5.dev/k5/releases/download"
 K5_RELEASE_REPO="AlakazamLabs/K5"
 K5_RELEASE_REPO_NAMES="Alakazam-211/K2 AlakazamLabs/K5"
 K5_FEED_TAG="k5-feed"
-K5_UPDATE_PUBKEYS="RWRpK+630xTKdopKvlpWVqvnEwqyK1CZ+F5deeRjpGA2ywyWS8NnOrpv RWQlqbL30xZY/fU1urbKBchhtcGIDz2d8bT1Ptd5kNeiJ4PJ/Zlkoc8d RWSkAlEaeKUBUZhQA52GoMLa0rt8KLdEoto26gLHRpm9QIC5ColsvG/Y"
+K5_UPDATE_PUBKEYS="RWRpK+630xTKdopKvlpWVqvnEwqyK1CZ+F5deeRjpGA2ywyWS8NnOrpv RWQlqbL30xZY/fU1urbKBchhtcGIDz2d8bT1Ptd5kNeiJ4PJ/Zlkoc8d RWSdo7x2IP/ombtFV31LEyVQZ/8RRlSaeXYV1JKMWoJMCn/hP82x5fHb RWSkAlEaeKUBUZhQA52GoMLa0rt8KLdEoto26gLHRpm9QIC5ColsvG/Y"
 # Releases before this one are K2's: a manifest naming one is K2's feed.
 K5_FIRST_VERSION="0.47.0"
 # The first release whose provision-k2-server.sh has the K5 mode (needed
