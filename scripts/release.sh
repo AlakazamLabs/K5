@@ -65,7 +65,8 @@
 #   the build, through this Mac (scripts/lib/windows-sign-broker.sh).
 #   ON by default from 0.46.15: K2_SKIP_WINDOWS_NSIS defaults to 0; run with
 #   K2_SKIP_WINDOWS_NSIS=1 to leave Windows out. A failed build soft-fails
-#   (the release goes out without it, loudly) unless K2_REQUIRE_WINDOWS_NSIS=1.
+#   (the release goes on without it, loudly, and is not green: a held one is
+#   not promoted) unless K2_REQUIRE_WINDOWS_NSIS=1.
 #   See scripts/windows-nsis-build.sh + wiki "Ops - Windows Build Box".
 #
 # Arch/Omarchy pacman — not built on this Mac and not waited on before the
@@ -4260,6 +4261,7 @@ export K2_SKIP_WINDOWS_NSIS="${K2_SKIP_WINDOWS_NSIS:-0}"
 echo ""
 echo "Step 9.5: Windows NSIS installer, Beta (${K2_WINDOWS_SSH_HOST:-k2-win-ax41})..."
 WIN_PATCH_FAILED=""
+WIN_SETUP_MISSING=""
 # Dry run: no tag; the box builds the release commit Step 8.9 made.
 if k2dry_on; then export K2_WINDOWS_REF="$K2_RELEASE_TREE_REF"; fi
 _rt_start 9.5:build "Windows build on the Windows box, copied back"
@@ -4344,6 +4346,8 @@ if [ "$WIN_NSIS_RC" -ne 0 ] && [ "${K2_SKIP_WINDOWS_NSIS}" != "1" ]; then
         echo "  FATAL: Windows NSIS failed (rc=$WIN_NSIS_RC) and K2_REQUIRE_WINDOWS_NSIS=1." >&2
         exit 1
     fi
+    # Not green (k2_release_not_green): a held run isn't promoted without it.
+    WIN_SETUP_MISSING=1
     echo "  WARNING: Windows NSIS failed or skipped upload (rc=$WIN_NSIS_RC) — macOS/Linux release still live." >&2
     # The build asks the signer whether to sign, and the second script minisigns before
     # it uploads, checks what it published, and never replaces a published setup.
@@ -4750,7 +4754,7 @@ fi
 # release-complete.json on any of it, and a held run records it (promote
 # writes release-complete.json only when it is empty).
 k2_release_not_green() {
-    printf '%s ' ${VERIFY_FAILED:+manifests} ${WIN_PATCH_FAILED:+windows} ${U2_VERIFY_FAILED:+signatures} \
+    printf '%s ' ${VERIFY_FAILED:+manifests} ${WIN_PATCH_FAILED:+windows} ${WIN_SETUP_MISSING:+windows} ${U2_VERIFY_FAILED:+signatures} \
         ${DAEMON_SIGN_FAILED:+linux-daemons} ${ROOT_HELPER_SIGN_FAILED:+root-helper} ${K2_NODE_SIGN_FAILED:+k2-node} \
         ${APP_ENGINE_SIGN_FAILED:+app-engine} ${LINUX_SUMS_FAILED:+linux-sums} ${ARCH_PKG_FAILED:+arch} ${ARCH_PKG_PENDING:+arch-pending} \
         ${K2_LATEST_FAILED:+releases-latest}
@@ -4913,6 +4917,7 @@ echo "  https://github.com/${RELEASE_REPO}/releases/tag/${TAG}"
 fi
 [ -n "$VERIFY_FAILED" ] && echo "  ⚠  UPDATER MANIFEST CHECK FAILED — see Step 10 above (updater may 'Could not fetch a valid release JSON' until it clears)"
 [ -n "$WIN_PATCH_FAILED" ] && echo "  ⚠  WINDOWS latest.json NOT PATCHED — bash scripts/windows-patch-latest-json.sh ${VERSION} dist-windows/${K2RN_SETUP_EXE}"
+[ -n "$WIN_SETUP_MISSING" ] && echo "  ⚠  NO WINDOWS SETUP ON ${TAG}: its build or its signing failed (Step 9.5 has the re-run). A held release is not promoted until then: re-run, then release-promote.sh ${VERSION} --record and --clear windows"
 [ -n "$U2_VERIFY_FAILED" ] && echo "  ⚠  U2 OR U1 SIGNATURES MISSING OR BAD IN THE PUBLISHED MANIFESTS — some installs can't update (Step 10)"
 [ -n "$DAEMON_SIGN_FAILED" ] && echo "  ⚠  LINUX DAEMONS NOT SIGNED — bash scripts/sign-daemon.sh ${DAEMON_SIGN_ARGS[*]}"
 [ -n "$ROOT_HELPER_SIGN_FAILED" ] && echo "  ⚠  ROOT HELPER NOT SIGNED — $(k2_root_key_rerun sign-root-helper.sh)"

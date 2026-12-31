@@ -66,6 +66,7 @@ def cut(name, start, ends):
 cut("step86", "# ── Step 8.6: Publish hosted-web SPA", ["# ── Step 8.65"])
 cut("step9", "# ── Step 9: Create the GitHub release (attaches", ["# ── Step 9.5"])
 cut("step10base", 'VERIFY_BASE="https://github.com/', ['VERIFY_FAILED=""'])
+cut("winfail", 'if [ "$WIN_NSIS_RC" -ne 0 ] && ', ["\nfi\n"])
 cut("step1065", "# ── Step 10.65", ["# What isn't green"])
 cut("step108", "# What isn't green", ["k2dry_step 10.7"])
 cut("step109", "# ── Step 10.9", ['\necho ""\necho "═══'])
@@ -246,7 +247,7 @@ run_release() {
                 "$LATEST_JSON" "$DIST_DIR/daemon-latest.json" "$DIST_DIR/${P}_${VERSION}_amd64.deb" "$DIST_DIR/SHA256SUMS-linux-x86_64.txt"
                 "$DIST_DIR/THIRD-PARTY-NOTICES.txt" "$DIST_DIR/THIRD-PARTY-NOTICES.txt.sha256")
             NOTES_SRC=/dev/null
-            VERIFY_FAILED="" WIN_PATCH_FAILED="" U2_VERIFY_FAILED="" DAEMON_SIGN_FAILED="${T_DAEMON_SIGN_FAILED:-}" ROOT_HELPER_SIGN_FAILED="${T_HELPER_SIGN_FAILED:-}"
+            VERIFY_FAILED="" WIN_PATCH_FAILED="" WIN_SETUP_MISSING="${T_WIN_SETUP_MISSING:-}" U2_VERIFY_FAILED="" DAEMON_SIGN_FAILED="${T_DAEMON_SIGN_FAILED:-}" ROOT_HELPER_SIGN_FAILED="${T_HELPER_SIGN_FAILED:-}"
             K2_NODE_SIGN_FAILED="" APP_ENGINE_SIGN_FAILED="" LINUX_SUMS_FAILED="" ARCH_PKG_FAILED=""
             ARCH_PKG_PENDING="${T_ARCH_PENDING:-}" K5_FEEDS_FAILED="" K5_FEEDS_HELD="" K5_FEEDS_DEFERRED=""
             for f in "$@"; do source "$f"; done
@@ -320,6 +321,25 @@ check '[ "$rc" = 0 ] && ! grep -q "^k2-feed publish" "$tmp/calls-k2uns" && grep 
 rc="$(run_release k5unsh k5 "$V5" T_HELPER_SIGN_FAILED=1 K2_RELEASE_HOLD=1)"
 check '[ "$rc" = 0 ] && [ -z "$(publishing "$tmp/calls-k5unsh")" ] && [ "$(hj "$tmp/audit-k5unsh/$V5/hold" not_green)" = root-helper ]' \
     "held: still nothing published, and root-helper is recorded not green (promote refuses it)" "rc=$rc $(publishing "$tmp/calls-k5unsh")"
+
+echo "== the Windows setup is missing: not green, and a held run isn't promoted =="
+# Step 9.5's own last block, as written: what it leaves behind.
+winfail() { # <rc> [name=value]...
+    local n="$1"; shift
+    env VERSION="$V5" WIN_NSIS_RC="$n" K2_SKIP_WINDOWS_NSIS=0 "$@" bash -c 'set -euo pipefail; k2dry_on() { return 1; }
+        WIN_SETUP_MISSING=""; source "$1"; echo "missing=[$WIN_SETUP_MISSING]"' _ "$tmp/winfail-whole.sh" 2>/dev/null || echo "exit $?"
+}
+{ cat "$tmp/winfail.sh"; printf '\nfi\n'; } > "$tmp/winfail-whole.sh"
+check '[ "$(winfail 1)" = "missing=[1]" ] && [ "$(winfail 0)" = "missing=[]" ] && [ "$(winfail 1 K2_SKIP_WINDOWS_NSIS=1)" = "missing=[]" ] && [ "$(winfail 1 K2_REQUIRE_WINDOWS_NSIS=1)" = "exit 1" ]' \
+    "a failed build is remembered; a good one and Windows left out on purpose aren't; required, it ends the run" "$(winfail 1) $(winfail 0) $(winfail 1 K2_SKIP_WINDOWS_NSIS=1) $(winfail 1 K2_REQUIRE_WINDOWS_NSIS=1)"
+rc="$(run_release k5win k5 "$V5" T_WIN_SETUP_MISSING=1 K2_RELEASE_HOLD=1)"
+check '[ "$rc" = 0 ] && [ "$(hj "$tmp/audit-k5win/$V5/hold" not_green)" = windows ]' "held: windows is recorded not green" "rc=$rc $(tail -8 "$tmp/out-k5win")"
+rc="$(promote k5win "$V5" win1)"
+check '[ "$rc" = 1 ] && phas win1 "not promoted: not green (windows)" && phas win1 "--clear windows" && [ -z "$(writes win1)" ]' \
+    "promote refuses it and publishes nothing" "rc=$rc $(tail -6 "$tmp/pout-win1") $(writes win1)"
+rc="$(run_release k5rcwin k5 0.47.6-rc.1 T_WIN_SETUP_MISSING=1)"
+check '[ "$rc" = 0 ] && ! grep -q "^k5-feed" "$tmp/calls-k5rcwin" && has k5rcwin "NOT moved: the run is not green (windows)"' \
+    "an rc without it: the beta feed does not move" "rc=$rc $(tail -8 "$tmp/out-k5rcwin")"
 
 echo "== a release candidate: held, and the beta feed is the one feed it moves =="
 RC5=0.47.6-rc.1
