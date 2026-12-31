@@ -780,7 +780,8 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
           ) : (
             <EditorFile
               key={filePath}
-              {...{ filePath, kind: editorKind, scope: room.scope, base: content, text: editedContent ?? content, setBase: setContent, setText: setEditedContent, cursor: cursorInfo, locked: textLock !== null, readOnly: roReason }}
+              {...{ filePath, kind: editorKind, scope: room.scope, base: content, text: editedContent ?? content, setBase: setContent, cursor: cursorInfo, locked: textLock !== null, readOnly: roReason }}
+              setText={(t) => setEditedContent(t === null ? null : (flushRef.current.editedContent = t))} // a text at once, as in codeEditor: a read that lands before the next render sees it
               baseAbsent={readOkPathRef.current !== filePath}
               saveNew={isNewUntitledFile(filePath, readOkPathRef.current) ? (t) => saveFile(t).then((why) => { if (why) throw why }) : undefined}
               notice={<>{refusedBar}{liveEnded && !liveOn && <LiveOffNotice onDismiss={() => setLiveEnded(false)} />}{rereadBar}</>}
