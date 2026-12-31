@@ -3,10 +3,6 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
-## 0.47.8-rc.1 — Test release
-
-- **The first test release of 0.47.8,** for trying it before everyone else. It has everything listed under 0.47.8 below.
-
 ## 0.47.8 — Your look back at 2026
 
 ### Your 2026
@@ -20,6 +16,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **An open file follows what others save.** When an agent saves the file you have open and you haven't changed it, the tab shows the new text.
 - **A Linux server's virtual desktop has a plain background** with the logo in the middle. A desktop you've set up yourself stays as it is.
 - **Fixed: on Windows, New Window and opening a ticket in its own window** no longer freeze the app.
+- **Fixed: with "New markdown editor" or "New code editor" on, text that K5 brings back now has all your unsaved changes,** even if somebody else saved or deleted the file in the meantime. Where you both changed the same lines, you see both versions.
 - **Known issue, as in 0.47.7:** if you quit K5 with Cmd+Q, or close an extra window with its red button, K5 doesn't ask about text you haven't saved. Save it first. Cmd+Q doesn't save a running timer's time either: stop the timer first.
 - **Known issue, as in 0.47.7:** on a Mac, if you've turned off "Keep server running when the window is closed", the main window's red button ends all running agents without asking. Leave the setting on, or quit with Cmd+Q: your agents go on.
 
