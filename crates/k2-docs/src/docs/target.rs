@@ -330,6 +330,14 @@ pub(crate) fn with_k2_dot_dir(rel: &str) -> String {
     }
 }
 
+/// `rel` as each private folder in it sees it.
+pub(crate) fn in_each_dot_dir(rel: &str) -> Vec<String> {
+    let lower = rel.to_ascii_lowercase();
+    let segs: Vec<&str> = lower.split('/').collect();
+    let at = (0..segs.len()).filter(|&i| k2_core::paths::is_workspace_dot_dir(segs[i]));
+    at.map(|i| with_k2_dot_dir(&segs[i..].join("/"))).collect()
+}
+
 /// True for a path K2 generates (lowercase compare; `*` = one segment).
 pub fn is_generated(rel: &str) -> bool {
     let lower = with_k2_dot_dir(rel);

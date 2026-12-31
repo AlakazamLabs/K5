@@ -307,10 +307,18 @@ pub fn cap_agent_folder(r: DocRights, rel: &str) -> DocRights {
     DocRights { edit: false, ..r }
 }
 
-/// `rel` (workspace-relative) is the workspace's agent folder or inside it.
+/// `rel` (workspace-relative) is an agent folder or inside it, in any private
+/// folder below the workspace's and in every layout
+/// (`k2_core::workspace::agent_identity::agent_dir`).
 pub fn is_agent_folder(rel: &str) -> bool {
-    let l = super::target::with_k2_dot_dir(rel.trim_start_matches("./"));
-    l == ".k2/agent" || l.starts_with(".k2/agent/")
+    super::target::in_each_dot_dir(rel).iter().any(|l| {
+        let mut parts = l.split('/').skip(1);
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some("agent"), ..) | (Some("agents"), Some(_), Some(_), _) => true,
+            (Some("skills" | "agent-templates"), Some(_), Some(file), None) => matches!(file.trim_end_matches(['.', ' ']), "role.md" | "agent.md"),
+            _ => false,
+        }
+    })
 }
 
 /// An agent's rights on a doc in workspace `space`. Its own workspace: all.
