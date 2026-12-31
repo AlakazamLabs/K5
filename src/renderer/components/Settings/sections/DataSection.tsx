@@ -16,6 +16,7 @@
 // daemon's report, never the platform). Unsupported: sample data under
 // the shared Linux note, every change off, no further network calls.
 
+import { useClosesWithSignIn } from '@/lib/hold-sign-in'
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { useProjectsStore } from '@/stores/projects'
 import { useWindowModeStore } from '@/stores/window-mode'
@@ -209,6 +210,7 @@ function ActionSheet({
   onClose: () => void
   testId: string
 }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [refused, setRefused] = useState(false)

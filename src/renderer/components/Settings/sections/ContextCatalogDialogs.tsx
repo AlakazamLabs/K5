@@ -3,6 +3,7 @@
 // (AccessDialogs.tsx): one width, top edge in one place, labelled
 // full-width fields, the server's reason when a write fails.
 
+import { useClosesWithSignIn } from '@/lib/hold-sign-in'
 import React, { useId, useState } from 'react'
 import { Button, Input } from '@/components/ui'
 import {
@@ -204,6 +205,7 @@ export function DeletePackDialog({
   onClose: () => void
   onDeleted: (pack: ContextCatalogEntry) => void
 }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 

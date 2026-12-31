@@ -26,6 +26,7 @@
 // /cli/sew/admin/agents` + grant/set/revoke, `GET /cli/sew/approvals` +
 // approve/deny, `GET /cli/sew/admin/deliveries` + set/reset).
 
+import { useClosesWithSignIn } from '@/lib/hold-sign-in'
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { openOwnerLink } from '@/lib/owner-link'
 import { Button, Callout, Checkbox, Input, Radio, Toggle } from '@/components/ui'
@@ -880,6 +881,7 @@ function UninstallSheet({
   onClose: () => void
   onDone: (n: Notice) => void
 }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const you = youOf(status)
   const { confirm, ui } = usePersonConfirm()
   const [dropGrants, setDropGrants] = useState(false)
@@ -1524,6 +1526,7 @@ function BindSheet({ onClose, onBound }: { onClose: () => void; onBound: (s: { a
 }
 
 function UnbindSheet({ space, onClose, onDone }: { space: SewAppSpace; onClose: () => void; onDone: (removed: boolean) => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [remove, setRemove] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<SewFailure | null>(null)

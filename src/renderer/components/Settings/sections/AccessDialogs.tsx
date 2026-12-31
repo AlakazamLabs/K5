@@ -6,6 +6,7 @@
 // and what to do next. A password is shown once, in the open dialog only:
 // closing drops it.
 
+import { useClosesWithSignIn } from '@/lib/hold-sign-in'
 import { OneSignIn } from '../shared/OneSignIn'
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -336,6 +337,7 @@ export function PasswordResetDialog({
   onDone: () => void
   onClose: () => void
 }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [mode, setMode] = useState<'make' | 'type'>('make')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -487,6 +489,7 @@ export function ConfirmSheet({
   onCancel: () => void
   testId: string
 }): React.JSX.Element {
+  useClosesWithSignIn(onCancel)
   return (
     <AccessSheet
       title={title}

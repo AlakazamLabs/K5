@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import { useClosesWithSignIn } from '@/lib/hold-sign-in'
 import { floatMaterial } from '@/components/ui/float-material'
 import { DialogCloseButton, DialogScrim, useDialogCancel } from '@/components/ui'
 import { registerLeaveGuard, type LeaveChoice } from '@/stores/tabs'
@@ -26,6 +27,7 @@ interface UnsavedChangesModalProps {
 function UnsavedChangesModal({ onChoose }: UnsavedChangesModalProps): React.JSX.Element {
   // Esc, the × and a press outside == Cancel (stay; nothing saved or dropped).
   const cancel = useDialogCancel(() => onChoose('cancel'))
+  useClosesWithSignIn(() => onChoose('cancel'))
 
   return (
     <DialogScrim

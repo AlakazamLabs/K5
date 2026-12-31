@@ -23,6 +23,8 @@
 // prepared, rendered ONLY behind an explicit expand, always as plain text
 // (a pre-wrapped text box), never HTML, never auto-shown.
 
+import { holdSignIn, useClosesWithSignIn } from '@/lib/hold-sign-in'
+import { OneSignIn } from '../shared/OneSignIn'
 import React, { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { useProjectsStore } from '@/stores/projects'
 import { useWindowModeStore } from '@/stores/window-mode'
@@ -717,6 +719,7 @@ function ServerTab({
 }
 
 function DisableDialog({ onClose, onDone }: { onClose: () => void; onDone: (warning?: string) => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const run = async (): Promise<void> => {
@@ -765,6 +768,7 @@ function UninstallDialog({
   onClose: () => void
   onDone: (purged: boolean) => void
 }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [purge, setPurge] = useState(false)
   const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
@@ -1339,6 +1343,7 @@ function SendingGroup({ detail, canMutate, onChanged }: { detail: DomainDetail; 
 }
 
 function RemoveDomainDialog({ domain, onClose, onDone }: { domain: string; onClose: () => void; onDone: (retired: number, purged: boolean) => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [purge, setPurge] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1560,6 +1565,7 @@ function AddressesTab({
 }
 
 function RetireDialog({ row, onClose, onDone }: { row: AddressRow; onClose: () => void; onDone: (row: AddressRow) => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const run = async (): Promise<void> => {
@@ -1599,14 +1605,18 @@ function RetireDialog({ row, onClose, onDone }: { row: AddressRow; onClose: () =
   )
 }
 
-function RotateDialog({ row, onClose, onDone }: { row: AddressRow; onClose: () => void; onDone: (c: RotatedMailboxPassword) => void }): React.JSX.Element {
+export function RotateDialog({ row, onClose, onDone }: { row: AddressRow; onClose: () => void; onDone: (c: RotatedMailboxPassword) => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const run = async (): Promise<void> => {
     setBusy(true)
     setError(null)
     try {
-      onDone(await rotateAddressPassword(row.address))
+      const still = holdSignIn()
+      const made = await rotateAddressPassword(row.address)
+      // It is shown to whoever asked for it, and to nobody who came meanwhile.
+      if (still()) onDone(made)
     } catch (e) {
       setError(reasonOf(e))
     } finally {
@@ -1638,7 +1648,8 @@ function RotateDialog({ row, onClose, onDone }: { row: AddressRow; onClose: () =
   )
 }
 
-function PasswordShownOnce({ creds, onClose }: { creds: RotatedMailboxPassword; onClose: () => void }): React.JSX.Element {
+export function PasswordShownOnce({ creds, onClose }: { creds: RotatedMailboxPassword; onClose: () => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   return (
     <AccessSheet
       title={`New password for ${creds.address}`}
@@ -1654,7 +1665,7 @@ function PasswordShownOnce({ creds, onClose }: { creds: RotatedMailboxPassword; 
       <Surface chamfer material="tile" className="divide-y divide-[var(--color-border)]">
         <CopyLine mono={false} label="Server" value={creds.imap?.host || creds.submission?.host || ''} />
         <CopyLine mono={false} label="Username" value={creds.username || creds.address} />
-        <CopyLine mono={false} label="Password" value={creds.password} testId="hosting-once-password" />
+        <OneSignIn><CopyLine mono={false} label="Password" value={creds.password} testId="hosting-once-password" /></OneSignIn>
       </Surface>
       <p className={DIALOG_MUTED}>
         Incoming mail (IMAP) on port {creds.imap?.port ?? 443}, sending (SMTP) on port {creds.submission?.port ?? 465}. {PRODUCT_NAME} won’t show this password again.
@@ -1826,6 +1837,7 @@ function ApprovalRow({ item, canMutate, onDecided }: { item: ApprovalItem; canMu
 }
 
 function DenyDialog({ item, onClose, onDone }: { item: ApprovalItem; onClose: () => void; onDone: () => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

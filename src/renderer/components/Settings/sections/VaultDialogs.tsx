@@ -14,6 +14,7 @@
 // - the 24 recovery words live in the dialog's state only, are never
 //   copied to the clipboard, and are gone once the check step starts.
 
+import { useClosesWithSignIn } from '@/lib/hold-sign-in'
 import { OneSignIn } from '../shared/OneSignIn'
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { Button, Callout, Input, Radio, Spinner, Surface, Textarea } from '@/components/ui'
@@ -332,6 +333,7 @@ function Waiting({ text }: { text: string }): React.JSX.Element {
 /** Show a value after a confirm. The value lives in this dialog only: masked
  *  until Show, gone after 30 seconds or when the dialog closes. */
 export function RevealDialog({ secret, onClose }: { secret: VaultSecret; onClose: () => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const formId = useId()
   const c = useVaultConfirm('reveal', secret.id, secret.name)
   const [shown, setShown] = useState<{ value: string; version: number } | null>(null)
@@ -700,6 +702,7 @@ export function AddSecretDialog({
 // ── Rotate ──────────────────────────────────────────────────────────
 
 export function RotateDialog({ secret, onClose, onSaved }: { secret: VaultSecret; onClose: () => void; onSaved: (note: string) => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const formId = useId()
   const fieldRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null)
   const id = useId()
@@ -762,6 +765,7 @@ export function RotateDialog({ secret, onClose, onSaved }: { secret: VaultSecret
 
 /** Each change saves at once (as the vault's policy call does). */
 export function SitesDialog({ secret, onClose, onChanged }: { secret: VaultSecret; onClose: () => void; onChanged: () => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [hosts, setHosts] = useState<string[]>(secret.hosts)
   const [draft, setDraft] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -859,6 +863,7 @@ export function SavedLine({ text }: { text: string }): React.JSX.Element {
 // ── How agents get it ───────────────────────────────────────────────
 
 export function DeliveryDialog({ secret, onClose, onSaved }: { secret: VaultSecret; onClose: () => void; onSaved: (note: string) => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const [delivery, setDelivery] = useState(secret.defaultDelivery === 'proxy' ? 'fetch' : secret.defaultDelivery)
   const [ceiling, setCeiling] = useState(secret.deliveryCeiling === 'proxy' ? 'fetch' : secret.deliveryCeiling)
   const [error, setError] = useState<string | null>(null)
@@ -922,6 +927,7 @@ export function DeliveryDialog({ secret, onClose, onSaved }: { secret: VaultSecr
 // ── Share ───────────────────────────────────────────────────────────
 
 export function ShareDialog({ secret, onClose, onSaved }: { secret: VaultSecret; onClose: () => void; onSaved: (note: string) => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const formId = useId()
   const projects = useProjectsStore((s) => s.projects)
   const [to, setTo] = useState('ws:*')
@@ -1019,6 +1025,7 @@ export function ShareDialog({ secret, onClose, onSaved }: { secret: VaultSecret;
 // ── Delete ──────────────────────────────────────────────────────────
 
 export function DeleteDialog({ secret, onClose, onDeleted }: { secret: VaultSecret; onClose: () => void; onDeleted: (note: string) => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const formId = useId()
   const [typed, setTyped] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -1180,6 +1187,7 @@ type RecoveryStep =
 /** Set up the vault's recovery key (§7.4, VS2): confirm it's you, write
  *  down 24 words shown once, type three back. */
 export function RecoveryDialog({ onClose, onConfirmed }: { onClose: () => void; onConfirmed: () => void }): React.JSX.Element {
+  useClosesWithSignIn(onClose)
   const c = useVaultConfirm('recovery-setup', undefined, 'recovery key')
   const [state, setState] = useState<RecoveryStep>({ step: 'intro' })
   const [error, setError] = useState<{ what: string; next: string; detail: string } | null>(null)
@@ -1252,7 +1260,7 @@ export function RecoveryDialog({ onClose, onConfirmed }: { onClose: () => void; 
             Write these 24 words down, in order, and keep them offline. {PRODUCT_NAME} shows them once. Anyone with these words and a copy of the vault can read
             every secret.
           </Callout>
-          <Surface chamfer material="tile" className="px-4 py-3">
+          <OneSignIn><Surface chamfer material="tile" className="px-4 py-3">
             <ol className="grid grid-cols-3 sm:grid-cols-4 gap-x-4 gap-y-1.5 font-mono type-row text-[var(--color-text-primary)] select-none">
               {state.challenge.phrase.split(/\s+/).map((w, i) => (
                 <li key={i} data-testid="vault-recovery-word">
@@ -1260,7 +1268,7 @@ export function RecoveryDialog({ onClose, onConfirmed }: { onClose: () => void; 
                 </li>
               ))}
             </ol>
-          </Surface>
+          </Surface></OneSignIn>
           <p className={MUTED}>There’s no copy button: anything on the clipboard, an agent could read.</p>
         </div>
       )
