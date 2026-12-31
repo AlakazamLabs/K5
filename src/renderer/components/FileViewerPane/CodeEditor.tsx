@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { useIsTabVisible } from '@/contexts/TabVisibilityContext'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, rectangularSelection, highlightWhitespace, gutter, GutterMarker, Decoration, ViewPlugin, ViewUpdate, type DecorationSet, scrollPastEnd } from '@codemirror/view'
-import { EditorState, RangeSet, type Extension } from '@codemirror/state'
+import { Annotation, EditorState, RangeSet, type Extension } from '@codemirror/state'
 import { lineColToPos, onFileLineRequest, peekFileLine, takeFileLine } from '@/lib/file-open-requests'
 import { invoke } from '@tauri-apps/api/core'
 // Plan B — git diff (for the gutter) is host-aware daemon data: route it
@@ -730,6 +730,9 @@ const stickyScrollPlugin = ViewPlugin.fromClass(
   }
 )
 
+/** Set on the change that puts `code` into the view: nobody typed it. */
+const putIn = Annotation.define<boolean>()
+
 export function CodeEditor({ code, filePath, scope, onSave, onChange, onCursorChange, readOnly = false, demoLineChanges, themeOverride, initialScrollTop, initialCursorPos, onPersistState, localFormat = true, display }: CodeEditorProps): React.JSX.Element {
   const localFormatRef = useRef(localFormat)
   localFormatRef.current = localFormat
@@ -787,9 +790,7 @@ export function CodeEditor({ code, filePath, scope, onSave, onChange, onCursorCh
     }])
 
     const updateListener = EditorView.updateListener.of((update) => {
-      if (update.docChanged) {
-        onChangeRef.current(update.state.doc.toString())
-      }
+      if (update.transactions.some((t) => t.docChanged && !t.annotation(putIn))) onChangeRef.current(update.state.doc.toString())
       if (update.selectionSet || update.docChanged) {
         const sel = update.state.selection.main
         const line = update.state.doc.lineAt(sel.head)
@@ -1021,13 +1022,9 @@ export function CodeEditor({ code, filePath, scope, onSave, onChange, onCursorCh
 
     const currentContent = view.state.doc.toString()
     if (code !== currentContent) {
-      view.dispatch({
-        changes: {
-          from: 0,
-          to: view.state.doc.length,
-          insert: code,
-        },
-      })
+      // Not told as typed: this runs after the drawing, and what was put in place of
+      // `code` since then would be taken back.
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: code }, annotations: putIn.of(true) })
     }
   }, [code])
 
