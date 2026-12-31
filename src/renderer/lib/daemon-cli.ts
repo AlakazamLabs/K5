@@ -202,16 +202,45 @@ export const PLACES_CLI_ROUTES: ReadonlySet<string> = new Set([
 ])
 const always = (): boolean => true
 
-/** `first`: asked as a slot comes free. Then it goes before the others that wait on its lane. */
+/** What a person did and waits on: a save, a message, an answer on a card. In
+ *  the common line these go before everything else, the chat on screen too.
+ *  (Sign-out has no line at all: it is a request of its own.) */
+export const PERSON_CLI_ROUTES: ReadonlySet<string> = new Set([
+  'fs/write-file',
+  'terminal/send-message',
+  'workspace/msg',
+  'home-chat/send',
+  'grokbots/send',
+  'feedback/comment',
+  'feedback/resolve',
+  'thread/answer',
+  'postal/decide',
+  'folder-trust/decide',
+  'app/approve',
+  'app/deny',
+  'mail/approvals/approve',
+  'mail/approvals/deny',
+  'vault/incoming/decide',
+])
+
+/** So many may go before the one that has waited longest, one after another;
+ *  then it is that one's turn. */
+const MAX_AHEAD_IN_A_ROW = 3
+
+/** `first`: asked as a slot comes free. Then it goes before the others that wait
+ *  on its lane, after what a person did (`person`). */
 interface Waiter {
   go: () => void
   first?: () => boolean
+  person?: boolean
 }
 
 interface CliSlotPool {
   inflight: number
   waiters: Waiter[]
   priorityWaiters: Waiter[]
+  /** How many in a row went before the longest waiting one. */
+  ahead: number
 }
 
 const remoteCliPools = new Map<string, CliSlotPool>()
@@ -219,7 +248,7 @@ const remoteCliPools = new Map<string, CliSlotPool>()
 function cliPoolFor(hostKey: string): CliSlotPool {
   let pool = remoteCliPools.get(hostKey)
   if (!pool) {
-    pool = { inflight: 0, waiters: [], priorityWaiters: [] }
+    pool = { inflight: 0, waiters: [], priorityWaiters: [], ahead: 0 }
     remoteCliPools.set(hostKey, pool)
   }
   return pool
@@ -228,7 +257,7 @@ function cliPoolFor(hostKey: string): CliSlotPool {
 /** Returns the pool the slot was taken from (release it there), or null
  *  when the scope is local (uncapped). A freed slot is handed straight to
  *  the next waiter (Thread lane first), so nothing can cut in between. */
-async function acquireRemoteCliSlot(scope: ServerScope, priority = false, first?: () => boolean): Promise<CliSlotPool | null> {
+async function acquireRemoteCliSlot(scope: ServerScope, priority = false, first?: () => boolean, person?: boolean): Promise<CliSlotPool | null> {
   if (!scope.isRemote) return null
   const pool = cliPoolFor(scope.hostKey)
   const cap = priority ? REMOTE_CLI_MAX_INFLIGHT + REMOTE_CLI_PRIORITY_EXTRA : REMOTE_CLI_MAX_INFLIGHT
@@ -238,9 +267,25 @@ async function acquireRemoteCliSlot(scope: ServerScope, priority = false, first?
   }
   await new Promise<void>((go) => {
     const line = priority ? pool.priorityWaiters : pool.waiters
-    line.push({ go, first })
+    line.push({ go, first, person })
   })
   return pool
+}
+
+/** Whose turn it is in the common line: what a person did, then the chat on
+ *  screen, then the longest waiting; that one at the latest after
+ *  MAX_AHEAD_IN_A_ROW others. */
+function nextInLine(pool: CliSlotPool): number {
+  if (pool.ahead < MAX_AHEAD_IN_A_ROW) {
+    let i = pool.waiters.findIndex((w) => w.person === true)
+    if (i < 0) i = pool.waiters.findIndex((w) => w.first?.() === true)
+    if (i > 0) {
+      pool.ahead += 1
+      return i
+    }
+  }
+  pool.ahead = 0
+  return 0
 }
 
 function releaseRemoteCliSlot(pool: CliSlotPool): void {
@@ -253,8 +298,7 @@ function releaseRemoteCliSlot(pool: CliSlotPool): void {
     return
   }
   if (pool.inflight <= REMOTE_CLI_MAX_INFLIGHT) {
-    const ahead = pool.waiters.findIndex((w) => w.first?.() === true)
-    const next = pool.waiters.splice(Math.max(0, ahead), 1)[0]
+    const next = pool.waiters.splice(nextInLine(pool), 1)[0]
     if (next) {
       next.go()
       return
@@ -470,7 +514,7 @@ async function cliFetchOnce(
   const at = Date.now()
   const priority = scope.urgent === true || isPriorityCliRoute(meta.route)
   const lane: CliLane = !scope.isRemote ? 'local' : priority ? 'priority' : 'normal'
-  const heldRemoteSlot = await acquireRemoteCliSlot(scope, priority, meta.first ?? (PLACES_CLI_ROUTES.has(meta.route) ? always : undefined))
+  const heldRemoteSlot = await acquireRemoteCliSlot(scope, priority, meta.first ?? (PLACES_CLI_ROUTES.has(meta.route) ? always : undefined), PERSON_CLI_ROUTES.has(meta.route))
   const tSlot = performance.now()
   let status: number | null = null
   let lastUrl = ''

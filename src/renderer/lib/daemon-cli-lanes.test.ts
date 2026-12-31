@@ -208,6 +208,108 @@ describe('Fix 1: the Thread lane', () => {
     expect(remoteCliInflightForTests('rosita.k2.dev')).toBe(0)
   })
 
+  it('what lets the chat on screen begin goes before the reads that wait, and still four at a time', async () => {
+    const held = holdAll()
+    const a = scopeForHost(A)
+    let onScreen = 'one'
+    const ask = (id: string): Promise<unknown> => daemonCliPost(a, 'workspace/ensure-pinned-chat', { project: id }, { first: () => onScreen === id })
+    const room = Array.from({ length: 4 }, () => daemonCliGet(a, 'fs/read-dir'))
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
+    const waiting = [daemonCliGet(a, 'heartbeat/list'), ask('one'), daemonCliGet(a, 'agents/list'), ask('two')]
+    await new Promise((r) => setTimeout(r, 10))
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    // The person has gone on: asked as a place comes free, not as it was asked for.
+    onScreen = 'two'
+    const next = async (n: number): Promise<string> => {
+      held[n - 5].resolve(okRes({}))
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(n))
+      expect(remoteCliInflightForTests('rosita.k2.dev')).toBe(4)
+      const call = fetchMock.mock.calls[n - 1]
+      return `${routeOf(call)} ${String((call[1] as RequestInit | undefined)?.body ?? '')}`.trim()
+    }
+    expect(await next(5)).toBe('workspace/ensure-pinned-chat {"project":"two"}')
+    // The rest in the order they came.
+    expect(await next(6)).toBe('heartbeat/list')
+    expect(await next(7)).toBe('workspace/ensure-pinned-chat {"project":"one"}')
+    expect(await next(8)).toBe('agents/list')
+    for (const h of held) h.resolve(okRes({}))
+    await Promise.all([...room, ...waiting])
+    expect(remoteCliInflightForTests('rosita.k2.dev')).toBe(0)
+  })
+
+  it.each(['projects/active', 'projects/list', 'focus-groups/list', 'workspace-layouts/load', 'workspace-layouts/desktop/load', 'auth/whoami'])(
+    'what a person needs to go anywhere ranks with the chat on screen, the longest waiting first: %s',
+    async (route) => {
+      const held = holdAll()
+      const a = scopeForHost(A)
+      const all: Promise<unknown>[] = Array.from({ length: 4 }, () => daemonCliGet(a, 'fs/read-dir'))
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
+      all.push(daemonCliGet(a, 'heartbeat/list'), daemonCliGet(a, route), daemonCliPost(a, 'workspace/ensure-pinned-chat', { project: 'p' }, { first: () => true }))
+      await new Promise((r) => setTimeout(r, 10))
+      for (let n = 4; n < 7; n++) {
+        held[n - 4].resolve(okRes({}))
+        await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(n + 1))
+      }
+      expect(fetchMock.mock.calls.slice(4).map(routeOf)).toEqual([route, 'workspace/ensure-pinned-chat', 'heartbeat/list'])
+      for (const h of held) h.resolve(okRes({}))
+      await Promise.all(all)
+    },
+  )
+
+  /** Ends the oldest request under way, `n` times; the routes that went out for them, in order. */
+  async function goNext(held: Array<{ resolve: (r: Response) => void }>, n: number): Promise<string[]> {
+    const out: string[] = []
+    for (let i = 0; i < n; i++) {
+      const before = fetchMock.mock.calls.length
+      held[before - 4].resolve(okRes({}))
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(before + 1))
+      expect(remoteCliInflightForTests('rosita.k2.dev')).toBe(4)
+      out.push(routeOf(fetchMock.mock.calls[before]))
+    }
+    return out
+  }
+  const chat = (a: ReturnType<typeof scopeForHost>, first: () => boolean): Promise<unknown> => daemonCliPost(a, 'workspace/ensure-pinned-chat', { project: 'p' }, { first })
+
+  it.each(['fs/write-file', 'terminal/send-message', 'workspace/msg', 'home-chat/send', 'thread/answer', 'app/approve', 'app/deny'])(
+    '%s goes before the chat on screen, also when it came later',
+    async (route) => {
+      const held = holdAll()
+      const a = scopeForHost(A)
+      const all = Array.from({ length: 4 }, () => daemonCliGet(a, 'fs/read-dir'))
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
+      all.push(daemonCliGet(a, 'heartbeat/list'), chat(a, () => true), daemonCliPost(a, route, { x: 1 }))
+      await new Promise((r) => setTimeout(r, 10))
+      expect(await goNext(held, 3)).toEqual([route, 'workspace/ensure-pinned-chat', 'heartbeat/list'])
+      for (const h of held) h.resolve(okRes({}))
+      await Promise.all(all)
+    },
+  )
+
+  it('somebody who goes from chat to chat without a pause: what is out of sight still has every fourth turn, the longest waiting first', async () => {
+    const held = holdAll()
+    const a = scopeForHost(A)
+    const all = Array.from({ length: 4 }, () => daemonCliGet(a, 'fs/read-dir'))
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(4))
+    all.push(daemonCliGet(a, 'heartbeat/list'), daemonCliGet(a, 'agents/list'), daemonCliGet(a, 'workspaces/list'))
+    const went: string[] = []
+    for (let i = 0; i < 12; i++) {
+      // Each turn there is a new chat on screen that waits.
+      all.push(chat(a, () => true))
+      await new Promise((r) => setTimeout(r, 0))
+      went.push(...(await goNext(held, 1)))
+    }
+    expect(went.map((r) => (r === 'workspace/ensure-pinned-chat' ? 'chat' : r))).toEqual([
+      'chat', 'chat', 'chat', 'heartbeat/list',
+      'chat', 'chat', 'chat', 'agents/list',
+      'chat', 'chat', 'chat', 'workspaces/list',
+    ])
+    // They stop: everything that waits goes.
+    await goNext(held, all.length - fetchMock.mock.calls.length)
+    for (const h of held) h.resolve(okRes({}))
+    await Promise.all(all)
+    expect(remoteCliInflightForTests('rosita.k2.dev')).toBe(0)
+  })
+
   it('pool checks (withHostCliSlot) stay on the normal slots', async () => {
     const releases: Array<() => void> = []
     const a = scopeForHost(A)
