@@ -232,22 +232,24 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
   useEffect(() => {
     mounted.current = true
     let off = false
-    const { filePath, locked, saveNew, base, baseAbsent } = live.current
+    const { filePath, locked, saveNew } = live.current
     if (!locked && !saveNew) {
       void getDraft(host, filePath).then((d) => {
         if (off || !d || !mounted.current) return
         const cur = live.current
         if (cur.text !== cur.base) return // already typing: leave it
-        const r = restoreDraft(d, base, baseAbsent)
+        // From the file as it is on the screen by now: it may have been read again since.
+        const r = restoreDraft(d, cur.base, absentRef.current)
         if (!r) {
           void clearDraft(host, filePath)
           return
         }
-        restoredFrom.current = base
+        restoredFrom.current = cur.base
+        cur.setBase(cur.base) // A read that isn't drawn yet is no base of this text: its save is asked about.
         cur.setText(r.text)
         dispatch({ type: 'restored' })
         setNotice({ kind: 'restored' })
-        if (r.kept.length) setMerge({ was: d.base, before: d.text, theirs: base, merged: r.text, kept: r.kept })
+        if (r.kept.length) setMerge({ was: d.base, before: d.text, theirs: cur.base, merged: r.text, kept: r.kept })
       })
     }
     return () => {
