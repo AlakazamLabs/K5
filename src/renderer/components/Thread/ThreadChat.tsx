@@ -69,7 +69,6 @@ import {
   threadComposeTextSlotStyle,
 } from './ThreadZenKit'
 import { useTip } from '@/lib/tip'
-import { holdOpenBox } from '@/lib/composer-drafts'
 
 /** True inside Zen (its Tickets view): the Zen root sets the `--zen-*`
  *  tokens, so the box must not set the app's over them. */
@@ -266,8 +265,6 @@ export function ThreadChatDraftComposer({
     persist.current?.(text)
   }, [])
   useImperativeHandle(apiRef, () => ({ get: () => valueRef.current, set: change }), [change])
-  // "Sign out" (web) asks before typed text is lost; some chats keep it only here.
-  useEffect(() => holdOpenBox(() => valueRef.current), [])
   return <ThreadChatComposer {...box} value={value} onChange={change} onSend={() => onSend(valueRef.current)} />
 }
 

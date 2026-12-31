@@ -22,7 +22,7 @@
 // 0.46.0: past 3 lines the box stacks like the desktop
 // Thread's (the shared rule in ThreadZenKit), on by default.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ZenWidgetBridge } from '@/lib/zen/zen-bridge'
 import { pickLocalComposeFiles } from '@/lib/pick-compose-files'
 import { focusComposeAfterAttach } from '@/lib/workspace-switch-focus'
@@ -41,10 +41,14 @@ import { readStashFile, usePromptStashStore } from '@/stores/prompt-stash'
 import { useToastStore } from '@/stores/toast'
 import {
   __resetZenComposeDraftsForTests,
-  keepZenComposeDraft,
+  keepZenComposeDraftAt,
   onZenComposeDraft,
+  restoreZenComposeDraft,
   zenComposeDraft,
+  zenComposeKey,
+  zenComposeScope,
 } from '@/lib/zen/zen-compose-drafts'
+import { useSignIn } from '@/lib/sign-in-here'
 import { takeZenComposeFocus, useZenComposeFocusStore } from '@/lib/zen/zen-compose-focus'
 import { useZenRecentFirstStore } from '@/lib/zen/zen-recent-first'
 import { ZEN_EAR_INSET } from '@/lib/zen/zen-tokens'
@@ -96,17 +100,7 @@ type Attachment = { kind: 'path'; path: string; name: string } | { kind: 'file';
 
 const baseName = (p: string): string => p.split(/[/\\]/).pop() || p
 
-export function ZenCompose({
-  bridge,
-  address,
-  label,
-  disabled,
-  attachments: allowAttachments = true,
-  onSend,
-  drawer,
-  stack = true,
-  replyKey = null,
-}: {
+interface ZenComposeProps {
   bridge: ZenWidgetBridge
   address: string
   label: string
@@ -123,8 +117,34 @@ export function ZenCompose({
    *  this conversation (`threadReplyKey` of its server and Thread address);
    *  null: this box takes no replies. */
   replyKey?: string | null
-}): React.JSX.Element {
+}
+
+/** The box of whoever is signed in on that server: another login's is another. */
+export function ZenCompose(props: ZenComposeProps): React.JSX.Element {
+  const scope = useMemo(() => zenComposeScope(props.address), [props.address])
+  return <ZenComposeBox key={`${useSignIn(scope, !props.disabled)}|${props.address}`} {...props} />
+}
+
+function ZenComposeBox({
+  bridge,
+  address,
+  label,
+  disabled,
+  attachments: allowAttachments = true,
+  onSend,
+  drawer,
+  stack = true,
+  replyKey = null,
+}: ZenComposeProps): React.JSX.Element {
   const [draft, setDraftState] = useState(() => zenComposeDraft(address))
+  // The server said who this is: with what waited for them above it.
+  const draftKey = zenComposeKey(address)
+  const drawnKey = useRef(draftKey)
+  useEffect(() => {
+    if (drawnKey.current === draftKey) return
+    drawnKey.current = draftKey
+    setDraftState(zenComposeDraft(address))
+  }, [draftKey, address])
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -145,11 +165,11 @@ export function ZenCompose({
     (next: string | ((cur: string) => string)) => {
       setDraftState((cur) => {
         const v = typeof next === 'function' ? next(cur) : next
-        keepZenComposeDraft(address, v)
+        keepZenComposeDraftAt(draftKey, v)
         return v
       })
     },
-    [address],
+    [draftKey],
   )
 
   // A draft from outside (Ask my agent): show it, caret after the first line.
@@ -245,13 +265,14 @@ export function ZenCompose({
       // The chip goes with the send (a refused send keeps it).
       if (replyTo) reply.clear()
     } catch (err) {
+      restoreZenComposeDraft(draftKey, text)
       setDraft((cur) => (cur.length === 0 ? text : cur))
       setAttachments((cur) => (cur.length === 0 ? held : cur))
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setSending(false)
     }
-  }, [address, attachments, boardContext.context, bridge, disabled, draft, onSend, reply, sending, setDraft])
+  }, [address, attachments, boardContext.context, bridge, disabled, draft, draftKey, onSend, reply, sending, setDraft])
 
   // Files just attached (a pick or a drop): the box is ready to type in,
   // caret after any words, and Return sends the files with no text. Only

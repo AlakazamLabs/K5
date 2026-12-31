@@ -25,7 +25,7 @@ import type { Room } from '@/stores/room'
 import { daemonCliPost } from '@/lib/daemon-cli'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { isMacTmpPath } from '@/lib/remote-mac-tmp'
-import { mayHaveLanded } from '@/lib/editor/save-model/write'
+import { noAnswer } from '@/lib/editor/save-model/write'
 import type { ServerScope } from '@/kessel/server-scope'
 import { GONE_WORDS, takePress, type GoneReason, type Press } from '@/lib/press'
 import { newExtension, type DocKind } from '@/lib/doc-kinds'
@@ -205,7 +205,7 @@ export async function makeBlankFile(
     // Given up before it went out, because something changed: say what.
     if (!sent && (err instanceof Stopped || (err as Error | null)?.name === 'NoMoreTries')) return stopped() ?? fail(step, `${couldnt}: ${reasonOf(err)}.`)
     const failed = fail(step, `${couldnt}: ${reasonOf(err)}.`)
-    if (!sent || !mayHaveLanded(err)) return failed
+    if (!sent || !noAnswer(err)) return failed
     // Not under another sign-in, nor for a workspace that is closed.
     const now = gone() ? null : await freeName(LOOK_TIMEOUT_MS).catch(() => null)
     if (now?.name === free.name) return failed

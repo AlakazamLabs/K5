@@ -6,7 +6,8 @@ import { terminalKill } from '@/lib/terminal-daemon'
 import { TerminalPane } from '@/kessel-term/TerminalPane'
 import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { commandBaseName } from '@/lib/editor-agent-args'
-import { primaryScope } from '@/kessel/server-scope'
+import { primaryScope, type ServerScope } from '@/kessel/server-scope'
+import { useAuthorScope } from '@/lib/author'
 import { isRemoteScope } from '@/lib/local-only-actions'
 import { useTip } from '@/lib/tip'
 
@@ -26,20 +27,20 @@ async function readEditorSession(cwd: string): Promise<string | null> {
   }
 }
 
-async function saveEditorSession(cwd: string, command: string | undefined): Promise<void> {
+async function saveEditorSession(own: ServerScope, cwd: string, command: string | undefined): Promise<void> {
   if (!command) return
   // Map command to provider name for session detection
   const provider = command === 'claude' ? 'claude' : command === 'cursor' ? 'cursor' : null
   if (!provider) return
 
   try {
-    const r = await daemonCliGet<{ sessionId: string | null }>(primaryScope(), 'chat/detect-active', {
+    const r = await daemonCliGet<{ sessionId: string | null }>(own, 'chat/detect-active', {
       provider,
       project_path: cwd,
     })
     const sessionId = r.sessionId
     if (sessionId) {
-      await daemonCliPost(primaryScope(), 'fs/write-file', {
+      await daemonCliPost(own, 'fs/write-file', {
         path: `${cwd}/${SESSION_FILE}`,
         content: sessionId,
       })
@@ -169,6 +170,8 @@ export function AIFileEditor({
 }: AIFileEditorProps): React.JSX.Element {
   const tip = useTip()
   const terminalIdRef = useRef(`ai-editor-${crypto.randomUUID()}`)
+  // Its terminal and the note of its session are whoever's opened it.
+  const own = useAuthorScope(primaryScope(), terminalIdRef.current)
   // In multi-file mode, `files[0]` is the initial active tab. In single-file
   // mode we fall back to the legacy `filePath` prop.
   const isMultiFile = !!files && files.length > 1
@@ -344,11 +347,11 @@ export function AIFileEditor({
     const id = terminalIdRef.current
     return () => {
       // Save session before killing so it can be resumed next time
-      saveEditorSession(cwdRef.current, commandRef.current).finally(() => {
-        terminalKill(primaryScope(), id).catch(() => {})
+      saveEditorSession(own, cwdRef.current, commandRef.current).finally(() => {
+        terminalKill(own, id).catch(() => {})
       })
     }
-  }, [])
+  }, [own])
 
   // Explicit close: save session, kill terminal, then notify parent.
   // If the parent has signaled `isDirty`, prompt before discarding —
@@ -368,10 +371,10 @@ export function AIFileEditor({
         }
       }
     }
-    await saveEditorSession(cwd, commandRef.current)
-    terminalKill(primaryScope(), terminalIdRef.current).catch(() => {})
+    await saveEditorSession(own, cwd, commandRef.current)
+    terminalKill(own, terminalIdRef.current).catch(() => {})
     onClose()
-  }, [cwd, onClose, isDirty, onSaveRequested])
+  }, [own, cwd, onClose, isDirty, onSaveRequested])
 
   return (
     <div className="flex flex-col h-full">

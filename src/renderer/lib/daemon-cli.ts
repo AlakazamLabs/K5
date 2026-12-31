@@ -390,12 +390,38 @@ async function retryAfterLocalTokenRefusal(
   return fresh ? again() : result
 }
 
+/** How often a request asks anew who is here, when somebody signs in while it
+ *  waits for a connection. */
+const WHO_TRIES = 3
+
+/** One request. Whose it may be is asked before it takes a connection: a server
+ *  has only a few, and the question needs one itself. */
 async function cliFetch(
   scope: ServerScope,
   meta: CliCallMeta,
   build: (creds: DaemonWsAvailable) => { url: string; init?: RequestInit },
 ): Promise<CliHttpResult> {
   assertServerScope(scope, 'daemonCli')
+  // Whatever is waited for: the server is the one of this moment.
+  const startedKey = scope.connectionKey
+  for (let left = WHO_TRIES; ; left--) {
+    if (meta.signal?.aborted) throw meta.signal.reason
+    const known = scope.askWho ? await scope.askWho() : true
+    if (meta.signal?.aborted) throw meta.signal.reason
+    try {
+      return await cliFetchOnce(scope, meta, build, startedKey)
+    } catch (err) {
+      if (!known || left <= 1 || !(err as { askAgain?: unknown } | null)?.askAgain) throw err
+    }
+  }
+}
+
+async function cliFetchOnce(
+  scope: ServerScope,
+  meta: CliCallMeta,
+  build: (creds: DaemonWsAvailable) => { url: string; init?: RequestInit },
+  startedKey: string,
+): Promise<CliHttpResult> {
   // Home's views (tickets, projects) never send another server its owner
   // key: every request, read or write, is refused before it goes.
   if (scope.homeView && homeScopeIsKeyOnly(scope)) throw new HomeKeyOnlyError(scope.hostKey)
@@ -404,18 +430,22 @@ async function cliFetch(
   // fs/write-file unmount autosave and layout save — so leftover panes
   // cannot complete against the NEW daemon. (Primary scope only: a pinned
   // scope's connection key is fixed.)
-  const startedKey = scope.connectionKey
+  throwIfHostSwitched(scope, startedKey)
   // 0.40.48: while the active REMOTE host is recovering, fail fast instead
   // of feeding the retry storm (and, in the wedged case, a poisoned pool).
-  // Checked once at entry — the post-revival replay below is exempt by
-  // construction (revival just proved the host reachable + re-authed).
-  const gate = recoveryGateAllows(scope)
-  if (!gate.ok) throw new RecoveringError(gate.label, gate.kind)
+  // Checked at entry and again on every try, after any wait — the post-revival
+  // replay below is exempt by construction (revival just proved the host
+  // reachable + re-authed).
+  const throwIfRecovering = (): void => {
+    const gate = recoveryGateAllows(scope)
+    if (!gate.ok) throw new RecoveringError(gate.label, gate.kind)
+  }
+  throwIfRecovering()
   // Fix 0 (research-remote-thread-load-v1): time the wait for a slot and
   // the network separately (lib/cli-timing, quiet unless asked).
   const t0 = performance.now()
   const at = Date.now()
-  const priority = isPriorityCliRoute(meta.route)
+  const priority = scope.urgent === true || isPriorityCliRoute(meta.route)
   const lane: CliLane = !scope.isRemote ? 'local' : priority ? 'priority' : 'normal'
   const heldRemoteSlot = await acquireRemoteCliSlot(scope, priority)
   const tSlot = performance.now()
@@ -426,9 +456,11 @@ async function cliFetch(
     throwIfHostSwitched(scope, startedKey)
     const out = await withConnRetry(async () => {
       throwIfHostSwitched(scope, startedKey)
+      throwIfRecovering()
+      if (meta.signal?.aborted) throw meta.signal.reason
       const attempt = async (): Promise<CliHttpResult> => {
         throwIfHostSwitched(scope, startedKey)
-        const creds = await scope.creds()
+        const creds = await scope.creds({ now: true })
         throwIfHostSwitched(scope, startedKey)
         if (meta.signal?.aborted) throw meta.signal.reason
         if (meta.mayTry && !meta.mayTry()) throw new NoMoreTries(meta.route)
@@ -575,9 +607,9 @@ function safeHostKey(scope: ServerScope): string {
  * `route` should be the part AFTER `/cli/`, e.g. `fs/read-dir`.
  * Returns the parsed JSON body. Throws on non-2xx.
  *
- * Desktop always appends `?token=`. Hosted web (`VITE_WEB`) omits the
- * query token and authenticates via the `k2_session` cookie
- * (`credentials: 'include'` + `X-K2-Client: web` from `withDaemonFetch`).
+ * `?token=` always carries the caller's own session, on the hosted web client
+ * too: the browser's cookie, which `withDaemonFetch` sends along, signs
+ * nobody in.
  *
  * Phase 2.5 fix (finding #547): on a network-level failure
  * (`fetch` throws — ECONNREFUSED, ENOTFOUND, …) we invalidate the
@@ -592,11 +624,12 @@ export async function daemonCliGet<T = unknown>(
   route: string,
   params?: Record<string, string | number | boolean | undefined | null>,
   /** `signal`: give the request up (a caller's own deadline), so a request
-   *  that never answers frees its slot on that server. */
-  opts?: { signal?: AbortSignal },
+   *  that never answers frees its slot on that server. `timeoutMs`: the same,
+   *  counted from when it leaves. */
+  opts?: { signal?: AbortSignal; timeoutMs?: number },
 ): Promise<T> {
   const signal = opts?.signal
-  const { res, text } = await cliFetch(scope, { route, method: 'GET' }, (creds) => ({
+  const { res, text } = await cliFetch(scope, { route, method: 'GET', signal, timeoutMs: opts?.timeoutMs }, (creds) => ({
     url: getUrl(creds, route, params),
     init: signal ? { method: 'GET', signal } : { method: 'GET' },
   }))
@@ -605,7 +638,8 @@ export async function daemonCliGet<T = unknown>(
 
 /** Build `GET/POST /cli/<route>?<params>[&token=]` for resolved creds —
  *  shared by daemonCliGet/Post/GetText so all rebuild the URL with FRESH
- *  creds on the post-revival replay. Hosted web omits `token`. */
+ *  creds on the post-revival replay. `token` is left out only when
+ *  there is none. */
 function getUrl(
   creds: DaemonWsAvailable,
   route: string,
@@ -658,8 +692,8 @@ async function confirmFor(scope: ServerScope, ask: PresenceAsk): Promise<string 
  * fields go in the body, NOT the query string — passwords and large
  * payloads (file contents) belong out of URL-logging path.
  *
- * Desktop: `?token=` as always. Hosted web: cookie auth (no query token)
- * + CSRF header via `withDaemonFetch`.
+ * `?token=` as in `daemonCliGet`; hosted web adds the CSRF header
+ * (`withDaemonFetch`).
  *
  * Same connection-retry semantics as `daemonCliGet`.
  *
@@ -751,7 +785,7 @@ export async function daemonCliGetBlob(
   opts?: { signal?: AbortSignal },
 ): Promise<Blob> {
   const signal = opts?.signal
-  const { res, text, blob } = await cliFetch(scope, { route, method: 'GET', binary: true }, (creds) => ({
+  const { res, text, blob } = await cliFetch(scope, { route, method: 'GET', binary: true, signal }, (creds) => ({
     url: getUrl(creds, route, params),
     init: signal ? { method: 'GET', signal } : { method: 'GET' },
   }))

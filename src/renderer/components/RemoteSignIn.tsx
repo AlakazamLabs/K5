@@ -38,6 +38,8 @@ import {
   useConnectHostStore,
   saveRememberedPassword,
   forgetPassword,
+  heldToken,
+  sameLoginAt,
   loginToHost,
   hostBaseUrl,
   type ConnectHost,
@@ -52,7 +54,7 @@ import { Checkbox } from '@/components/ui'
 import { SignInButton, SignInCard, SignInField } from './sign-in-look'
 import { SignInTerms } from './SignInTerms'
 import { useSingleFlight } from '@/lib/use-single-flight'
-import { autoSignIn, blockedNote, canForgetSaved, savedPasswordFor } from '@/lib/auto-sign-in'
+import { autoSignIn, autoSignInUnderWay, blockedNote, canForgetSaved, savedPasswordFor } from '@/lib/auto-sign-in'
 import { BrowserOverlayClaim } from '@/lib/browser-overlay'
 import { useCoverWindow } from '@/lib/sign-in-on-top'
 
@@ -140,13 +142,16 @@ export function RemoteSignIn({
   const finalize = async (
     uname: string,
     token: string,
-    pw: string,
+    /** Null: signed in without it, and what is saved stays as it is. */
+    pw: string | null,
     rememberPw: boolean,
   ): Promise<void> => {
     // Keychain first (GH #42): "remember" is only saved when the password
     // really landed in the keychain; a failed write is shown, not swallowed.
     let remembered = false
-    if (rememberPw) {
+    if (pw === null) {
+      remembered = rememberPw
+    } else if (rememberPw) {
       const failure = await saveRememberedPassword(host.id, pw)
       if (failure) {
         useToastStore.getState().addToast(failure, 'error', 12000)
@@ -187,6 +192,7 @@ export function RemoteSignIn({
     rememberPw: boolean,
     user = username,
     auto = false,
+    underWay?: ReturnType<typeof autoSignIn>,
   ): Promise<'done' | 'rotate' | 'failed'> => {
     const uname = user.trim()
     if (!uname) {
@@ -194,7 +200,7 @@ export function RemoteSignIn({
       return 'failed'
     }
     const hostWithUser: ConnectHost = { ...host, username: uname }
-    const result = auto ? await autoSignIn(hostWithUser, pw) : await loginToHost(hostWithUser, pw)
+    const result = auto ? await (underWay ?? autoSignIn(hostWithUser, pw)) : await loginToHost(hostWithUser, pw)
     if (!result.ok) {
       setError(result.reason || null)
       return 'failed'
@@ -227,28 +233,50 @@ export function RemoteSignIn({
   // this form's own sign-in opens keeps the password it just sent.)
   useEffect(() => {
     let cancelled = false
+    const conn = useConnectHostStore.getState
+    /** Signed in since the card opened: a renewal landed, with this card's leave. */
+    const landed = (): string | null => {
+      const entry = conn().hosts.find((h) => h.id === host.id)
+      const token = heldToken(host.id)
+      return entry && sameLoginAt(entry, host) && token !== '' && token !== host.token ? token : null
+    }
     void (async () => {
       if (openOnRotate && host.token) return
       if (hostRemember && host.username?.trim()) {
+        // Drawn again while somebody signs in on it: the app tries nothing.
+        const theirs = conn().signInBy === 'person'
+        const before = autoSignInUnderWay(host)
         // Through the gate: null once the server refused it (or wants a
         // new one), so it is not read, held or sent again.
-        const pw = await savedPasswordFor(host)
-        if (cancelled) return
+        const pw = theirs ? null : await savedPasswordFor(host)
+        // Somebody pressed Connect meanwhile: the form is theirs.
+        if (cancelled || (!theirs && conn().signInBy === 'person')) return
+        const token = theirs ? null : landed()
+        if (token !== null) {
+          const signedIn = { ...host, token }
+          if (conn().restrictedHosts.includes(host.id)) setRotation({ host: signedIn, tempPassword: pw ?? '', rememberPw: true })
+          else await finalize(host.username.trim(), token, pw, true)
+          return
+        }
         if (pw) {
+          // Or one that began while the keychain answered.
+          const underWay = before ?? autoSignInUnderWay(host) ?? undefined
           setBusy(true)
           // The saved password goes through the automatic sign-in gate: no
           // try when one already failed for this server (shows why).
-          const outcome = await flight.run(() => doLogin(pw, true, host.username, true))
+          const outcome = await flight.run(() => doLogin(pw, true, host.username, true, underWay))
           if (cancelled) return
           if (outcome === 'done') return // switched away — overlay will unmount
           // 'rotate': the step is showing. 'failed': remembered password was
           // rejected/expired → fall through to manual entry.
           setBusy(false)
+          conn().signInByPerson()
           if (outcome === 'rotate') return
         } else {
+          conn().signInByPerson()
           // Blocked: say why. Else saved as remembered, but the keychain
           // has nothing (GH #42).
-          setError(blockedNote(host) ?? REMEMBERED_PASSWORD_MISSING)
+          setError(blockedNote(host) ?? (theirs ? null : REMEMBERED_PASSWORD_MISSING))
         }
         // Refused or must-change: offer to forget it from the keychain.
         if ((await canForgetSaved(host)) && !cancelled) setForget('ask')
@@ -259,7 +287,9 @@ export function RemoteSignIn({
         passwordRef.current?.focus()
       }
     })()
-    return () => { cancelled = true }
+    return () => {
+      cancelled = true
+    }
     // host id is the stable identity; doLogin closes over `host` which is
     // stable for a given pendingSignIn render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -289,10 +319,15 @@ export function RemoteSignIn({
         setError('Enter the server password.')
         return
       }
+      useConnectHostStore.getState().signInByPerson()
       setBusy(true)
       setError(null)
-      const outcome = await doLogin(password, remember)
-      if (outcome !== 'done') setBusy(false)
+      let outcome: Awaited<ReturnType<typeof doLogin>> = 'failed'
+      try {
+        outcome = await doLogin(password, remember)
+      } finally {
+        if (outcome !== 'done') setBusy(false)
+      }
     })
 
   // The pending bar for this server, only when signing in moves the window.

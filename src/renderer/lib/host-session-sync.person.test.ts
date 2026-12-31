@@ -12,7 +12,7 @@ vi.mock('@tauri-apps/api/event', () => ({
   listen: vi.fn(async () => () => undefined),
 }))
 
-import { createHostSessionSync } from './host-session-sync'
+import { createHostSessionSync, type HostSessionEvent } from './host-session-sync'
 import { onActiveHostChange, useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 
 const B = 'b.example.k2.dev'
@@ -20,10 +20,10 @@ const C = 'c.example.k2.dev'
 const host = (id: string, hostname: string, token: string): ConnectHost =>
   ({ id, label: id, hostname, port: 443, secure: true, username: 'alice', token, remember: true, lastConnectedAt: null }) as ConnectHost
 
-function sync(tokens: Record<string, string>) {
+function sync(tokens: Record<string, string>, said: HostSessionEvent[] = []) {
   return createHostSessionSync({
     windowId: 'w1',
-    emit: async () => {},
+    emit: async (_name, event) => void said.push(event),
     listen: async () => () => {},
     hosts: () => useConnectHostStore.getState().hosts,
     windowHostKey: () => B,

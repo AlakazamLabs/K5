@@ -6,8 +6,10 @@
 // 401 is retried once (fresh creds); a second 401 is a real auth fail.
 
 import { getDaemonWs, invalidateDaemonWs, daemonHttpBase } from '@/kessel/daemon-ws'
+import { begunBy, isLoginChanged } from '@/lib/begun-by'
+import { stoppedWords } from '@/lib/sign-in-words'
 import { cliSearchParams, withDaemonFetch } from '@/web/session-token'
-import { primaryScope } from '@/kessel/server-scope'
+import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 
 export const AUDIT_TAIL_DEFAULT = 200
 export const AUDIT_TAIL_CHOICES = [50, 200, 1000] as const
@@ -154,8 +156,17 @@ export async function fetchUsersAudit(opts: {
   tail: number
   signal?: AbortSignal
 }): Promise<UsersAuditResult> {
+  try {
+    return await begunBy(primaryScope()).run((own) => readUsersAudit(own, opts), 'reads')
+  } catch (err) {
+    if (!isLoginChanged(err)) throw err
+    return { kind: 'error', message: `Couldn’t load the login history: ${stoppedWords(err.stopped)}` }
+  }
+}
+
+async function readUsersAudit(own: ServerScope, opts: { tail: number; signal?: AbortSignal }): Promise<UsersAuditResult> {
   const send = async (): Promise<Response> => {
-    const creds = await getDaemonWs(primaryScope())
+    const creds = await getDaemonWs(own)
     return fetch(
       auditUrl(creds.token, daemonHttpBase(creds), opts.tail),
       withDaemonFetch({ method: 'GET', signal: opts.signal }),
@@ -208,9 +219,18 @@ export async function fetchUsersAudit(opts: {
 }
 
 export async function fetchWhoamiRole(opts?: { signal?: AbortSignal }): Promise<ViewerRole | null> {
+  try {
+    return await begunBy(primaryScope()).run((own) => readWhoamiRole(own, opts), 'reads')
+  } catch (err) {
+    if (!isLoginChanged(err)) throw err
+    return null
+  }
+}
+
+async function readWhoamiRole(own: ServerScope, opts?: { signal?: AbortSignal }): Promise<ViewerRole | null> {
   let res: Response
   try {
-    const creds = await getDaemonWs(primaryScope())
+    const creds = await getDaemonWs(own)
     const search = cliSearchParams(creds.token)
     const q = search.toString()
     res = await fetch(

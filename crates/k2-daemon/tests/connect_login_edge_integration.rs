@@ -2157,20 +2157,26 @@ async fn the_origin_gate_on_the_tunnel_judges_by_the_real_host() {
     with_temp_home(|| {
         let _signer = seed("fwdorigin", "password123", Role::Member);
         let d = futures_block(test_harness::start(OWNER_TOKEN));
-        let r = http(d.port, "POST", LOGIN, Some(r#"{"username":"fwdorigin","password":"password123"}"#), &[]);
-        assert_eq!(r.status, 200, "loopback login; body={}", r.body);
-        let json: serde_json::Value = serde_json::from_str(&r.body).expect("login JSON");
-        let token = json["token"].as_str().expect("a session token").to_string();
-        let cookie = format!("Cookie: k2_session={token}");
         let host = format!("Host: {SUB}{}", k2_core::hosts::ZONE_SUFFIX);
-        let whoami = |port: u16, extra: &[&str]| {
-            let mut headers: Vec<&str> = vec![&cookie];
+        // A sign-out by the cookie of a new session: the answer, and whether
+        // the session is still there.
+        let sign_out = |port: u16, extra: &[&str]| {
+            let token = connect_users::create_session("fwdorigin");
+            let cookie = format!("Cookie: k2_session={token}");
+            let mut headers: Vec<&str> = vec![&cookie, "X-K2-Client: web"];
             headers.extend_from_slice(extra);
-            http(port, "GET", "/cli/auth/whoami", None, &headers)
+            let r = http(port, "POST", "/cli/auth/logout", Some(""), &headers);
+            (r, connect_users::validate_session(&token).is_some())
         };
-        let refused = |r: &Resp, what: &str| {
+        let refused = |(r, alive): (Resp, bool), what: &str| {
             assert_eq!(r.status, 403, "{what} must be refused; body={}", r.body);
             assert!(r.body.contains("origin_refused"), "{what}: {}", r.body);
+            assert!(alive, "{what}: the refused logout ended nothing");
+            assert!(r.header("Set-Cookie").is_none(), "{what}: and cleared nothing");
+        };
+        let done = |(r, alive): (Resp, bool), what: &str| {
+            assert_eq!(r.status, 200, "{what}; body={}", r.body);
+            assert!(!alive, "{what}: the session is over");
         };
 
         // Unsigned on the tunnel: a made-up forwarded host is ignored and
@@ -2178,29 +2184,24 @@ async fn the_origin_gate_on_the_tunnel_judges_by_the_real_host() {
         let fake = ["X-Forwarded-Host: evil.example", "X-Forwarded-Proto: https", "Origin: https://evil.example"];
         let mut headers: Vec<&str> = vec![&host];
         headers.extend_from_slice(&fake);
-        refused(&whoami(d.tunnel_port, &headers), "unsigned forwarded host on the tunnel");
+        refused(sign_out(d.tunnel_port, &headers), "unsigned forwarded host on the tunnel");
 
         // The hosted web client needs no forwarded host: its origin
         // follows from the real Host.
         let web_origin = format!("Origin: https://{}", k2_core::hosts::app_host(SUB));
-        let r = whoami(d.tunnel_port, &[&host, &web_origin, "X-K2-Client: web"]);
-        assert_eq!(r.status, 200, "the hosted web client through the edge; body={}", r.body);
+        done(sign_out(d.tunnel_port, &[&host, &web_origin]), "the hosted web client through the edge");
 
-        // 0.47.0 (E5): rule 2 counts only this box's own label. Another
-        // label's Host and its web client origin are refused here.
+        // Rule 2 counts only this box's own label. Another label's Host and
+        // its web client origin are refused here.
         let other_host = format!("Host: other{}", k2_core::hosts::ZONE_SUFFIX);
         let other_origin = format!("Origin: https://{}", k2_core::hosts::app_host("other"));
-        refused(&whoami(d.tunnel_port, &[&other_host, &other_origin, "X-K2-Client: web"]), "another label's web client origin");
+        refused(sign_out(d.tunnel_port, &[&other_host, &other_origin]), "another label's web client origin");
 
-        // A state-changing cookie request with no Origin is refused, even
-        // one that says same-origin.
-        let r = http(d.tunnel_port, "POST", "/cli/auth/logout", Some(""), &[&cookie, &host, "X-K2-Client: web", "Sec-Fetch-Site: same-origin"]);
-        refused(&r, "a cookie POST with no Origin");
-        assert_eq!(connect_users::validate_session(&token).as_deref(), Some("fwdorigin"), "the refused logout ended nothing");
+        // With no Origin it is refused, even one that says same-origin.
+        refused(sign_out(d.tunnel_port, &[&host, "Sec-Fetch-Site: same-origin"]), "a cookie POST with no Origin");
 
-        // Loopback (a local reverse proxy): as before.
-        let r = whoami(d.port, &fake);
-        assert_eq!(r.status, 200, "a local proxy's forwarded host; body={}", r.body);
+        // Loopback (a local reverse proxy) is believed.
+        done(sign_out(d.port, &fake), "a local proxy's forwarded host");
     });
 }
 

@@ -130,13 +130,11 @@ oversell desktop-only surfaces.
 
 ## Auth notes (Phase 1)
 
-- **Token auth only** for now (query/bearer + browser session storage after
-  login). **HttpOnly cookies** are a later phase (PRD §2.3 / phase 2).
-- Phase 1 may still use token-in-query on some paths for parity with desktop
-  remote clients — that is **not** the production web design.
-- **Do not put credentials in URLs** in production design: query tokens leak
-  into history, edge/access logs, and `Referer`. Cookie + CSRF header is the
-  intended browser transport once phase 2 lands.
+- **A request names its session**: `Authorization: Bearer` or `?token=`, with
+  the token a sign-in returns (kept in the tab's session storage). The session
+  cookie signs nobody in, on any route or socket.
+- Keep tokens out of page addresses: they'd end up in the history and in
+  `Referer`. Only requests and sockets the page makes itself carry one.
 
 ---
 
@@ -234,11 +232,12 @@ Optional env:
 
 ## Phase 2 notes (daemon + SPA)
 
-- **Cookie auth:** login with `web: true` / `X-K2-Client: web` sets the HttpOnly
-  session cookie: `__Host-k2_session` over https, `k2_session` on plain http
-  (local dev). A cookie request that may change state needs this server's
-  Origin. SPA HTTP uses `credentials: include` and omits `?token=` on
-  `/cli/*`. WebSockets still pass an in-memory token query pragmatically.
+- **The session cookie:** login with `web: true` / `X-K2-Client: web` sets an
+  HttpOnly cookie: `__Host-k2_session` over https, `k2_session` on plain http
+  (local dev). It opens nothing. Its one use is `POST /cli/auth/logout` from
+  this server's own Origin with `X-K2-Client: web`, for a page that names no
+  session: that ends the cookie's session. Requests and sockets carry
+  `?token=`.
 - **Owner wall:** `webClientEnabled` defaults **ON**. Disable with settings
   update `{"webClientEnabled":false}` (owner/admin). Web requests then get
   `WEB_CLIENT_DISABLED`; `/boot-status` still returns `webClient.enabled`.

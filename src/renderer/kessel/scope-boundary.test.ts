@@ -324,9 +324,14 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   'components/Settings/sections/OrgChartSection.tsx',
   'components/OrgChart/OrgChartPage.tsx',
   'components/Settings/sections/multiplayer-cores-api.ts',
+  // Sign out in the web client: the page's own server.
+  'components/Settings/ProfilePanel/WebSignOut.tsx',
   // 0.46.1 remote switch: the per-agent switch in the window's server's
   // workspace settings.
   'components/Settings/shared/RemoteInstructToggle.tsx',
+  // A secret shown once goes with the sign-in it was asked for under. All eight
+  // places ask the window's own server for it, so that server's sign-in decides.
+  'components/Settings/shared/OneSignIn.tsx',
   'components/Sidebar/ActiveBar.tsx',
   // Desktop mode's sidebar as tiles: the window server's agents, as the
   // nav rows it stands in for.
@@ -354,6 +359,8 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   'lib/add-workspace.ts',
   'lib/context-stack.ts',
   'lib/daemon-settings.ts',
+  // The small editors in Settings show files of the window's own server.
+  'lib/editor/use-own-save.ts',
   'lib/external-drop-router.ts',
   'lib/federation.ts',
   // 0.46.4 first run without git: whether git runs on the window's own
@@ -367,6 +374,9 @@ const PRIMARY_SCOPE_CALLERS: readonly string[] = [
   // its live activity (another server's come from the pool, by host key).
   'lib/needs-you/stalled-agents.ts',
   'lib/pick-remote-image.ts',
+  // The web client has one server, the window's: whose saved stashes these are.
+  'lib/prompt-stash/from-before.ts',
+  'lib/sign-in-here.ts',
   'lib/start-clone-to.ts',
   // Settings → General → Third-party notices: the window's own server's
   // copy when the app carries none.

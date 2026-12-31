@@ -57,7 +57,7 @@ function fakeScope(opts: { key: string; remote: boolean; username?: string; push
     connectionKey: opts.key,
     isRemote: opts.remote,
     label: opts.key,
-    connectHost: () => (opts.username === undefined ? null : ({ username: opts.username } as never)),
+    connectHost: () => (opts.username === undefined ? null : ({ username: opts.username, token: 'key' } as never)),
     isWindowHost: () => false,
     creds: async () => {
       throw new Error('no creds in this test')

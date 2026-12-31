@@ -73,8 +73,12 @@ export interface ServerScope {
    *  The window-level recovery gate, revive banner and soft health probe
    *  only apply then. Always true for the primary scope. */
   isWindowHost(): boolean
-  /** Resolve `{host, port, token, secure}` at call time. */
-  creds(): Promise<DaemonWsAvailable>
+  /** Resolve `{host, port, token, secure}` at call time. `now`: whoever calls
+   *  holds one of the server's few connections, so no server is asked first. */
+  creds(how?: { now?: boolean }): Promise<DaemonWsAvailable>
+  /** A scope that is one person's (lib/author.ts): asks the server who is here,
+   *  if that isn't known. False: it still isn't. */
+  askWho?: () => Promise<boolean>
   /** `<scheme>://<host>[:<port>]` for HTTP. */
   httpBase(): Promise<string>
   /** `<ws|wss>://<host>[:<port>]` for sockets. */
@@ -99,6 +103,9 @@ export interface ServerScope {
    *  the route is on that view's list (`kessel/home-writes.ts`). Absent for
    *  every other scope. */
   readonly homeView?: HomeViewKind
+  /** One question others wait for: it has room beside the usual connections
+   *  (lib/shared-whoami.ts). */
+  readonly urgent?: true
 }
 
 /** Which Home view a `homeView` scope belongs to. */

@@ -4,6 +4,7 @@
 // Every question and step opens in the Settings dialog frame
 // (AccessDialogs), so this page asks the way the rest of Settings does.
 
+import { OneSignIn } from '../shared/OneSignIn'
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Button, Callout, Input } from '@/components/ui'
 import { AccessSheet, ConfirmSheet, DIALOG_FIELD, DIALOG_LABEL, DIALOG_MUTED } from './AccessDialogs'
@@ -163,7 +164,7 @@ export function OnceSecret({ title, note, secret, warning, onDone }: { title: st
         </Button>
       }
     >
-      <RevealPanel value={secret} label="Recovery key" remaskAfterMs={REVEAL_SHOW_MS} testId="sew-once-secret-panel" valueTestId="sew-once-secret-value" />
+      <OneSignIn><RevealPanel value={secret} label="Recovery key" remaskAfterMs={REVEAL_SHOW_MS} testId="sew-once-secret-panel" valueTestId="sew-once-secret-value" /></OneSignIn>
       <p className={DIALOG_MUTED}>{warning}</p>
       <p className={DIALOG_MUTED}>Closing this hides the key again. You can show it again here at any time.</p>
     </AccessSheet>

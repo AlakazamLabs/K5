@@ -13,6 +13,7 @@ import {
   roleSeedMessage,
 } from './canonicalAgentSeeds'
 import { primaryScope } from '@/kessel/server-scope'
+import { useOwnSave } from '@/lib/editor/use-own-save'
 
 /**
  * Workspace Manager / K2 Agent role-skill editor (canonical-agents PRD
@@ -38,6 +39,7 @@ export function RoleSkillEditor({
   const [previewMode, setPreviewMode] = useState<'preview' | 'edit'>('preview')
 
   const filePath = `${projectPath}/.k2/agent/ROLE.md`
+  const save = useOwnSave(filePath)
   // Watch the agent dir so AGENT.md edits surface live in the preview.
   const watchDir = `${projectPath}/.k2/agent`
   const label = roleSkillLabel(role)
@@ -122,13 +124,7 @@ export function RoleSkillEditor({
               <CodeEditor
                 code={content}
                 filePath={filePath}
-                onSave={async (c) => {
-                  try {
-                    await daemonCliPost(primaryScope(), 'fs/write-file', { path: filePath, content: c })
-                  } catch {
-                    // best-effort manual save
-                  }
-                }}
+                onSave={save}
                 onChange={(c) => setContent(c)}
               />
             </div>

@@ -18,7 +18,8 @@ vi.mock('@/lib/daemon-cli', async (importOriginal) => {
   return {
     ...actual,
     daemonCliGet: (...args: unknown[]) => daemonCliGet(...args),
-    daemonCliPost: (...args: unknown[]) => daemonCliPost(...args),
+    // As the request layer does it: right before the request leaves.
+    daemonCliPost: (...args: unknown[]) => ((args[3] as { onSent?: () => void } | undefined)?.onSent?.(), daemonCliPost(...args)),
   }
 })
 vi.mock('@/lib/host-file-text-poll', async (importOriginal) => {

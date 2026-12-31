@@ -17,7 +17,8 @@ vi.mock('@/lib/daemon-cli', () => ({
   daemonCliGet: async (scope: { connectHost(): { token: string } | null }, route: string) => {
     if (route === 'auth/whoami') {
       if (!env.says) throw new Error('404: this server has no such route')
-      return { username: tokenOf(scope).split('#')[0], owner: false }
+      const name = tokenOf(scope).split('#')[0]
+      return { id: `u-${name}`, username: name, owner: false }
     }
     if (route === 'thread') return { conversation_id: '', has_more: false, items: [] }
     throw new Error(`not mocked: ${route}`)
@@ -48,10 +49,11 @@ import { persistWebSessionToken, webSessionMark } from '@/web/session-token'
 import { primaryScope } from '@/kessel/server-scope'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { resetSharedWhoamiForTests } from '@/lib/shared-whoami'
+import { resetLoginIdsForTests } from '@/lib/login-id'
 import { resetSignedInAsForTests } from '@/lib/signed-in-as'
 import { useOverlayThread } from './useOverlayThread'
 import { discardThreadPost, postThreadCompose, retryThreadPost } from './overlayThread'
-import { configureOutboxForTests, kickOutbox, resetOutboxForTests } from './threadOutbox'
+import { UNNAMED_TEXT, configureOutboxForTests, kickOutbox, resetOutboxForTests } from './threadOutbox'
 import { readPendingSends, savePendingSend, resetThreadViewCacheForTests } from './threadViewCache'
 
 const ENTRY: ConnectHost = { id: 'one', label: 'Studio', hostname: 'studio.example', port: 443, secure: true, token: '', remember: false, lastConnectedAt: null }
@@ -76,6 +78,7 @@ async function reload(token: string, username?: string): Promise<void> {
   await resetThreadViewCacheForTests({ keepDisk: true })
   resetOutboxForTests()
   resetSignedInAsForTests()
+  resetLoginIdsForTests()
   resetSharedWhoamiForTests()
   holds(token, username)
 }
@@ -105,7 +108,11 @@ async function drawnUnder(): Promise<string[]> {
 beforeEach(async () => {
   ;(globalThis as { indexedDB: IDBFactory }).indexedDB = new IDBFactory()
   Object.assign(env, { web: true, reachable: false, says: true, posts: [], ids: new Set() })
+  localStorage.clear()
   sessionStorage.clear()
+  resetSignedInAsForTests()
+  resetLoginIdsForTests()
+  resetSharedWhoamiForTests()
   configureOutboxForTests({ autoTimers: false })
   resetOutboxForTests()
   await resetThreadViewCacheForTests({ keepDisk: true })
@@ -233,7 +240,7 @@ describe('a post written while the page does not know the name', () => {
     env.says = true
     env.reachable = true
     await reload('b#1', 'b')
-    expect(new Set(await drawnUnder())).toEqual(new Set(['…']))
+    expect(new Set(await drawnUnder())).toEqual(new Set([UNNAMED_TEXT]))
     expect(env.posts).toEqual([])
     expect((await readPendingSends())[0]).toMatchObject({ login: '', state: 'waiting', text: 'for A only' })
   })
@@ -252,7 +259,7 @@ describe('posts saved without a login or session', () => {
     env.reachable = true
     const { result } = renderHook(() => useOverlayThread({ scope: primaryScope(), addr: 'atlas', conversationId: null, enabled: true }))
     await settle()
-    expect(result.current.outbox.map((o) => [o.doc.body, o.pending?.state, o.pending?.unnamed])).toEqual([['…', 'failed', true]])
+    expect(result.current.outbox.map((o) => [o.doc.body, o.pending?.state, o.pending?.unnamed])).toEqual([[UNNAMED_TEXT, 'failed', true]])
     expect(JSON.stringify(result.current.outbox)).not.toMatch(/first|second/)
     expect(env.posts).toEqual([])
     expect((await readPendingSends()).map((r) => [r.text, r.state])).toEqual([['first', 'waiting'], ['second', 'waiting']])
@@ -267,13 +274,6 @@ describe('posts saved without a login or session', () => {
     await drawnUnder()
     await act(async () => void (await postThreadCompose(primaryScope(), 'atlas', 'new', null, { pending: true })))
     expect(env.posts).toEqual([{ as: 'a', text: 'new' }])
-  })
-
-  it('the desktop app, a server saved with a key and no name: its own are sent', async () => {
-    env.web = false
-    await unnamed('a', 'for A only')
-    await reload('a#1')
-    await goesOnce('a')
   })
 })
 
@@ -379,15 +379,6 @@ describe('v1 outbox rows without a session field', () => {
     expect(await readPendingSends()).toEqual([])
   }
 
-  it('with its login, in a browser: that login has its words, Retry and Delete', async () => {
-    await store([
-      { id: 'a', hostKey: 'studio.example', login: 'a', state: 'waiting' },
-      { id: 'f', hostKey: 'studio.example', login: 'a', state: 'failed', error: 'no' },
-    ])
-    await reload('a#1', 'A')
-    await shownAndSent('a')
-  })
-
   it("the desktop app on this computer's own server ('' is its login): shown with their words, and sent", async () => {
     env.web = false
     await store([
@@ -434,7 +425,7 @@ it('a duplicated tab has the same session and mark; once somebody else signs in 
   env.reachable = true
   await reload('b#1', 'b')
   expect(webSessionMark('b#1')).not.toBe(mark)
-  expect(new Set(await drawnUnder())).toEqual(new Set(['…']))
+  expect(new Set(await drawnUnder())).toEqual(new Set([UNNAMED_TEXT]))
   expect(env.posts).toEqual([])
 })
 
@@ -445,7 +436,7 @@ it("a post whose session is gone and whose name never came shows the sign, to it
   env.says = true
   env.reachable = true
   await reload('a#2', 'a')
-  expect(new Set(await drawnUnder())).toEqual(new Set(['…']))
+  expect(new Set(await drawnUnder())).toEqual(new Set([UNNAMED_TEXT]))
   expect(env.posts).toEqual([])
   expect((await readPendingSends()).map((r) => [r.text, r.state])).toEqual([['for A only', 'waiting']])
 })

@@ -23,6 +23,7 @@ import { RESUMABLE_CLI_TOOLS } from '@shared/constants'
 import { resolveAgentCommand, type AgentPresetLike } from '@/lib/agent-resolve'
 import { useSettingsStore } from '@/stores/settings'
 import { getDaemonWs, daemonHttpBase } from '@/kessel/daemon-ws'
+import { begunBy } from '@/lib/begun-by'
 import { withCliTokenQuery, withDaemonFetch } from '@/web/session-token'
 import { webFeatures } from '@/web/features'
 // Phase 2.5 fix (finding #547) — retry the workspace-layouts load
@@ -293,28 +294,26 @@ export async function closeV2Session(
   // Home M4: a view-only room never closes a session on its server.
   assertScopeMayPost(scope, 'sessions/v2/close')
   try {
-    const creds = await getDaemonWs(scope)
-    const url = withCliTokenQuery(
-      `${daemonHttpBase(creds)}/cli/sessions/v2/close`,
-      creds.token,
-    )
-    const res = await fetch(
-      url,
-      withDaemonFetch({
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        // force: deliberate user tab-close — bypass the daemon's attached-
-        // client close-guard (GH#22 reaper defense). The user closing the tab
-        // IS the attached client; the guard only exists to stop the daemon
-        // reaper, which never routes through here.
-        body: JSON.stringify({
-          agent_name: agentName,
-          force: true,
-          ...(opts?.clearIndex ? { clear_index: true } : {}),
-          ...(opts?.reason ? { reason: opts.reason } : {}),
+    const res = await begunBy(scope).run(async (own) => {
+      const creds = await getDaemonWs(own)
+      return fetch(
+        withCliTokenQuery(`${daemonHttpBase(creds)}/cli/sessions/v2/close`, creds.token),
+        withDaemonFetch({
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          // force: deliberate user tab-close — bypass the daemon's attached-
+          // client close-guard (GH#22 reaper defense). The user closing the tab
+          // IS the attached client; the guard only exists to stop the daemon
+          // reaper, which never routes through here.
+          body: JSON.stringify({
+            agent_name: agentName,
+            force: true,
+            ...(opts?.clearIndex ? { clear_index: true } : {}),
+            ...(opts?.reason ? { reason: opts.reason } : {}),
+          }),
         }),
-      }),
-    )
+      )
+    })
     if (!res.ok) {
       const body = await res.text()
       console.warn(

@@ -1,72 +1,79 @@
 // Persist in-memory composer drafts across navigation so leaving a ticket
-// (or project chat) and returning does not wipe mid-typed text. Module
-// scope survives React unmount; not written to disk (session-local).
+// (a project chat, a Home chat) and returning does not wipe mid-typed text.
+// Module scope survives React unmount; not written to disk (session-local).
+// By the box's key (`typedKey`, lib/unsent-words.ts): whose the words are is
+// in it, so another login on the same server finds an empty box.
 
-const ticketDrafts = new Map<string, string>()
-const projectChatDrafts = new Map<string, string>()
+import { alsoUnsent, together } from '@/lib/unsent-words'
 
-export function getTicketDraft(id: string): string {
-  return ticketDrafts.get(id) ?? ''
+type File = { path: string; name: string }
+
+export interface BoxDrafts<T> {
+  get: (key: string) => T | undefined
+  set: (key: string, v: T) => void
+  drop: (key: string) => void
+  reset: () => void
 }
 
-export function setTicketDraft(id: string, text: string): void {
-  if (!id) return
-  if (text.length === 0) ticketDrafts.delete(id)
-  else ticketDrafts.set(id, text)
-}
-
-export function clearTicketDraft(id: string): void {
-  ticketDrafts.delete(id)
-  ticketDraftFiles.delete(id)
-}
-
-// 0.46.6 (prd-ticket-attachments-v1 TK20): the files waiting in a ticket's
-// message box, beside its text (same lifetime: this session, per ticket).
-// Paths on the ticket's server.
-const ticketDraftFiles = new Map<string, ReadonlyArray<{ path: string; name: string }>>()
-
-export function getTicketDraftFiles(id: string): Array<{ path: string; name: string }> {
-  return [...(ticketDraftFiles.get(id) ?? [])]
-}
-
-export function setTicketDraftFiles(id: string, files: ReadonlyArray<{ path: string; name: string }>): void {
-  if (!id) return
-  if (files.length === 0) ticketDraftFiles.delete(id)
-  else ticketDraftFiles.set(id, files.map((f) => ({ path: f.path, name: f.name })))
-}
-
-export function getProjectChatDraft(groupId: string): string {
-  return projectChatDrafts.get(groupId) ?? ''
-}
-
-export function setProjectChatDraft(groupId: string, text: string): void {
-  if (!groupId) return
-  if (text.length === 0) projectChatDrafts.delete(groupId)
-  else projectChatDrafts.set(groupId, text)
-}
-
-export function clearProjectChatDraft(groupId: string): void {
-  projectChatDrafts.delete(groupId)
-}
-
-// The message boxes open now that keep their text only in themselves (Home
-// chat's): "Sign out" in the web version asks before that text is lost.
-const openBoxes = new Set<() => string>()
-
-/** A mounted box says how to read its text. Returns the release. */
-export function holdOpenBox(read: () => string): () => void {
-  openBoxes.add(read)
-  return () => {
-    openBoxes.delete(read)
+/** The drafts of one kind of box. `both`: two of one box, the later one below. */
+export function boxDrafts<T extends string | readonly File[]>(both: (had: T, more: T) => T): BoxDrafts<T> {
+  const kept = new Map<string, T>()
+  alsoUnsent({
+    // Blanks alone are no words.
+    keys: () => [...kept].filter(([, v]) => typeof v !== 'string' || v.trim() !== '').map(([key]) => key),
+    move: (from, to) => {
+      for (const [key, v] of [...kept]) {
+        if (!key.startsWith(from)) continue
+        const at = to + key.slice(from.length)
+        const had = kept.get(at)
+        kept.set(at, had === undefined ? v : both(had, v))
+        kept.delete(key)
+      }
+    },
+  })
+  return {
+    get: (key) => kept.get(key),
+    set: (key, v) => {
+      if (!key) return
+      if (v.length === 0) kept.delete(key)
+      else kept.set(key, v)
+    },
+    drop: (key) => void kept.delete(key),
+    reset: () => kept.clear(),
   }
 }
 
-/** Typed and not sent, in this page's memory: an open box, a ticket's or a
- *  project chat's draft, a ticket's waiting files. How many. */
-export function unsentComposerDrafts(): number {
-  let n = 0
-  for (const read of openBoxes) if (read().trim().length > 0) n += 1
-  for (const text of [...ticketDrafts.values(), ...projectChatDrafts.values()]) if (text.trim().length > 0) n += 1
-  for (const files of ticketDraftFiles.values()) if (files.length > 0) n += 1
-  return n
+const tickets = boxDrafts<string>(together)
+const projectChats = boxDrafts<string>(together)
+const homeChats = boxDrafts<string>(together)
+// 0.46.6 (prd-ticket-attachments-v1 TK20): the files waiting in a ticket's
+// message box, beside its text (same lifetime: this session, per ticket).
+// Paths on the ticket's server.
+const ticketFiles = boxDrafts<readonly File[]>((had, more) => [...had, ...more])
+
+export const getTicketDraft = (key: string): string => tickets.get(key) ?? ''
+export const setTicketDraft = (key: string, text: string): void => tickets.set(key, text)
+export function clearTicketDraft(key: string): void {
+  tickets.drop(key)
+  ticketFiles.drop(key)
+}
+
+export const getTicketDraftFiles = (key: string): File[] => [...(ticketFiles.get(key) ?? [])]
+export const setTicketDraftFiles = (key: string, files: readonly File[]): void => ticketFiles.set(key, files.map((f) => ({ path: f.path, name: f.name })))
+
+export const getProjectChatDraft = (key: string): string => projectChats.get(key) ?? ''
+export const setProjectChatDraft = (key: string, text: string): void => projectChats.set(key, text)
+export const clearProjectChatDraft = (key: string): void => projectChats.drop(key)
+
+/** `chat`: its server and conversation. `before`: the key it had while the
+ *  conversation wasn't known yet. */
+export const getHomeChatDraft = (chat: string, before = ''): string => homeChats.get(chat) ?? homeChats.get(before) ?? ''
+export function setHomeChatDraft(chat: string, text: string, before = ''): void {
+  if (before !== chat) homeChats.drop(before)
+  homeChats.set(chat, text)
+}
+
+/** Tests: a new start of the app. */
+export function resetComposerDraftsForTests(): void {
+  for (const d of [tickets, projectChats, homeChats, ticketFiles]) d.reset()
 }

@@ -1187,7 +1187,7 @@ export function ThreadItemRow({
       // A pending bubble is always this window's own send.
       mine={pending ? true : mine}
       author={pending ? (pending.unnamed ? '' : 'You') : author}
-      timeLabel={pending ? pendingTimeLabel(pending.state) : formatRelativeTime(item.doc.created_at, now)}
+      timeLabel={pending ? (pending.unnamed ? '' : pendingTimeLabel(pending.state)) : formatRelativeTime(item.doc.created_at, now)}
       viewer={viewer}
       nowSec={now}
       onAnswer={onAnswer}

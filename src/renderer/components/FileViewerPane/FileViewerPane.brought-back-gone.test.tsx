@@ -3,12 +3,12 @@
 // A file was left with text that wasn't saved, and has been removed since. Its
 // path is opened again: the whole text comes back, not only what the file didn't
 // have, on the screen, in this computer's store and in what is sent to the
-// server. The new editors bring it back themselves.
+// server. The new editors bring it back themselves, today's view on Show it.
 
 import 'fake-indexeddb/auto'
 import { IDBFactory } from 'fake-indexeddb'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
-import { cleanup, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, waitFor } from '@testing-library/react'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 
 const h = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }))
@@ -23,7 +23,8 @@ vi.mock('@/lib/host-file-text-poll', async (importOriginal) => ({ ...(await impo
 
 import { renderInPrimaryRoom } from '@/test-utils/primary-room'
 import { setEditorPreview } from '@/lib/editor/preview-switch'
-import { putDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
+import { putDraft } from '@/test-utils/kept-texts'
+import { resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { sha256Hex } from '@/lib/editor/save-model/write'
 import { FileViewerPane } from './FileViewerPane'
 
@@ -87,15 +88,20 @@ const TEXTS = [
   ['a line taken out', 'first\nlast\n', BEGAN],
   ['guard: a file that never existed', 'first\none more\n', null],
 ] as const
-const VIEWS = [['the new markdown editor', 'markdown', 'md'], ['the new code editor', 'code', 'ts']] as const
+const VIEWS = [['the new markdown editor', 'markdown', 'md'], ['the new code editor', 'code', 'ts'], ['today’s view', null, 'ts']] as const
 
 it.each(VIEWS.flatMap(([view, kind, ending]) => TEXTS.map(([what, mine, base]) => [view, what, kind, ending, mine, base] as const)))('%s, %s: the whole text comes back and stays kept', async (_view, _what, kind, ending, mine, base) => {
   file = `/ws/gone-${++nr}.${ending}`
-  setEditorPreview(kind, true)
+  if (kind) setEditorPreview(kind, true)
   await putDraft('local', file, mine, base)
   expect(await kept()).toEqual([mine])
 
   const view = renderInPrimaryRoom(<FileViewerPane filePath={file} paneId="p" tabId="t" />)
+  if (!kind) {
+    const button = (): Element | null => document.querySelector('[data-action="show-leftover"]')
+    await waitFor(() => expect(button()).not.toBeNull(), { timeout: 8_000 })
+    fireEvent.click(button()!)
+  }
   await waitFor(() => expect(shown()).not.toBe(''), { timeout: 8_000 })
   // Past the time after which what is on the screen is kept anew, and saved.
   await pause(2_500)
@@ -111,7 +117,7 @@ it.each(VIEWS)('guard: %s: somebody makes the file again before the text is save
   const mine = `${BEGAN}one more\n`
   const theirs = 'made again by somebody else\n'
   let disk = theirs
-  setEditorPreview(kind, true)
+  if (kind) setEditorPreview(kind, true)
   await putDraft('local', file, mine, BEGAN)
   // As the server does it: a save that expects no file, or another text, is refused.
   h.post.mockImplementation(async (_scope: unknown, route: string, body: { path: string; content: string; expect: string }) => {
@@ -126,6 +132,11 @@ it.each(VIEWS)('guard: %s: somebody makes the file again before the text is save
   })
 
   const view = renderInPrimaryRoom(<FileViewerPane filePath={file} paneId="p" tabId="t" />)
+  if (!kind) {
+    const button = (): Element | null => document.querySelector('[data-action="show-leftover"]')
+    await waitFor(() => expect(button()).not.toBeNull(), { timeout: 8_000 })
+    fireEvent.click(button()!)
+  }
   await waitFor(() => expect(shown()).toContain('one more'), { timeout: 8_000 })
   await pause(2_500)
   view.unmount()

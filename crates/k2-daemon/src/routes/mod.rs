@@ -23,6 +23,7 @@ mod body_params;
 mod body_params_tests;
 pub mod body_caps;
 pub mod dispatcher;
+pub(crate) mod session_cookie;
 pub mod sign_in_root;
 mod dispatcher_posts;
 pub mod http;

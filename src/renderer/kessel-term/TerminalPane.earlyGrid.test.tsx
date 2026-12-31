@@ -96,15 +96,17 @@ vi.mock('@/stores/active-agents', () => ({
 }))
 vi.mock('@/stores/connect-host', () => ({
   useConnectHostStore: { getState: () => ({ activeHost: 'local' }) },
+  activeHostKey: () => 'local',
   onActiveHostChange: () => () => {},
 }))
 
 import { TerminalPane } from './TerminalPane'
+import { signedInScope } from '@/test-utils/fake-scope'
 import { fixedStore, renderInRoom, testRoom } from '@/test-utils/room'
 import { useTabsStore } from '@/stores/tabs'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 
-const far = Object.create(primaryScope(), { isRemote: { value: true } }) as ServerScope
+const far = Object.create(primaryScope(), { isRemote: { value: true }, connectHost: { value: signedInScope('far').connectHost } }) as ServerScope
 const room = testRoom({
   scope: far,
   tabs: useTabsStore,

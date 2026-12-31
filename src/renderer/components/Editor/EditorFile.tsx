@@ -10,6 +10,7 @@ import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
 import { EditorView } from '@codemirror/view'
 import type { ServerScope } from '@/kessel/server-scope'
 import { applyKeptMarks } from '@/lib/editor/save-model/kept-marks'
+import type { DraftHome } from '@/lib/editor/save-model/drafts'
 import type { KeptPair } from '@/lib/editor/save-model/merge3'
 import { useSaveModel } from '@/lib/editor/save-model/useSaveModel'
 import { EditorTab, type EditorTabProps } from './EditorTab'
@@ -23,6 +24,8 @@ const CompareView = lazy(() => import('./CompareView').then((m) => ({ default: m
 
 export interface EditorFileProps extends Omit<EditorTabProps, 'dirty' | 'saving' | 'onSave'> {
   scope: ServerScope
+  /** See `SaveModelOptions.home`. */
+  home?: DraftHome
   /** The file's text as K2 last read it. */
   base: string
   /** K2 saw no file there: the first write expects none. */
@@ -70,10 +73,10 @@ function useKeptMarks(root: React.RefObject<HTMLDivElement | null>, kept: KeptPa
 /** The right margin the widest tag ("Kept both · saved outside K2") needs, with its gap. */
 const KEPT_TAG_ROOM_PX = 250
 
-export function EditorFile({ scope, base, baseAbsent, locked, setText, setBase, saveNew, notice, ...tab }: EditorFileProps): React.JSX.Element {
+export function EditorFile({ scope, home, base, baseAbsent, locked, setText, setBase, saveNew, notice, ...tab }: EditorFileProps): React.JSX.Element {
   const room = useOptionalRoom()
   const ro = tab.readOnly !== null || locked
-  const model = useSaveModel({ scope, filePath: tab.filePath, base, baseAbsent, text: tab.text, locked: ro, saveNew, setText, setBase, openFile: room ? (p) => void room.tabs.getState().openFileAsTab(p) : undefined })
+  const model = useSaveModel({ scope, home, filePath: tab.filePath, base, baseAbsent, text: tab.text, locked: ro, saveNew, setText, setBase, openFile: room ? (p) => void room.tabs.getState().openFileAsTab(p) : undefined })
   const root = useRef<HTMLDivElement>(null)
   useKeptMarks(root, model.merge?.kept ?? null)
   const { status, saveNow, onBlur, comparing, merge } = model
@@ -100,6 +103,7 @@ export function EditorFile({ scope, base, baseAbsent, locked, setText, setBase, 
           dirty={model.state.dirty}
           saving={model.state.phase === 'saving'}
           onSave={saveNow}
+          broughtBack={model.noticeKind === 'restored'}
           notice={
             <>
               {notice}

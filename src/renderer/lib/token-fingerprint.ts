@@ -2,7 +2,7 @@
 // with one token (Home: "this server's whoami said this is a login, not its
 // owner key") is never applied to another. Not a security hash: it only
 // tells two tokens apart in this window's memory, and is never stored or
-// sent anywhere.
+// sent anywhere (what is kept on disk has lib/key-mark.ts).
 
 /** FNV-1a (two 32-bit lanes) of the token, plus its length. Empty for "". */
 export function tokenFingerprint(token: string): string {

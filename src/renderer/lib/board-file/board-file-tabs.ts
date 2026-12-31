@@ -12,6 +12,7 @@
 // (those unmount the pane) doesn't lose it: the next pane on that file picks it up.
 
 import { invoke } from '@tauri-apps/api/core'
+import { holdSignIn } from '@/lib/hold-sign-in'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { getFileCategory } from '@/components/FileViewerPane/fileCategory'
 import { createBoardFileSession, type BoardFileApi, type BoardFileSession } from './board-file-session'
@@ -155,6 +156,7 @@ export async function askBeforeBoardFileLoss(
   only?: readonly BoardFileSession[],
 ): Promise<boolean> {
   const inScope = (s: BoardFileSession): boolean => !only || only.includes(s)
+  const still = holdSignIn()
   await Promise.all(
     unsavedBoardFiles()
       .filter((f) => inScope(f.session))
@@ -175,6 +177,7 @@ export async function askBeforeBoardFileLoss(
     destructive: true,
     asked: true,
     overSignIn: what !== 'close',
+    still,
   })
   if (go) for (const f of left) f.session.discard()
   return go

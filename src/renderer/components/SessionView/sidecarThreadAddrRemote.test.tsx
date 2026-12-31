@@ -80,7 +80,7 @@ function renderRemote(): void {
   const room = testRoom({
     tabs: {},
     // A remote server is one saved on this computer: the Thread outbox sends
-    // only to a server with a saved login (threadOutbox.ts scopeLogin).
+    // only to a server with a saved login (threadOutbox.ts isOwn).
     scope: { ...fakeScope(HOST, { remote: true }), connectHost: () => ({ hostname: HOST, username: 'owner', token: 'made-up' }) as unknown as ConnectHost },
     isPrimary: false,
     localCommands: false,

@@ -13,7 +13,7 @@ import {
   withDaemonFetch,
   K2_WEB_CLIENT_HEADER,
   K2_WEB_CLIENT_VALUE,
-  logoutWebSession,
+  logoutWebSession
 } from './session-token'
 
 describe('session-token web auth helpers', () => {

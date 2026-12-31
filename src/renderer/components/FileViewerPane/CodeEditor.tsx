@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, type MutableRefObject } from 'react'
 import { useIsTabVisible } from '@/contexts/TabVisibilityContext'
 import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter, drawSelection, rectangularSelection, highlightWhitespace, gutter, GutterMarker, Decoration, ViewPlugin, ViewUpdate, type DecorationSet, scrollPastEnd } from '@codemirror/view'
 import { Annotation, EditorState, RangeSet, type Extension } from '@codemirror/state'
@@ -380,6 +380,9 @@ interface CodeEditorProps {
   initialScrollTop?: number
   /** Restore cursor position on mount (character offset). */
   initialCursorPos?: number
+  /** Set together with a new `code`: this place comes into view with the cursor
+   *  in it, once, however late the editor is there. Null again after that. */
+  goTo?: MutableRefObject<number | null>
   /** Called when the editor is about to unmount, with current scroll/cursor state. */
   onPersistState?: (state: { scrollTop: number; cursorPos: number }) => void
   /** Home M4 (MS57/MS67): may format-on-save run this computer's formatter
@@ -733,7 +736,7 @@ const stickyScrollPlugin = ViewPlugin.fromClass(
 /** Set on the change that puts `code` into the view: nobody typed it. */
 const putIn = Annotation.define<boolean>()
 
-export function CodeEditor({ code, filePath, scope, onSave, onChange, onCursorChange, readOnly = false, demoLineChanges, themeOverride, initialScrollTop, initialCursorPos, onPersistState, localFormat = true, display }: CodeEditorProps): React.JSX.Element {
+export function CodeEditor({ code, filePath, scope, onSave, onChange, onCursorChange, readOnly = false, demoLineChanges, themeOverride, initialScrollTop, initialCursorPos, goTo, onPersistState, localFormat = true, display }: CodeEditorProps): React.JSX.Element {
   const localFormatRef = useRef(localFormat)
   localFormatRef.current = localFormat
   const containerRef = useRef<HTMLDivElement>(null)
@@ -1027,6 +1030,21 @@ export function CodeEditor({ code, filePath, scope, onSave, onChange, onCursorCh
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: code }, annotations: putIn.of(true) })
     }
   }, [code])
+
+  // After the text above is in, at every drawing: whoever asks draws anew.
+  useEffect(() => {
+    const at = goTo?.current ?? null
+    if (at === null || !goTo || !viewRef.current) return
+    goTo.current = null
+    // After the frame that restores a saved scroll.
+    requestAnimationFrame(() => {
+      const view = viewRef.current
+      if (!view) return
+      const pos = Math.min(at, view.state.doc.length)
+      view.dispatch({ selection: { anchor: pos }, effects: EditorView.scrollIntoView(pos, { y: 'center' }) })
+      view.focus()
+    })
+  })
 
   // Git gutter: poll for diff data every 5 seconds (or use demo data)
   useEffect(() => {

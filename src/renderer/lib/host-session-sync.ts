@@ -34,6 +34,9 @@ export interface HostSessionEvent {
    *  same person), not a person's own sign-in. Absent: a person's, or an
    *  older window's (a new session). */
   silent?: boolean
+  /** signed-in: the name signed in with. No secret; the saved entry here can
+   *  still have an earlier one. */
+  username?: string
 }
 
 export interface HostSessionSyncDeps {
@@ -44,7 +47,7 @@ export interface HostSessionSyncDeps {
   /** The window's own server key. */
   windowHostKey: () => string
   resolveToken: (hostId: string) => Promise<string | null>
-  setHostToken: (hostId: string, token: string, opts?: { silent?: boolean; signIn?: boolean }) => void
+  setHostToken: (hostId: string, token: string, opts?: { silent?: boolean; signIn?: boolean; username?: string }) => void
   dropSessionInMemory: (hostId: string) => void
   coord: Pick<LoginCoordinator, 'clearBlock'>
   pool: Pick<HostPool, 'noteSessionRefreshed' | 'noteSignedOut'> & Partial<Pick<HostPool, 'beginSilentLogin' | 'endSilentLogin'>>
@@ -68,7 +71,8 @@ function isEvent(v: unknown): v is HostSessionEvent {
     typeof e.hostKey === 'string' &&
     typeof e.hostId === 'string' &&
     (e.kind === 'signed-in' || e.kind === 'signed-out') &&
-    typeof e.from === 'string'
+    typeof e.from === 'string' &&
+    (e.username === undefined || typeof e.username === 'string')
   )
 }
 
@@ -103,7 +107,9 @@ export function createHostSessionSync(deps: HostSessionSyncDeps): HostSessionSyn
     try {
       // A person's own sign-in in another window is one here too: on this
       // window's own server its socket reconnects as the new person.
-      if (now.token !== token) deps.setHostToken(now.id, token, silent ? { silent: true } : { signIn: true })
+      const username = event.username ? { username: event.username } : {}
+      // The key can be here already, by the keychain, before its name is.
+      if (now.token !== token || (event.username && now.username !== event.username)) deps.setHostToken(now.id, token, { ...(silent ? { silent: true } : { signIn: true }), ...username })
     } finally {
       if (begun !== undefined) deps.pool.endSilentLogin?.(event.hostKey, begun)
     }
@@ -118,7 +124,7 @@ export function createHostSessionSync(deps: HostSessionSyncDeps): HostSessionSyn
       deps.coord.clearBlock(hostKey)
       const silent = event.silent === true
       deps.pool.noteSessionRefreshed(hostKey, silent ? { silent: true } : undefined)
-      send({ hostKey, hostId: event.host.id, kind: 'signed-in', from: deps.windowId, ...(silent ? { silent: true } : {}) })
+      send({ hostKey, hostId: event.host.id, kind: 'signed-in', from: deps.windowId, ...(silent ? { silent: true } : {}), ...(event.host.username ? { username: event.host.username } : {}) })
     },
     signedOut(host) {
       send({ hostKey: homeHostKey(host), hostId: host.id, kind: 'signed-out', from: deps.windowId })

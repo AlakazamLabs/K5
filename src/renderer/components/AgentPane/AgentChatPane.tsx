@@ -95,6 +95,7 @@ import { harnessMissingMessage, isMainChatMissing, MAIN_CHAT_MISSING_MESSAGE } f
 import { firstChatChoices, isHarnessNotInstalled, type FirstChatHarness } from '@/lib/first-chat-choice'
 import { FirstChatPicker } from './FirstChatPicker'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { holdSignIn } from '@/lib/hold-sign-in'
 import { useTip } from '@/lib/tip'
 
 interface AgentChatPaneProps {
@@ -385,8 +386,9 @@ function ChatHeader({
       onSwitchSession(s.sessionId, s.provider)
       return
     }
+    const still = holdSignIn()
     if (await needsMainThreadChoice(room.scope, currentSessionId || overlayAddr, s.sessionId)) {
-      const choice = await askMainThreadChoice(chatDisplayName(s) || 'this chat')
+      const choice = await askMainThreadChoice(chatDisplayName(s) || 'this chat', still)
       if (choice) onSwitchSession(s.sessionId, s.provider, choice)
       return
     }

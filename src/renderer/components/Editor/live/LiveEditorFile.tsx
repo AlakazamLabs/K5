@@ -23,6 +23,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import type { ShellConfig } from '@/components/LiveView/shell/shell-config'
 import { useLiveShell, useTabWidth } from '@/components/LiveView/shell/useLiveShell'
 import type { ServerScope } from '@/kessel/server-scope'
+import { useAuthorScope } from '@/lib/author'
 import { daemonCliPost } from '@/lib/daemon-cli'
 import type { LiveTransport } from '@/lib/docs-live-transport'
 import type { LiveDocClose, LiveDocSnapshot } from '@/lib/editor/live/live-doc-source'
@@ -115,6 +116,10 @@ const linesOf = (c: LiveChange): { first: number; last: number } | null => {
 
 export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff, renderPreview, onRefused, width, createTransport }: LiveEditorFileProps): React.JSX.Element {
   const markdown = kind === 'markdown'
+  // For what the buttons write by themselves, beside the live connection: whoever
+  // opened the file here. The view around it goes to the next person at once, the
+  // text on screen doesn't.
+  const own = useAuthorScope(scope, filePath)
   const doc = useLiveDoc({ scope, filePath, markdown, onCoreOff, createTransport })
   const [outer, tabWidth] = useTabWidth(width)
   const shell = useLiveShell(doc.source, EDITOR_SHELL, tabWidth)
@@ -189,7 +194,7 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
 
   const takeTheirs = (): void => {
     const os = snap.outsideSave
-    daemonCliPost(scope, 'docs/use-theirs', { path: filePath, ...(os?.outcome === 'ingested' ? { rev: os.rev } : {}) }).then(
+    daemonCliPost(own, 'docs/use-theirs', { path: filePath, ...(os?.outcome === 'ingested' ? { rev: os.rev } : {}) }).then(
       () => {
         patch({ comparing: false })
         flow('used')
@@ -210,7 +215,7 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
     const content = doc.editor()?.text ?? text
     try {
       const expect = asked ?? (await expectFor(snap.outsideSave?.outcome === 'missing' ? null : content))
-      await daemonCliPost(scope, 'fs/write-file', { path: filePath, content, expect })
+      await daemonCliPost(own, 'fs/write-file', { path: filePath, content, expect })
       doc.source.clearOutsideSave()
     } catch (e) {
       const c = conflictOf(e)
@@ -225,7 +230,7 @@ export function LiveEditorFile({ scope, filePath, kind, roomReadOnly, onCoreOff,
   const saveCopy = async (): Promise<void> => {
     const content = doc.editor()?.text ?? text
     try {
-      const path = await saveCopyBeside(scope, filePath, content)
+      const path = await saveCopyBeside(own, filePath, content)
       setCopy(path !== null ? { path, text: content } : null)
       if (path === null) flow('refused', EVERY_NAME_TAKEN, { expect: asked })
       else flow('refused', undefined, { expect: asked, copied: nameOf(path) })

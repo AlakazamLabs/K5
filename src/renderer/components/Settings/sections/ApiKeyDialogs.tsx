@@ -3,6 +3,7 @@
 // Admin Access (AccessDialogs.tsx). A new key's secret lives only in the open
 // dialog: closing drops it.
 
+import { OneSignIn } from '../shared/OneSignIn'
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { daemonErrorOf, daemonErrorText } from '@/lib/daemon-error'
 import { currentShortcutOs } from '@/lib/shortcut-label'
@@ -517,7 +518,7 @@ export function CreateKeyDialog({
           use it. If it’s ever lost, revoke it and create another.
         </p>
         <Surface chamfer material="tile">
-          <CopyLine label="API key" value={created.secret} testId="one-time-secret" />
+          <OneSignIn><CopyLine label="API key" value={created.secret} testId="one-time-secret" /></OneSignIn>
         </Surface>
         {apiOff ? (
           <Callout tone="warn" className="type-hint">

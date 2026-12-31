@@ -16,6 +16,7 @@
 // A one-time link or password lives only in the open sheet's state: closing
 // the sheet unmounts it and drops it. Never logged, never sent to a Thread.
 
+import { OneSignIn } from '../shared/OneSignIn'
 import React, { useEffect, useId, useState } from 'react'
 import { daemonErrorText } from '@/lib/daemon-error'
 import { Button, Input, Radio } from '@/components/ui'
@@ -159,20 +160,22 @@ export function OneTimeSecret({
     )
   }
   return (
-    <div data-k2-chamfer="surface" className="space-y-1.5 border border-[var(--color-border)] rounded-[var(--radius-box)] p-3">
-      <p className={NOTE}>{label}</p>
-      <p data-testid="one-time-secret" className="type-row font-mono break-all select-all text-[var(--color-text-primary)]">
-        {value}
-      </p>
-      <div className="flex flex-wrap items-center gap-3">
-        <Button aria-label={copyLabel} onClick={doCopy}>
-          {copy === 'done' ? 'Copied' : 'Copy'}
-        </Button>
-        {copy === 'failed' ? <span className={MUTED}>Couldn’t copy. Select the text and copy it yourself.</span> : null}
+    <OneSignIn>
+      <div data-k2-chamfer="surface" className="space-y-1.5 border border-[var(--color-border)] rounded-[var(--radius-box)] p-3">
+        <p className={NOTE}>{label}</p>
+        <p data-testid="one-time-secret" className="type-row font-mono break-all select-all text-[var(--color-text-primary)]">
+          {value}
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button aria-label={copyLabel} onClick={doCopy}>
+            {copy === 'done' ? 'Copied' : 'Copy'}
+          </Button>
+          {copy === 'failed' ? <span className={MUTED}>Couldn’t copy. Select the text and copy it yourself.</span> : null}
+        </div>
+        {expiry ? <p className={MUTED}>{expiry}</p> : null}
+        <p className={MUTED}>{PRODUCT_NAME} won’t show this again. Once you close this window, it’s gone.</p>
       </div>
-      {expiry ? <p className={MUTED}>{expiry}</p> : null}
-      <p className={MUTED}>{PRODUCT_NAME} won’t show this again. Once you close this window, it’s gone.</p>
-    </div>
+    </OneSignIn>
   )
 }
 

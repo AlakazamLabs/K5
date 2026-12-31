@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { getDaemonWs, daemonHttpBase } from '@/kessel/daemon-ws'
+import { begunBy, isLoginChanged } from '@/lib/begun-by'
 import { useSettingsStore } from '@/stores/settings'
 import { serverSupports } from '@/lib/server-capabilities'
 import { onTunnelStatusChanged, onAppHello } from '@/stores/session-events'
@@ -51,17 +52,19 @@ function failReason(body: unknown, status: number): string {
   return `HTTP ${status}`
 }
 
-async function tunnelStatus(): Promise<TunnelStatus> {
-  const creds = await getDaemonWs(primaryScope())
-  const res = await fetch(
-    `${daemonHttpBase(creds)}/cli/tunnel/status?token=${creds.token}`,
-    { method: 'GET' },
-  )
-  if (!res.ok) {
-    const body = await res.json().catch(() => null)
-    throw new Error(failReason(body, res.status))
-  }
-  return (await res.json()) as TunnelStatus
+function tunnelStatus(): Promise<TunnelStatus> {
+  return begunBy(primaryScope()).run(async (own) => {
+    const creds = await getDaemonWs(own)
+    const res = await fetch(
+      `${daemonHttpBase(creds)}/cli/tunnel/status?token=${creds.token}`,
+      { method: 'GET' },
+    )
+    if (!res.ok) {
+      const body = await res.json().catch(() => null)
+      throw new Error(failReason(body, res.status))
+    }
+    return (await res.json()) as TunnelStatus
+  }, 'reads')
 }
 
 export const COMPANION_MANIFEST: SettingEntry[] = [
@@ -93,7 +96,7 @@ export function revealPhonePairing(): void {
 
 export function CompanionSection(): React.JSX.Element {
   const [status, setStatus] = useState<TunnelStatus | null>(null)
-  const [statusError, setStatusError] = useState<string | null>(null)
+  const [statusError, setStatusError] = useState<{ text: string; ours: boolean } | null>(null)
   const [checking, setChecking] = useState(false)
   const [copied, setCopied] = useState<'idle' | 'done' | 'failed'>('idle')
 
@@ -103,7 +106,7 @@ export function CompanionSection(): React.JSX.Element {
       setStatus(s)
       setStatusError(null)
     } catch (e) {
-      setStatusError(e instanceof Error ? e.message : String(e))
+      setStatusError({ text: e instanceof Error ? e.message : String(e), ours: isLoginChanged(e) })
     }
   }, [])
 
@@ -188,7 +191,8 @@ export function CompanionSection(): React.JSX.Element {
       <SettingsLoadState
         kind="error"
         title="Couldn't check whether your phone can reach this server"
-        detail={statusError}
+        detail={statusError.text}
+        ours={statusError.ours}
         testId="companion-status-error"
         action={
           <Button onClick={() => void checkAgain()} disabled={checking}>

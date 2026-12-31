@@ -55,7 +55,7 @@ vi.mock('./CodeEditor', () => ({
 import { renderInPrimaryRoom } from '@/test-utils/primary-room'
 import { useTabsStore } from '@/stores/tabs'
 import { useToastStore } from '@/stores/toast'
-import { getDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
+import { getDraft, OWN_DRAFTS, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { sha256Hex } from '@/lib/editor/save-model/write'
 import { readEditorPreview } from '@/lib/editor/preview-switch'
 import { FileViewerPane } from './FileViewerPane'
@@ -139,7 +139,7 @@ describe('closing an edited tab (new editor switches off): the leave write is ch
     expect(writes().every(([, , body]) => typeof (body as { expect?: unknown }).expect === 'string')).toBe(true)
 
     // The edit is kept on this computer.
-    await waitFor(async () => expect(await getDraft('local', FILE)).toMatchObject({ text: EDITED, base: READ }))
+    await waitFor(async () => expect(await getDraft(OWN_DRAFTS, FILE)).toMatchObject({ text: EDITED, base: READ }))
 
     // A plain message, and a way to get the edit back.
     const toast = useToastStore.getState().toasts[0]
@@ -160,7 +160,7 @@ describe('closing an edited tab (new editor switches off): the leave write is ch
     expect(writes()[0][2]).toEqual({ path: FILE, content: EDITED, expect: await sha256Hex(READ) })
     await new Promise((r) => setTimeout(r, 20))
     expect(useToastStore.getState().toasts).toEqual([])
-    expect(await getDraft('local', FILE)).toBeNull()
+    expect(await getDraft(OWN_DRAFTS, FILE)).toBeNull()
   })
 
   it('a failed write (not a disk check): nothing else is tried, the edit is kept, and the message says why', async () => {
@@ -174,7 +174,7 @@ describe('closing an edited tab (new editor switches off): the leave write is ch
     await waitFor(() => expect(useToastStore.getState().toasts).toHaveLength(1))
     expect(writes()).toHaveLength(1)
     expect(useToastStore.getState().toasts[0].message).toBe(leaveKeptMessage('notes.txt', 'the drive is full'))
-    await waitFor(async () => expect(await getDraft('local', FILE)).toMatchObject({ text: EDITED }))
+    await waitFor(async () => expect(await getDraft(OWN_DRAFTS, FILE)).toMatchObject({ text: EDITED }))
     errSpy.mockRestore()
   })
 })

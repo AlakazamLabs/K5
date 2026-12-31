@@ -2,8 +2,8 @@
 //! three views from one route:
 //!
 //! - **full**: loopback, or a valid owner token / agent passport / `k2sk_`
-//!   owner or status key / unflagged Connect-login session (Bearer,
-//!   `?token=` or the `k2_session` cookie): today's body + `view` +
+//!   owner or status key / unflagged Connect-login session (Bearer
+//!   or `?token=`, never the `k2_session` cookie): today's body + `view` +
 //!   `protocolMin`;
 //! - **compat** (the 0.46.3 default for everyone else): phase, protocol
 //!   range, instanceId + `version`, `features`, `serverId`, `publicHost`,
@@ -343,10 +343,10 @@ async fn every_credential_earns_full_and_nothing_else_does() {
             assert_eq!(r.body, public_bytes(&iid), "{what}");
         };
 
-        // Each credential, each way in (Bearer, ?token=, cookie).
+        // Each credential, each way in (Bearer, ?token=).
         full(&[&bearer(OWNER_TOKEN)], "/boot-status", "owner Bearer");
         full(&[], &format!("/boot-status?token={OWNER_TOKEN}"), "owner ?token=");
-        full(&[&format!("Cookie: k2_session={session}")], "/boot-status", "session cookie");
+        public(&[&format!("Cookie: k2_session={session}")], "/boot-status", "the session cookie alone");
         full(&[&bearer(&session)], "/boot-status", "session Bearer");
         full(&[], &format!("/boot-status?token={session}"), "session ?token=");
         full(&[&bearer(&pass)], "/boot-status", "agent passport");

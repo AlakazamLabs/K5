@@ -135,8 +135,7 @@ function parsePolicy(raw: unknown): PasswordPolicy | null {
 
 /**
  * `GET <host>/cli/users/policy` with the host's (restricted) session token.
- * Desktop appends `?token=`; hosted web also sends the `k2_session` cookie
- * via `withDaemonFetch`. Falls back to {@link DEFAULT_PASSWORD_POLICY} when
+ * on `?token=`. Falls back to {@link DEFAULT_PASSWORD_POLICY} when
  * the read fails — the daemon re-validates on submit, so a stale hint is
  * the worst case.
  */

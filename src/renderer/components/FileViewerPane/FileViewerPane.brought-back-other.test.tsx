@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 //
-// The new editors bring back the text that wasn't saved when a file was left.
+// The new editors bring back the text that wasn't saved when a file was left;
+// today's view does it on Show it.
 // When somebody else's save is read while that text is being fetched, both are
 // in the file afterwards: the save that follows never writes over theirs.
 
@@ -49,7 +50,8 @@ vi.mock('@/lib/editor/save-model/drafts', async (importOriginal) => {
 
 import { renderInPrimaryRoom } from '@/test-utils/primary-room'
 import { setEditorPreview } from '@/lib/editor/preview-switch'
-import { putDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
+import { putDraft } from '@/test-utils/kept-texts'
+import { resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { sha256Hex } from '@/lib/editor/save-model/write'
 import { FileViewerPane } from './FileViewerPane'
 
@@ -166,3 +168,29 @@ it.each([['markdown', 'md'], ['code', 'ts']] as const)('%s (.%s): their save is 
   }
   expect(lost).toEqual([])
 }, 200_000)
+
+it.each([
+  ['just before Show it', true],
+  ['right after Show it', false],
+])('today’s view: their save is read %s: leaving the file writes nothing over it', async (_when, before) => {
+  const file = `/ws/today-${++nr}.ts`
+  disk.set(file, BEGAN)
+  await putDraft('local', file, MINE, BEGAN)
+  const view = renderInPrimaryRoom(<FileViewerPane filePath={file} paneId="p" tabId="t" />)
+  const button = (): Element | null => document.querySelector('[data-action="show-leftover"]')
+  await waitFor(() => expect(button()).not.toBeNull(), { timeout: 8_000 })
+  const theirs = (): void => {
+    disk.set(file, THEIRS)
+    h.apply.get(file)?.(THEIRS)
+  }
+  if (before) theirs()
+  fireEvent.click(button()!)
+  if (!before) theirs()
+  await pause(400)
+  expect([...document.querySelectorAll('.cm-line')].map((l) => l.textContent).join('\n')).toContain('first, mine')
+
+  view.unmount()
+  await waitFor(() => expect(saves).toContain(file), { timeout: 8_000 })
+  await pause(200)
+  expect(disk.get(file)).toContain('last, theirs')
+}, 20_000)

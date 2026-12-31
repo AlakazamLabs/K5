@@ -45,7 +45,9 @@ import {
 } from './textLock'
 import { errorMessage } from '@/lib/daemon-http-error'
 import { looksLikeBinaryText } from '@/lib/load-host-binary'
-import { tellLeaveKept } from './leave-kept'
+import { leaveTab } from './leave-tab'
+import { useKeptText } from './kept-text'
+import { useNobodysLine } from './nobodys-line'
 import { useCheckedSave } from './useCheckedSave'
 import { useRoom, useRoomTabs } from '@/components/Room/RoomContext'
 import { PinIcon } from '@/components/icons/K2Icons'
@@ -74,8 +76,10 @@ import {
   type ViewMode,
 } from './fileCategory'
 import { isNewUntitledFile, saveNewUntitledFile, untitledNamesInUse } from '@/lib/untitled-file'
-import { failureReason, leaveWrite } from '@/lib/editor/save-model/write'
-import { putDraft } from '@/lib/editor/save-model/drafts'
+import { draftHome, holdOpen, type DraftHome } from '@/lib/editor/save-model/drafts'
+import { authorOf, useHere, type Author } from '@/lib/author'
+import { sessionOf } from '@/lib/login-id'
+import { randomUUID } from '@/lib/random-uuid'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
 import { useHeldText } from '@/lib/unsaved-viewers'
@@ -250,13 +254,28 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
 
   const loadGenRef = useRef(0)
 
+  // Whose the text is: who is signed in as this file opens, on the server it is
+  // opened on. It stays so for as long as the file is open here, wherever the
+  // window goes. What writes it goes through `author.scope`.
+  const ownerRef = useRef<{ path: string; author: Author; home: DraftHome; turn: number } | null>(null)
+  // With nothing typed it is nobody's yet: whoever is signed in by now has it.
+  const viewId = useRef(randomUUID()).current
+  const last = ownerRef.current
+  const nextPerson = last !== null && !isDirty && sessionOf(room.scope) !== null && ['other', 'unknown'].includes(last.author.here())
+  if (last?.path !== filePath || nextPerson) ownerRef.current = { path: filePath, author: authorOf(room.scope), home: draftHome(room.scope, viewId), turn: (last?.turn ?? 0) + 1 }
+  const owner = ownerRef.current!
+  const here = useHere(owner.author)
+  useEffect(() => holdOpen(viewId), [viewId])
+  useEffect(() => void owner.home.ask(), [owner])
+  const nobodysLine = useNobodysLine(owner.home, filePath, loading ? null : content)
+
   /** Create this new document's file (never overwriting), and point the tab
    *  at the name it got. Resolves to the file's path. */
   const firstSave = useCallback(
     (path: string, text: string): Promise<string> => {
       const tabs = room.tabs.getState()
       const openTabs = [...tabs.tabs, ...tabs.extraGroups.flatMap((g) => g.tabs)]
-      const running = saveNewUntitledFile(room.scope, path, text, untitledNamesInUse(openTabs, tabId))
+      const running = saveNewUntitledFile(ownerRef.current!.author.scope, path, text, untitledNamesInUse(openTabs, tabId))
         .then((saved) => {
           if (flushRef.current.filePath === path) readOkPathRef.current = saved
           if (saved !== path) room.tabs.getState().retargetUntitledFile(tabId, path, saved)
@@ -275,7 +294,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
   // ⌘S and the parent's Save: checked against the disk (useCheckedSave.tsx).
   const isNew = (path: string): boolean => isNewUntitledFile(path, readOkPathRef.current)
   const { saving, save: saveFile, bar: saveBar, compare, settled } = useCheckedSave({
-    scope: room.scope,
+    scope: owner.author.scope,
     filePath,
     content,
     editedContent,
@@ -299,6 +318,13 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
   const pendingEdits = (): string | null => {
     const { editedContent: edited, content: onDisk } = flushRef.current
     return edited !== null && edited !== onDisk ? edited : null
+  }
+
+  /** A text goes into the editor. It begins from the text on screen, not from a
+   *  read that isn't drawn yet, and a read that lands before the next render sees it. */
+  const putText = (text: string): void => {
+    if (pendingEdits() === null) setContent(flushRef.current.content)
+    setEditedContent((flushRef.current.editedContent = text))
   }
 
   /** The file on disk is not text (any read, first or later): lock. Edits
@@ -408,7 +434,7 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
   }, [loadFile])
 
   // Whether this viewer, and so its tab, has unsaved text.
-  useHeldText(paneId ?? tabId, tabId, { edited: editedContent !== null, unsaved: isDirty }, setTabDirty)
+  useHeldText(paneId ?? tabId, tabId, { edited: editedContent !== null, unsaved: isDirty, file: filePath }, setTabDirty)
 
   // ── Autosave-on-leave (data-loss safety net) ─────────────────────────
   // Workspace switches UNMOUNT this pane (PaneGroups are torn down), which
@@ -422,70 +448,12 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
   // closure. Latest filePath / edited buffer / on-disk content are tracked in
   // refs so the unmount cleanup writes the freshest values.
   useEffect(() => {
-    const { connectionKey: opened, hostKey: home } = room.scope
+    const { connectionKey: opened } = room.scope
     return () => {
-      const { filePath: fp, editedContent: edited, content: onDisk } = flushRef.current
-      // Drain the leave guard's per-tab flags whatever happens below.
-      const tabsState = room.tabs.getState()
-      const discarded = tabsState.consumeDiscardPending(tabId)
-      const saveConfirmed = tabsState.consumeSaveConfirmed(tabId)
-      // Locked: the first load failed (not "no such file") or the file is
-      // not text. The buffer is not the file; writing it would destroy it.
-      if (textLockRef.current !== null) return
-      // Nothing edited, or buffer matches disk — nothing to flush.
-      if (edited === null || edited === undefined || edited === onDisk) return
-      // User chose Discard for this tab — drop the edit, don't write.
-      if (discarded) return
-      // The window switched servers: never the old one's path to the new one.
-      // The edit is kept for the server it belongs to.
-      const switched = (): boolean => {
-        if (room.scope.connectionKey === opened) return false
-        void putDraft(home, fp, edited, readOkPathRef.current === fp ? onDisk : null)
-        tellLeaveKept(fp, edited, 'the window switched servers')
-        return true
-      }
-      if (switched()) return
-      // The file was deleted or moved outside K2 after it was read: don't
-      // recreate it on our own (Save in the leave guard says to). The edit
-      // stays on this computer, and the person is told.
-      const deleted = deletedRef.current
-      if (deleted && !saveConfirmed) {
-        void putDraft(room.scope.hostKey, fp, edited, onDisk)
-        tellLeaveKept(fp, edited, null)
-        return
-      }
-      const flush = async (): Promise<void> => {
-        // A first save still running decides where this goes.
-        const target = firstSaveRef.current ? await firstSaveRef.current.catch(() => fp) : fp
-        if (isNewUntitledFile(target, readOkPathRef.current)) {
-          await firstSave(target, edited)
-          return
-        }
-        // Whichever editor shows the file, the leave write is checked against
-        // the disk (`expect`: the text last read, or "absent"). A file deleted,
-        // renamed or replaced outside K2 since is refused, never written over;
-        // the edit stays as this computer's draft. Save in the leave guard for
-        // a file K2 saw deleted writes it back only while it's still missing.
-        // A save still on its way lands first; what it wrote is the base then.
-        const began = await settled()
-        if (edited === began || switched()) return
-        const base = deleted ? null : began
-        const r = await leaveWrite(room.scope, target, edited, base)
-        if (r.written) return
-        if (r.code !== null) {
-          tellLeaveKept(target, edited, null)
-          return
-        }
-        if (isHostSwitchedError(r.error)) return
-        console.error('[file-viewer] autosave-on-leave failed:', r.error)
-        tellLeaveKept(target, edited, failureReason(r.error))
-      }
-      void flush().catch((err) => {
-        if (isHostSwitchedError(err)) return
-        // A new document's first save (a file's own answers above).
-        console.error('[file-viewer] autosave-on-leave failed:', err)
-        void putDraft(home, fp, edited, null)
-        tellLeaveKept(fp, edited, failureReason(err))
+      const { author, home } = ownerRef.current!
+      leaveTab({
+        ...{ room, tabId, opened, author, home, file: flushRef.current, locked: textLockRef.current !== null, deleted: deletedRef.current },
+        ...{ readOk: () => readOkPathRef.current, firstSaving: () => firstSaveRef.current, firstSave, settled },
       })
     }
     // Run cleanup only on real unmount — refs carry the latest values.
@@ -680,6 +648,22 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
     !isBinaryPreviewCategory(category) &&
     !(category === 'cad2d' && viewMode === 'rendered')
 
+  const frameRoute = editorFrameRoute(editorKind, { locked: textLock !== null, liveOn, anyFile, deck: liveCore.status === 'deck' }) // the new editors: no toolbar, no path bar
+  const roReason = room.readOnly ? 'You can view this file but not edit it' : refusedReadOnly
+  const pdfTab = category === 'pdf' && !anyFile // the PDF tab has its own header (components/Pdf)
+  const ownEditor = pdfTab || (frameRoute !== 'today' && editorKind !== null)
+  /** Where the text editor goes next, once (CodeEditor). */
+  const goTo = useRef<number | null>(null)
+  const keptText = useKeptText({
+    ...{ home: owner.home, path: filePath, content, absent: readOkPathRef.current !== filePath, held: isDirty ? editedContent : null, setText: putText },
+    onShow: (at) => {
+      goTo.current = at
+      if (showViewToggle) setViewMode('raw')
+    },
+    on: !loading && error === null && !ownEditor && !liveOn && textLock === null && roReason === null && here === 'same',
+  })
+
+  // No hook below: a file that is still loading, or couldn't be read, ends here.
   if (loading) {
     return (
       <div className="flex h-full w-full items-center justify-center bg-[var(--color-bg)] text-[var(--color-text-muted)] text-sm">
@@ -735,12 +719,12 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
         onSave={saveFile}
         onChange={(newContent) => {
           if (textLockRef.current !== null) return
-          if (pendingEdits() === null) setContent(flushRef.current.content) // An edit begins from the text on screen, not from a read that isn't drawn yet.
-          setEditedContent((flushRef.current.editedContent = newContent)) // at once, for a read that lands before the next render
+          putText(newContent)
         }}
         onCursorChange={(line, col, selections) => setCursorInfo({ line, col, selections })}
         initialScrollTop={initialScrollTop}
         initialCursorPos={initialCursorPos}
+        goTo={goTo}
         onPersistState={paneGroupId ? ({ scrollTop, cursorPos }) => setFileViewerState(tabId, paneGroupId, paneId, { scrollTop, cursorPos }) : undefined}
         readOnly={readOnly}
         display={display}
@@ -762,14 +746,12 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
 
   const realLive = liveCore.status === 'timeline' || liveCore.status === 'scene' // the daemon serves the file live; with nothing readable as text, its live view opens first
   const onLiveCoreOff = (): void => void (setLiveEnded(true), setLiveEpoch((e) => e + 1), loadFile()) // the core went off: the file as the daemon wrote it back
-  const frameRoute = editorFrameRoute(editorKind, { locked: textLock !== null, liveOn, anyFile, deck: liveCore.status === 'deck' }) // the new editors: no toolbar, no path bar
   const filePreview = (text: string, saved: string) => hasFilePreview(category) && <FilePreview category={category} filePath={filePath} text={text} saved={saved} readError={readError} contentRef={contentRef} />
   const preview = filePreview(editedContent ?? content, content)
-  const roReason = room.readOnly ? 'You can view this file but not edit it' : refusedReadOnly
-  const pdfTab = category === 'pdf' && !anyFile // the PDF tab has its own header (components/Pdf)
-  if (pdfTab || (frameRoute !== 'today' && editorKind)) {
+  if (ownEditor) {
     return (
       <div ref={rootRef} className="flex h-full w-full flex-col bg-[var(--color-bg)] no-drag" tabIndex={-1}>
+        {nobodysLine}
         <Suspense fallback={null}>
           {pdfTab || !editorKind ? <PDFViewer filePath={filePath} /> : frameRoute === 'live' ? (
             <LiveEditorFile
@@ -778,10 +760,11 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
               renderPreview={preview ? (t) => filePreview(t ?? content, t ?? content) : undefined}
             />
           ) : (
+            // Made anew for the next person: what it holds beside the text (a merge, what Undo brings back, a copy) is the one before's.
             <EditorFile
-              key={filePath}
-              {...{ filePath, kind: editorKind, scope: room.scope, base: content, text: editedContent ?? content, setBase: setContent, cursor: cursorInfo, locked: textLock !== null, readOnly: roReason }}
-              setText={(t) => setEditedContent(t === null ? null : (flushRef.current.editedContent = t))} // a text at once, as in codeEditor: a read that lands before the next render sees it
+              key={`${filePath}\n${owner.turn}`}
+              {...{ filePath, kind: editorKind, scope: owner.author.scope, home: owner.home, base: content, text: editedContent ?? content, setBase: setContent, cursor: cursorInfo, locked: textLock !== null, readOnly: roReason }}
+              setText={(t) => setEditedContent(t === null ? null : (flushRef.current.editedContent = t))} // a text at once, as putText: a read that lands before the next render sees it
               baseAbsent={readOkPathRef.current !== filePath}
               saveNew={isNewUntitledFile(filePath, readOkPathRef.current) ? (t) => saveFile(t).then((why) => { if (why) throw why }) : undefined}
               notice={<>{refusedBar}{liveEnded && !liveOn && <LiveOffNotice onDismiss={() => setLiveEnded(false)} />}{rereadBar}</>}
@@ -995,6 +978,8 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
         </div>
       )}
 
+      {nobodysLine}
+      {keptText}
       {refusedBar}
       {liveEndedBar}
 

@@ -30,7 +30,7 @@ vi.mock('./CodeEditor', () => ({
 }))
 
 import { renderInPrimaryRoom } from '@/test-utils/primary-room'
-import { getDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
+import { getDraft, OWN_DRAFTS, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { setEditorPreview, type EditorKind } from '@/lib/editor/preview-switch'
 import { useTabsStore, type Item, type PaneGroup, type Tab } from '@/stores/tabs'
 import { useToastStore } from '@/stores/toast'
@@ -102,10 +102,10 @@ for (const [kind, file] of [['code', '/ws/Untitled.txt'], ['markdown', '/ws/Unti
       const close = await open(file)
       type('mine\n')
       await cmdS()
-      expect(await getDraft('local', file)).toBeNull()
+      expect(await getDraft(OWN_DRAFTS, file)).toBeNull()
       close()
       await settle()
-      expect((await getDraft('local', file))?.text).toBe('mine\n')
+      expect((await getDraft(OWN_DRAFTS, file))?.text).toBe('mine\n')
       expect(useToastStore.getState().toasts.map((t) => t.message).join()).toContain(name)
     })
   })

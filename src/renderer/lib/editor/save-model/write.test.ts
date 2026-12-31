@@ -15,7 +15,7 @@ vi.mock('@/lib/daemon-cli', () => ({
 }))
 
 import { DaemonHttpError } from '@/lib/daemon-http-error'
-import { getDraft, resetDraftsForTests } from './drafts'
+import { getDraft, OWN_DRAFTS, resetDraftsForTests } from './drafts'
 import { conflictOf, failureReason, leaveWrite, mayHaveLanded, sha256Hex, writeChecked, writeTimeoutMs } from './write'
 
 const scope = { hostKey: 'local' } as never
@@ -89,17 +89,17 @@ describe('failureReason', () => {
 describe('leaveWrite (closing the tab)', () => {
   it('a landed write leaves no draft', async () => {
     post.mockResolvedValue({})
-    await leaveWrite(scope, '/ws/a.md', 'mine', 'base')
+    await leaveWrite(scope, OWN_DRAFTS, '/ws/a.md', 'mine', 'base')
     expect(post.mock.calls[0][2]).toMatchObject({ expect: await sha256Hex('base') })
-    expect(await getDraft('local', '/ws/a.md')).toBeNull()
+    expect(await getDraft(OWN_DRAFTS, '/ws/a.md')).toBeNull()
   })
   it('a refused or failed write overwrites nothing and keeps the words as a draft', async () => {
     post.mockRejectedValueOnce(conflict('file_changed', { sha256: 'f'.repeat(64), content: 'theirs' }))
-    await leaveWrite(scope, '/ws/a.md', 'mine', 'base')
-    expect(await getDraft('local', '/ws/a.md')).toMatchObject({ text: 'mine', base: 'base' })
+    await leaveWrite(scope, OWN_DRAFTS, '/ws/a.md', 'mine', 'base')
+    expect(await getDraft(OWN_DRAFTS, '/ws/a.md')).toMatchObject({ text: 'mine', base: 'base' })
     post.mockRejectedValueOnce(new Error('No space left on device'))
-    await leaveWrite(scope, '/ws/b.md', 'mine b', null)
-    expect(await getDraft('local', '/ws/b.md')).toMatchObject({ text: 'mine b', base: null })
+    await leaveWrite(scope, OWN_DRAFTS, '/ws/b.md', 'mine b', null)
+    expect(await getDraft(OWN_DRAFTS, '/ws/b.md')).toMatchObject({ text: 'mine b', base: null })
   })
 })
 

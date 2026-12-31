@@ -297,6 +297,9 @@ describe('a sign-in by hand opens the gate again', () => {
     const manual = await loginToHost(saved(), 'new-password')
     expect(manual.ok).toBe(true)
     expect(loginCoordinator.block(KEY)).toBeNull()
+    // As the form does once it is done: it closes.
+    useConnectHostStore.getState().selectHost(saved())
+    expect(useConnectHostStore.getState().pendingSignIn).toBeNull()
 
     // Later the session ends again: one automatic try is allowed.
     fakeKeychain.set(`${K2_CONNECT_PASSWORD_KEYCHAIN_SERVICE}:alpha`, 'new-password')

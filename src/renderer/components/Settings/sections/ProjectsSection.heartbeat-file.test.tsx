@@ -25,8 +25,7 @@ vi.mock('@/components/HeartbeatsPanel/RemindersList', () => ({ RemindersList: ()
 
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { setEditorPreview } from '@/lib/editor/preview-switch'
-import { getDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
-import { primaryScope } from '@/kessel/server-scope'
+import { getDraft, OWN_DRAFTS, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { useProjectsStore } from '@/stores/projects'
 import { useSettingsStore } from '@/stores/settings'
 import { ProjectsSection } from './ProjectsSection'
@@ -113,7 +112,7 @@ describe.each([
     await waitFor(() => expect(container.querySelector('.cm-editor')).toBeNull())
     await pause(300)
   }
-  const draftOf = async (path: string): Promise<string | null> => (await getDraft(primaryScope().hostKey, path))?.text ?? null
+  const draftOf = async (path: string): Promise<string | null> => (await getDraft(OWN_DRAFTS, path))?.text ?? null
 
   it.each([
     ['has a file of that name', true, 'two\n'],

@@ -60,6 +60,7 @@ import {
 import {
   logoutWebSession,
   persistWebSessionToken,
+  readWebSessionToken,
   withDaemonFetch,
 } from '@/web/session-token'
 import { BRAND_ID, PRODUCT_NAME } from '@/lib/brand'
@@ -201,6 +202,9 @@ export interface SetHostTokenOpts {
   /** The silent revival: an automatic sign-in with the saved name and
    *  password (the same person; connect-host-hooks `onHostTokenSet`). */
   silent?: boolean
+  /** The name signed in with: it changes in the same step as the token.
+   *  Absent: as saved. */
+  username?: string
 }
 
 /**
@@ -388,6 +392,13 @@ export interface ConnectHostState {
    * a remembered host with a resolved token bypasses it (silent auto
    * sign-in via `selectHost`). */
   pendingSignIn: ConnectHost | null
+  /** Who signs in on that card. `app`: the saved password, by itself; a renewal
+   *  that is under way is as good. `person`: somebody types, and nothing comes
+   *  in behind them. Set with the card, given up with it; the one place that
+   *  says so. Null: no card. */
+  signInBy: 'app' | 'person' | null
+  /** The card has no saved password to try, or somebody has pressed Connect. */
+  signInByPerson: () => void
   /** When the sign-in overlay succeeds, should it SWITCH the active daemon to
    *  the signed-in host (true — switcher / auto-sign-in), or just cache the
    *  session token and close, staying on the current view (false — tile
@@ -641,11 +652,24 @@ function hostnameForHostId(hostId: string): string | undefined {
  * Pass `hostname` when known (login path) so the CLI mirror does not
  * depend on store lookup order.
  */
-export async function rememberToken(
-  hostId: string,
-  token: string,
-  hostname?: string,
-): Promise<void> {
+export function rememberToken(hostId: string, token: string, hostname?: string): Promise<void> {
+  return inTurn(hostId, () => saveToken(hostId, token, hostname))
+}
+
+/** What is saved of a server's sign-in (the keychain, the CLI's copy) is written
+ *  one at a time, in the order it was asked for: the last one asked is the one
+ *  that stays, however long an earlier one takes. */
+const saving = new Map<string, Promise<void>>()
+function inTurn(hostId: string, write: () => Promise<void>): Promise<void> {
+  const before = saving.get(hostId)
+  const mine: Promise<void> = (before ? before.then(write, write) : write()).finally(() => {
+    if (saving.get(hostId) === mine) saving.delete(hostId)
+  })
+  saving.set(hostId, mine)
+  return mine
+}
+
+async function saveToken(hostId: string, token: string, hostname?: string): Promise<void> {
   try {
     await invoke('k2_secret_set', {
       service: K2_CONNECT_KEYCHAIN_SERVICE,
@@ -687,8 +711,20 @@ export async function resolveToken(hostId: string): Promise<string | null> {
 }
 
 /** Forget a host's remembered token (toggle-off / host removal). */
-export async function forgetToken(hostId: string): Promise<void> {
+export function forgetToken(hostId: string): Promise<void> {
   const hostname = hostnameForHostId(hostId)
+  return inTurn(hostId, () => dropToken(hostId, hostname))
+}
+
+/** The same, only while the saved one is still `token`. */
+function forgetTokenIfStill(host: ConnectHost, token: string): Promise<void> {
+  return inTurn(host.id, async () => {
+    const saved = await invoke<string | null>('k2_secret_get', { service: K2_CONNECT_KEYCHAIN_SERVICE, account: host.id }).catch(() => null)
+    if (saved === token) await dropToken(host.id, host.hostname)
+  })
+}
+
+async function dropToken(hostId: string, hostname: string | undefined): Promise<void> {
   for (const service of [K2_CONNECT_KEYCHAIN_SERVICE, LEGACY_K2_CONNECT_KEYCHAIN_SERVICE]) {
     try {
       await invoke('k2_secret_delete', { service, account: hostId })
@@ -855,11 +891,30 @@ export function hostBaseUrl(host: Pick<ConnectHost, 'hostname' | 'port' | 'secur
  *                      credentials were never evaluated.
  *    - 'server'      → the endpoint answered but isn't a usable login
  *                      (other non-2xx, malformed body, missing username). */
+/** A card for this entry begins with its saved password, or with somebody typing. */
+function signsInFirst(host: ConnectHost): 'app' | 'person' {
+  // The card that stands open for it goes on as it is. Another login's by now:
+  // nothing that was begun for the one before may come in.
+  const { pendingSignIn, signInBy } = useConnectHostStore.getState()
+  if (pendingSignIn?.id === host.id && signInBy !== null) return sameLoginAt(pendingSignIn, host) ? signInBy : 'person'
+  return !isWebClient() && host.remember && !!host.username?.trim() ? 'app' : 'person'
+}
+
+/** The token this window uses for a saved server: its own server's (the saved
+ *  entry may be signed out before it), else the saved entry's. '': none. */
+export function heldToken(hostId: string): string {
+  const { activeHost, hosts } = useConnectHostStore.getState()
+  if (activeHost !== 'local' && activeHost.id === hostId) return activeHost.token
+  return hosts.find((h) => h.id === hostId)?.token ?? ''
+}
+
 export type LoginResult =
   | { ok: true; token: string; mustChangePassword: boolean }
   | {
       ok: false
-      kind: 'auth' | 'not-found' | 'unreachable' | 'server' | 'throttled'
+      /** 'replaced': a renewal's only. Another session was signed in here
+       *  before it was done, or the person signed out; that stands. */
+      kind: 'auth' | 'not-found' | 'unreachable' | 'server' | 'throttled' | 'replaced'
       reason: string
       /** 'throttled' only: the server's `Retry-After`, in seconds, when sent. */
       retryAfterSec?: number | null
@@ -916,8 +971,8 @@ interface LoginResponse {
  *
  * Hosted web (`VITE_WEB`): also sends `web: true` + `X-K2-Client: web` +
  * `credentials: 'include'` so the daemon sets the HttpOnly `k2_session`
- * cookie (PRD §2.3). The JSON `token` is still stored in memory for
- * pragmatic WebSocket query auth.
+ * cookie, which signs nobody in. The JSON `token` is the session, kept in
+ * memory and sent on every request and socket.
  *
  * The PASSWORD is NOT persisted here — the caller (Add-server /
  * RemoteSignIn) decides whether to rememberPassword based on the
@@ -927,8 +982,27 @@ export async function loginToHost(
   host: ConnectHost,
   password: string,
   timeoutMs = 8000,
-  opts: { revival?: boolean } = {},
+  opts: { revival?: boolean; from?: string; unwanted?: () => boolean; claimed?: () => boolean } = {},
 ): Promise<LoginResult> {
+  // A renewal takes the place of the session it began with (`from`), never of
+  // one that was signed in since. Nor does it come in after the session has
+  // ended or the server is off the list, or when it is `unwanted` by then; only
+  // somebody who waits for it still gets it: a sign-in card that goes by the
+  // saved password (`signInBy`), or a click that joined this try (`claimed`).
+  const from = opts.from ?? heldToken(host.id)
+  const otherThan = (token: string): boolean => {
+    if (!opts.revival) return false
+    const { hosts, pendingSignIn, signInBy } = useConnectHostStore.getState()
+    // The saved entry can be another login's by now, or at another address.
+    const entry = hosts.find((h) => h.id === host.id)
+    if (opts.unwanted?.() || !entry || !sameLoginAt(entry, host)) return true
+    const card = pendingSignIn?.id === host.id ? (sameLoginAt(pendingSignIn, host) ? signInBy : 'person') : null
+    if (card === 'person') return true
+    const now = heldToken(host.id)
+    return now !== token && !(now === '' && (card === 'app' || opts.claimed?.() === true))
+  }
+  /** Kept, and gone again before it was saved: ended meanwhile, or another's. */
+  const lost = (token: string): boolean => opts.revival === true && (opts.unwanted?.() === true || heldToken(host.id) !== token)
   const username = host.username?.trim() ?? ''
   if (!username) {
     return { ok: false, kind: 'server', reason: 'This server has no username configured.' }
@@ -1049,6 +1123,19 @@ export async function loginToHost(
     return { ok: false, kind: 'server', reason: 'Server did not return a session token.' }
   }
   const mustChangePassword = body.mustChangePassword === true
+  const minted = body.token
+  const replaced = (): LoginResult => {
+    // Nobody uses the new session: it ends, by its own name alone.
+    void fetch(`${base}/cli/auth/logout`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${minted}` },
+      body: '{}',
+      credentials: 'omit',
+      signal: AbortSignal.timeout(timeoutMs),
+    }).catch((err) => console.warn('[connect-host] the unused session was not signed out:', err))
+    return { ok: false, kind: 'replaced', reason: '' }
+  }
+  if (otherThan(from)) return replaced()
   // Commit the session token into the store + stamp lastConnectedAt so
   // daemon-ws.ts (which reads activeHost.token) picks it up, and cache it
   // to the keychain for a silent next connect.
@@ -1056,12 +1143,23 @@ export async function loginToHost(
   // 0.46.8: a restricted session is kept (the rotation step and the
   // revival read it) but marked, so it is not "signed in" for the stores
   // that reload on a mint; the full token after rotation is the mint.
-  store.setHostToken(host.id, body.token, { restricted: mustChangePassword, signIn: !opts.revival, silent: opts.revival === true })
+  store.setHostToken(host.id, body.token, { restricted: mustChangePassword, signIn: !opts.revival, silent: opts.revival === true, username })
   const existing = store.hosts.find((h) => h.id === host.id)
   if (existing) {
-    store.addHost({ ...existing, token: body.token, lastConnectedAt: Date.now() })
+    store.addHost({ ...existing, username, token: body.token, lastConnectedAt: Date.now() })
   }
   await rememberToken(host.id, body.token, host.hostname)
+  // Told now, the other windows would take the newer session for this login's.
+  if (lost(minted)) {
+    // It is signed out below: nobody goes on with it here either.
+    if (heldToken(host.id) === minted) {
+      const now = useConnectHostStore.getState()
+      if (now.activeHost !== 'local' && now.activeHost.id === host.id) now.expireSession(host.id)
+      else now.dropSessionInMemory(host.id)
+    }
+    await forgetTokenIfStill(host, minted)
+    return replaced()
+  }
   const landed: LoginLanded = {
     host: useConnectHostStore.getState().hosts.find((h) => h.id === host.id) ?? { ...host, token: body.token },
     token: body.token,
@@ -1092,6 +1190,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
   connectionStatus: 'connecting',
   recovery: { kind: 'connected' },
   pendingSignIn: null,
+  signInBy: null,
   signInActivate: true,
   signInRotate: false,
   serverVersion: null,
@@ -1115,6 +1214,8 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     // #638: a host switch invalidates the cached remote version/protocol —
     // null them so server-capabilities never reports the OLD host's
     // capabilities for the NEW one. The gate re-caches on the next accept.
+    // The server the window is on already keeps its own: a sign-in there ends
+    // with this call, and what loads right after it asks what the server can do.
     // The same server with another full token: the same name there is the
     // same login, renewed. Without a name nobody can tell, so it counts.
     const from = get().activeHost
@@ -1122,10 +1223,10 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     set({
       connectionStatus: 'connecting',
       pendingSignIn: null,
+      signInBy: null,
       signInRotate: false,
       ...withActiveHost(get(), hostOrLocal, renewal),
-      serverVersion: null,
-      serverProtocol: null,
+      ...(activeHostKey(from) === activeHostKey(hostOrLocal) ? {} : { serverVersion: null, serverProtocol: null }),
       // A host switch starts from the healthy baseline — the previous
       // host's recovery state must never bleed onto the new one.
       recovery: { kind: 'connected' },
@@ -1140,7 +1241,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
   requestSignIn: (host) => {
     // Switcher / auto-sign-in path: on success, SWITCH the active daemon to
     // this host (the default).
-    set({ pendingSignIn: host, signInActivate: true, signInRotate: false })
+    set({ pendingSignIn: host, signInBy: signsInFirst(host), signInActivate: true, signInRotate: false })
   },
 
   signInForManagement: (host) => {
@@ -1148,7 +1249,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     // its owner-gated tile controls (Restart / Check-for-updates / federation
     // toggle) work — but DON'T switch the active daemon. The overlay closes on
     // success (no switch), so the user stays on the local K2 Connect view.
-    set({ pendingSignIn: host, signInActivate: false, signInRotate: false })
+    set({ pendingSignIn: host, signInBy: signsInFirst(host), signInActivate: false, signInRotate: false })
   },
 
   requestPasswordRotation: (host, opts) => {
@@ -1159,7 +1260,7 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     // `activate` mirrors requestSignIn vs signInForManagement: a switch /
     // active-host rotation switches on completion; a background tile's
     // revival just caches the fresh session and closes.
-    set({ pendingSignIn: host, signInActivate: opts?.activate ?? true, signInRotate: true })
+    set({ pendingSignIn: host, signInBy: 'person', signInActivate: opts?.activate ?? true, signInRotate: true })
   },
 
   expireSession: (hostId) => {
@@ -1172,13 +1273,11 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     const cleared = hosts.map((h) => (h.id === hostId ? { ...h, token: '' } : h))
     const clearedActive: ActiveHost = { ...activeHost, token: '' }
     void forgetToken(hostId)
-    // Web: revoke server-side session + clear k2_session cookie, and drop
-    // the tab-session bearer so reload re-prompts login.
-    if (isWebClient()) {
-      void logoutWebSession(hostBaseUrl(activeHost), activeHost.token || undefined)
-    } else {
-      persistWebSessionToken('')
-    }
+    // Web: end the page's own session at the server, and drop the tab's copy
+    // so a reload asks for a login. A page that holds none asks for nothing.
+    const session = isWebClient() ? activeHost.token || readWebSessionToken() : ''
+    if (session) void logoutWebSession(hostBaseUrl(activeHost), session)
+    else persistWebSessionToken('')
     // Reflect the dropped token in the host list, raise the sign-in
     // overlay, and flip `activeHost` to the tokenless host — all
     // synchronously. Host-aware `daemonCli*` calls read `activeHost.token`
@@ -1187,13 +1286,12 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     set({
       hosts: cleared,
       pendingSignIn: clearedActive,
+      signInBy: signsInFirst(clearedActive),
       signInRotate: false,
       connectionStatus: 'connecting',
       ...withActiveHost(get(), clearedActive, false),
-      // #638: session expired → drop the cached capability info until the
-      // re-authed host re-accepts and the gate re-caches it.
-      serverVersion: null,
-      serverProtocol: null,
+      // What the server can do stays known (`serverVersion`): it is the same
+      // server, and the gate reads it anew on its next accept.
       // Recovery contract: expiry means automatic re-auth is off the table
       // (no/rejected stored credentials) — the ONE state that needs the user.
       recovery: { kind: 'signin-required' },
@@ -1221,7 +1319,11 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
   },
 
   cancelSignIn: () => {
-    set({ pendingSignIn: null, signInRotate: false })
+    set({ pendingSignIn: null, signInBy: null, signInRotate: false })
+  },
+
+  signInByPerson: () => {
+    if (get().pendingSignIn) set({ signInBy: 'person' })
   },
 
   pickHost: (hostOrLocal) => {
@@ -1457,8 +1559,12 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     const { hosts, activeHost, restrictedHosts } = get()
     const prev = hosts.find((h) => h.id === id)
     // Whose the new token is, before the store says it changed.
-    if (prev) fireHostTokenSet({ hostKey: homeHostKey(prev), token, silent: opts?.silent === true })
-    const hosts2 = hosts.map((h) => (h.id === id ? { ...h, token } : h))
+    if (prev) {
+      const prevUsername = prev.username ?? ''
+      fireHostTokenSet({ hostKey: homeHostKey(prev), token, silent: opts?.silent === true, username: opts?.username ?? prevUsername, prevUsername })
+    }
+    const signedIn = opts?.username ? { token, username: opts.username } : { token }
+    const hosts2 = hosts.map((h) => (h.id === id ? { ...h, ...signedIn } : h))
     const restricted = opts?.restricted === true && token.length > 0
     const wasRestricted = restrictedHosts.includes(id)
     const restrictedHosts2 =
@@ -1473,23 +1579,45 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     // Rust-side proxy override to refresh.
     const active2: ActiveHost =
       activeHost !== 'local' && activeHost.id === id
-        ? { ...activeHost, token }
+        ? { ...activeHost, ...signedIn }
         : activeHost
-    set({
-      hosts: hosts2,
-      restrictedHosts: restrictedHosts2,
-      // Only a person's own sign-in can be another person's.
-      ...withActiveHost(get(), active2, opts?.signIn !== true, restrictedHosts2),
-    })
-    // Web: mirror the bearer into sessionStorage so a reload can still
-    // open WebSockets with ?token= (pragmatic; HTTP uses the k2_session
-    // cookie). Cookie is set by login's Set-Cookie — not writable from JS.
+    // Web: mirror the session into sessionStorage, for a reload of this tab.
+    // Before the store changes: what reloads on it asks for this session's
+    // mark.
     if (
       isWebClient() &&
       activeHost !== 'local' &&
       activeHost.id === id
     ) {
-      persistWebSessionToken(token)
+      // A temporary password's session isn't kept.
+      persistWebSessionToken(restricted ? '' : token)
+    }
+    // A full session on the window's server is the sign-in it was waiting
+    // for; one a person made by hand also ends any other recovery (the
+    // server has just answered). That ends in the same write as the token:
+    // the write itself sets off the stores' reload, and the request layer
+    // refuses every request until then.
+    const was = get().recovery.kind
+    const signedInAgain =
+      was !== 'connected' &&
+      (was === 'signin-required' || opts?.signIn === true) &&
+      active2 !== 'local' && active2.id === id && token.length > 0 && !restricted
+    const sameLogin =
+      activeHost !== 'local' && active2 !== 'local' && !!active2.username && active2.username === activeHost.username
+    set({
+      hosts: hosts2,
+      restrictedHosts: restrictedHosts2,
+      // Only a person's own sign-in can be another person's.
+      ...withActiveHost(get(), active2, opts?.signIn !== true, restrictedHosts2),
+      ...(signedInAgain ? { recovery: { kind: 'connected' as const } } : {}),
+    })
+    if (signedInAgain) {
+      // What dropped before belongs to that recovery: a socket that opens
+      // again now tells nothing to attach.
+      void import('@/lib/remote-ws-drop').then((m) => m.resetRemoteEventsDropState())
+      // As setRecovery does on this edge (its own call later finds it done).
+      // For the same login only: another one starts with panes of its own.
+      if (sameLogin) emitSoftResync('recovery-connected')
     }
     if (prev && (prev.token !== token || wasRestricted !== restricted)) {
       fireSavedHostSessionChange({
@@ -1572,7 +1700,7 @@ async function hydrateHostsFromDisk(
 export function __resetConnectHostStoreForTests(): void {
   const storage = getStorage()
   if (storage) clearConnectHostsStorage(storage)
-  useConnectHostStore.setState({ activeHost: 'local', hosts: [], connectionStatus: 'connecting', recovery: { kind: 'connected' }, pendingSignIn: null, signInActivate: true, signInRotate: false, serverVersion: null, serverProtocol: null, restrictedHosts: [], sessionEpoch: 0 })
+  useConnectHostStore.setState({ activeHost: 'local', hosts: [], connectionStatus: 'connecting', recovery: { kind: 'connected' }, pendingSignIn: null, signInBy: null, signInActivate: true, signInRotate: false, serverVersion: null, serverProtocol: null, restrictedHosts: [], sessionEpoch: 0 })
 }
 
 /** The localStorage key, re-exported for tests / callers. */

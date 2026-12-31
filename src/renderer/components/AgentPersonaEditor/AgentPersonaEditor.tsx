@@ -9,6 +9,8 @@ import Markdown from '@/components/Markdown/Markdown'
 import remarkGfm from 'remark-gfm'
 import { CodeEditor } from '../FileViewerPane/CodeEditor'
 import { primaryScope } from '@/kessel/server-scope'
+import { useAuthorScope } from '@/lib/author'
+import { useOwnSave } from '@/lib/editor/use-own-save'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
 
@@ -61,6 +63,9 @@ interface AgentPersonaEditorProps {
 export function AgentPersonaEditor({ agentName, projectPath, onClose }: AgentPersonaEditorProps): React.JSX.Element {
   const tip = useTip()
   const [agentMdPath, setAgentMdPath] = useState<string | null>(null)
+  // Whoever opens the editor, from before its file's path has come until it closes.
+  const own = useAuthorScope(primaryScope(), `${projectPath}\n${agentName}`)
+  const save = useOwnSave(agentMdPath ?? '', own)
   const [watchDir, setWatchDir] = useState<string | null>(null)
   const [agentContent, setAgentContent] = useState<string>('')
   const [context, setContext] = useState<EditorContext | null>(null)
@@ -116,8 +121,8 @@ export function AgentPersonaEditor({ agentName, projectPath, onClose }: AgentPer
   const handleClose = useCallback(async () => {
     try {
       if (agentMdPath) {
-        const result = await daemonCliGet<{ content: string }>(primaryScope(), 'fs/read-file', { path: agentMdPath })
-        await daemonCliPost(primaryScope(), 'agents/save-agent-md', {
+        const result = await daemonCliGet<{ content: string }>(own, 'fs/read-file', { path: agentMdPath })
+        await daemonCliPost(own, 'agents/save-agent-md', {
           project_path: projectPath,
           agent_name: agentName,
           content: result.content,
@@ -127,12 +132,12 @@ export function AgentPersonaEditor({ agentName, projectPath, onClose }: AgentPer
       console.error('[agent-editor] Failed to save on close:', err)
     }
     try {
-      await daemonCliPost(primaryScope(), 'agents/regenerate-workspace-skill', { project_path: projectPath })
+      await daemonCliPost(own, 'agents/regenerate-workspace-skill', { project_path: projectPath })
     } catch (err) {
       console.warn('[agent-editor] regen on close failed:', err)
     }
     onClose()
-  }, [projectPath, agentName, agentMdPath, onClose])
+  }, [own, projectPath, agentName, agentMdPath, onClose])
 
   // Build the system prompt for the AI assistant. AGENT.md is the
   // single source of truth — CLAUDE.md / AGENTS.md / GEMINI.md and
@@ -331,9 +336,7 @@ export function AgentPersonaEditor({ agentName, projectPath, onClose }: AgentPer
               <CodeEditor
                 code={agentContent}
                 filePath={agentMdPath}
-                onSave={async (content) => {
-                  try { await daemonCliPost(primaryScope(), 'fs/write-file', { path: agentMdPath, content }) } catch (err) { console.error('[agent-editor] Save failed:', err) }
-                }}
+                onSave={save}
                 onChange={(content) => setAgentContent(content)}
               />
             </div>

@@ -16,6 +16,7 @@ import { onDaemonConnected } from '@/lib/daemon-reconnect'
 // #625 — re-init timer settings against the NEW host on a host switch.
 import { onActiveHostChange } from '@/stores/connect-host'
 import { primaryScope } from '@/kessel/server-scope'
+import { begunBy } from '@/lib/begun-by'
 import { focusedRoom } from '@/stores/window-room'
 
 /** The project a timer entry is filed under. 0.43.2 Z18: the timer stays
@@ -448,9 +449,10 @@ export const useTimerStore = create<TimerState>((set, get) => ({
       return true
     }
     try {
+      const by = begunBy(primaryScope())
       const currentSettings = await settingsGet()
       const timer = { ...(currentSettings.timer ?? {}), [key]: value }
-      await settingsUpdate({ timer })
+      await settingsUpdate({ timer }, { by })
       return true
     } catch (err) {
       console.error('[timer] Failed to persist setting:', err)

@@ -6,13 +6,13 @@
  * never be `'local'`. Seed the connect-host store from `window.location`
  * (+ this tab's session token) before ConnectionGate polls /boot-status.
  *
- * Phase 2b: HTTP uses cookie auth (`k2_session` + X-K2-Client); the
- * optional sessionStorage token is kept for pragmatic WS `?token=` and a
- * reload of the same tab. Nothing secret is read from localStorage, and
+ * The tab's session is in sessionStorage, for a reload of the same tab, and
+ * goes on every request and socket as `?token=`. Nothing secret is read from localStorage, and
  * boot deletes what older builds left there.
  */
 
-import { useConnectHostStore, withActiveHost, type ConnectHost } from '@/stores/connect-host'
+import { forgetUnreadProjectsLists } from '@/lib/projects-list-cache'
+import { activeHostKey, useConnectHostStore, withActiveHost, type ConnectHost } from '@/stores/connect-host'
 import { isWebClient } from '@/lib/is-web'
 import { purgeStoredWebSecrets, readWebSessionToken } from '@/web/session-token'
 import { applyWebPageTitle } from '@/web/page-title'
@@ -48,8 +48,10 @@ export function buildSameOriginHost(token = ''): ConnectHost {
     port = secure ? 443 : 80
   }
 
-  // Preserve username from a prior seed in the address book. The web
-  // client never remembers a password, so `remember` is always false.
+  // With a session, its name comes from the server (lib/signed-in-as.ts,
+  // before the app is drawn), or is known here already. Without one, the
+  // saved name fills in the sign-in form. The web client never remembers a
+  // password, so `remember` is always false.
   const prev = useConnectHostStore
     .getState()
     .hosts.find((h) => h.id === WEB_ORIGIN_HOST_ID)
@@ -61,7 +63,7 @@ export function buildSameOriginHost(token = ''): ConnectHost {
     port,
     secure,
     token,
-    username: prev?.username,
+    username: !token || prev?.token === token ? prev?.username : undefined,
     remember: false,
     lastConnectedAt: prev?.lastConnectedAt ?? null,
   }
@@ -86,6 +88,7 @@ export function forceSameOriginHost(): ConnectHost {
     connectionStatus: 'connecting',
     recovery: { kind: 'connected' },
     pendingSignIn: null,
+    signInBy: null,
   })
 
   return host
@@ -99,5 +102,6 @@ export function bootWebHostIfNeeded(): void {
   if (!isWebClient()) return
   purgeStoredWebSecrets()
   applyWebPageTitle()
-  forceSameOriginHost()
+  const host = forceSameOriginHost()
+  void forgetUnreadProjectsLists(activeHostKey(host))
 }

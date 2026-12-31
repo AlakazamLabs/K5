@@ -58,6 +58,7 @@ import ConfirmDialog from '@/components/ConfirmDialog/ConfirmDialog'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { homeHostKey } from '@/lib/host-key'
 import { primaryScope, scopeForHost } from '@/kessel/server-scope'
+import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { useConnectHostStore, type ActiveHost } from '@/stores/connect-host'
 import { ActionNote } from './ActionNote'
 import { turnOffMessage } from './multiplayer-cores-api'
@@ -319,9 +320,30 @@ describe('guard: the window switches servers (its scope is one object that chang
     })
     await waitFor(() => expect(screen.getByRole('button', { name: 'Turn off' })).toBeTruthy())
     go(host('b'))
-    fireEvent.click(screen.getByRole('button', { name: 'Turn off' }))
+    // It isn't there to be pressed any more: its answer is Cancel (stores/confirm-dialog.ts).
+    expect(screen.queryByRole('button', { name: 'Turn off' })).toBeNull()
     await expect(out!).resolves.toEqual({ ok: false, cancelled: true })
     expect(h.posts).toEqual([])
+  })
+
+  it('and if its answer were a Yes all the same, nothing is written either: the page checks for itself', async () => {
+    h.cores = answer([core('markdown', { view: 'live', on: true, open })])
+    const r = await mountHook()
+    const real = useConfirmDialogStore.getState().confirm
+    let yes = (): void => {}
+    useConfirmDialogStore.setState({ confirm: () => new Promise((done) => (yes = () => done(true))) })
+    try {
+      let out: Promise<FlipResult> | null = null
+      act(() => {
+        out = r.current.flip(r.current.data!.cores[0])
+      })
+      go(host('b'))
+      yes()
+      await expect(out!).resolves.toEqual({ ok: false, cancelled: true })
+      expect(h.posts).toEqual([])
+    } finally {
+      useConfirmDialogStore.setState({ confirm: real })
+    }
   })
 
   it('a write still running on the first server doesn’t hold the second one’s switches', async () => {
@@ -478,7 +500,7 @@ describe('guard: the window switches servers (its scope is one object that chang
     await waitFor(() => expect(view.result.current.data).not.toBeNull())
     const before = h.gets.length
     const { fireHostTokenSet } = await import('@/lib/connect-host-hooks')
-    act(() => fireHostTokenSet({ hostKey: scope.hostKey, token: 't2', silent: false }))
+    act(() => fireHostTokenSet({ hostKey: scope.hostKey, token: 't2', silent: false, username: '', prevUsername: '' }))
     expect(h.gets.length).toBe(before + 1)
   })
 

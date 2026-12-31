@@ -128,7 +128,7 @@ vi.mock('@/stores/connect-host', () => ({
 
 import { TerminalPane } from './TerminalPane'
 import { fixedStore, renderInRoom, testRoom } from '@/test-utils/room'
-import { fakeScope } from '@/test-utils/fake-scope'
+import { signedInScope } from '@/test-utils/fake-scope'
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { useTabsStore } from '@/stores/tabs'
 import { getDaemonWs } from '../kessel/daemon-ws'
@@ -475,7 +475,7 @@ describe('a tab opened from a preset', () => {
 
 describe("a pane in another server's room (Home M3)", () => {
   it("spawns with that room's scope and drops the pane from that room's tabs, never the primary's", async () => {
-    const B = fakeScope('b.test')
+    const B = signedInScope('b.test')
     const releaseInB = vi.fn()
     const roomB = testRoom({
       presence: fixedStore({ roster: [], supported: true }),
@@ -507,7 +507,7 @@ describe("a pane in another server's room (Home M3)", () => {
     expect(tabsApi.releasePaneOwnedElsewhere).not.toHaveBeenCalled()
     const scopes = vi.mocked(getDaemonWs).mock.calls.map((c) => c[0])
     expect(scopes.length).toBeGreaterThan(0)
-    expect(scopes.every((s) => s === B)).toBe(true)
+    expect(scopes.every((s) => s.hostKey === B.hostKey)).toBe(true)
   })
 })
 
@@ -690,7 +690,7 @@ describe('named chat spawn seed+lock', () => {
 // nothing. A usable room is unchanged.
 describe('a view-only room on a server without spawn-attach-only (released ≤ 0.41.6)', () => {
   function roomOn(opts: { readOnly: boolean; attachOnly: boolean }) {
-    const base = fakeScope('old-b.test')
+    const base = signedInScope('old-b.test')
     const scope = {
       ...base,
       serverSupports: (f: string) => (f === 'spawn-attach-only' ? opts.attachOnly : true),

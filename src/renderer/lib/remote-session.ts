@@ -31,6 +31,7 @@
 //     raised — surfacing "sign in again" instead of retrying forever.
 
 import {
+  heldToken,
   useConnectHostStore,
   type ConnectHost,
 } from '@/stores/connect-host'
@@ -132,8 +133,8 @@ function hostBase(host: Pick<ConnectHost, 'hostname' | 'port' | 'secure'>): stri
   return `${scheme}://${authority}`
 }
 
-/** Probe a SPECIFIC host's session via `GET /cli/auth/whoami` (desktop
- *  appends `?token=`; hosted web uses the k2_session cookie).
+/** Probe a SPECIFIC host's session via `GET /cli/auth/whoami` with
+ *  that session on `?token=`.
  *  Same verdict rule as ConnectionGate's first-connect probe: 401/403 is an
  *  authoritative 'dead'; 2xx 'alive'; anything else (timeout, 5xx) is a
  *  blip — 'unknown', never grounds to drop a token. */
@@ -243,7 +244,22 @@ function setRecoveryIfActive(hostId: string, recovery: RemoteRecoveryState): voi
   if (active !== 'local' && active.id === hostId) store.setRecovery(recovery)
 }
 
+/** What a session signed in since `began` makes of a renewal, or null: it stands
+ *  (with a temporary password it still wants its new one). */
+function signedInSince(hostId: string, began: string): ReviveOutcome | null {
+  const now = heldToken(hostId)
+  if (!now || now === began) return null
+  return useConnectHostStore.getState().restrictedHosts.includes(hostId) ? 'signin-required' : 'still-valid'
+}
+
 async function doRevive(hostId: string): Promise<ReviveOutcome> {
+  const began = heldToken(hostId)
+  const outcome = await reviveFrom(hostId, began)
+  // No answer to the old session's renewal says nothing about a newer one.
+  return outcome === 'unreachable' ? (signedInSince(hostId, began) ?? outcome) : outcome
+}
+
+async function reviveFrom(hostId: string, began: string): Promise<ReviveOutcome> {
   const store = useConnectHostStore.getState()
   const host = store.hosts.find((h) => h.id === hostId)
   if (!host) return 'not-applicable'
@@ -266,21 +282,18 @@ async function doRevive(hostId: string): Promise<ReviveOutcome> {
   const block = loginCoordinator.block(homeHostKey(host))
   if (block && block.reason === 'throttled') return 'unreachable'
   if (block) {
-    expireAndClear(hostId)
-    return 'signin-required'
+    return endSession(hostId, began)
   }
 
   // Legacy raw-token host (no username): there is no login flow to re-run —
   // drop the dead token and surface sign-in.
   if (!host.username || host.username.length === 0) {
-    expireAndClear(hostId)
-    return 'signin-required'
+    return endSession(hostId, began)
   }
 
   const password = await savedPasswordFor(host)
   if (!password) {
-    expireAndClear(hostId)
-    return 'signin-required'
+    return endSession(hostId, began)
   }
 
   // The SAME mint flow boot uses, through the one automatic sign-in gate
@@ -288,7 +301,7 @@ async function doRevive(hostId: string): Promise<ReviveOutcome> {
   // window; after it fails, none until the person signs in. The password
   // never leaves this scope. A silent revival, not the person's own
   // sign-in: it must not reload every host-scoped store.
-  const result = await autoSignIn(host, password, { revival: true })
+  const result = await autoSignIn(host, password, { revival: true, from: began })
   if (result.ok) {
     if (result.mustChangePassword) {
       // W4: the remembered password is a TEMPORARY one — the daemon minted a
@@ -319,8 +332,10 @@ async function doRevive(hostId: string): Promise<ReviveOutcome> {
   // came back, or there are no automatic tries left. The gate left a block
   // where one applies. Expire so RemoteSignIn surfaces with the reason
   // instead of trying again.
-  expireAndClear(hostId)
-  return 'signin-required'
+  // Signed out by hand meanwhile: also a session that landed just before ends.
+  // One that was signed in since then stands.
+  if (loginCoordinator.block(homeHostKey(host))?.reason === 'signed-out' && !useConnectHostStore.getState().hosts.find((h) => h.id === hostId)?.token) return dropSession(hostId)
+  return endSession(hostId, began)
 }
 
 /** Drop the dead session token.
@@ -334,15 +349,21 @@ async function doRevive(hostId: string): Promise<ReviveOutcome> {
  *    failure, because another window may hold a fresh token for the same
  *    host. The host's tile still flips to signed-out.
  *
- *  The remembered password is kept in both paths. */
-function expireAndClear(hostId: string): void {
+ *  The remembered password is kept in both paths.
+ *
+ *  Only the session the revival began with: one signed in since stands (with
+ *  a temporary password it still wants its new one). */
+function endSession(hostId: string, began: string): ReviveOutcome {
+  const newer = signedInSince(hostId, began)
+  return newer ?? dropSession(hostId)
+}
+
+function dropSession(hostId: string): ReviveOutcome {
   const store = useConnectHostStore.getState()
   const active = store.activeHost
-  if (active !== 'local' && active.id === hostId) {
-    store.expireSession(hostId)
-    return
-  }
-  store.dropSessionInMemory(hostId)
+  if (active !== 'local' && active.id === hostId) store.expireSession(hostId)
+  else store.dropSessionInMemory(hostId)
+  return 'signin-required'
 }
 
 /** Test-only: clear the single-flight + backoff maps. */

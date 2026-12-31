@@ -2,14 +2,11 @@
  * Browser-side session helpers for the hosted web client.
  * No store imports — safe for connect-host + boot-host + daemon-cli.
  *
- * Phase 2b (PRD hosted-web-client §2.3): when `VITE_WEB` is true the SPA
- * authenticates via HttpOnly `k2_session` cookie + `X-K2-Client: web`
- * (CSRF) instead of `?token=` on HTTP. The login JSON body still returns
- * a session token which we keep in memory / sessionStorage for:
- *   - pragmatic WebSocket query auth (browsers send cookies on same-origin
- *     WS upgrades too, but in-memory token covers edge proxies / reload
- *     races while the cookie is settling)
- *   - a reload of the same tab before the first cookie-authenticated request
+ * Every request and socket of a page names the page's OWN session
+ * (`?token=`). The browser's `k2_session` cookie signs nobody in: it belongs
+ * to all its tabs, and the server uses it only for a sign-out that names no
+ * session. The login's JSON body returns the session; it is kept in memory
+ * and, for a reload of the same tab, in sessionStorage.
  * Nothing secret is kept in localStorage (see {@link purgeStoredWebSecrets}).
  *
  * Desktop (`!VITE_WEB`) never uses these cookies or headers.
@@ -70,9 +67,12 @@ export function persistWebSessionToken(token: string): void {
   if (!isWebClient()) return
   try {
     if (typeof sessionStorage === 'undefined') return
-    if (token !== readWebSessionToken()) sessionStorage.removeItem(WEB_SESSION_MARK_KEY)
+    if (token !== readWebSessionToken()) {
+      sessionStorage.removeItem(WEB_SESSION_MARK_KEY)
+      // First, so a write that fails (storage full) leaves none.
+      sessionStorage.removeItem(WEB_SESSION_TOKEN_KEY)
+    }
     if (token.length > 0) sessionStorage.setItem(WEB_SESSION_TOKEN_KEY, token)
-    else sessionStorage.removeItem(WEB_SESSION_TOKEN_KEY)
   } catch {
     /* private mode / disabled */
   }
@@ -114,11 +114,7 @@ export function webSessionMark(token: string): string | null {
  * True when the SPA also sends cookie credentials (`credentials: include`
  * + `X-K2-Client: web`). Desktop is false.
  *
- * Note: we still attach `?token=` from memory on web when a token is known.
- * That dual-auth path keeps the portal working against daemons that predate
- * cookie Set-Cookie (e.g. installed 0.40.52) while cookie-capable daemons
- * accept either source. Production edge still prefers cookies once the
- * daemon is current; query token is the transition fallback.
+ * The session itself is always on `?token=`; the cookie is no sign-in.
  */
 export function useWebCookieAuth(): boolean {
   return isWebClient()
@@ -141,9 +137,8 @@ export function withDaemonFetch(init: RequestInit = {}): RequestInit {
 }
 
 /**
- * Append `token=<token>` when a bearer is available (desktop always;
- * hosted web as dual-auth fallback for pre-cookie daemons). Cookie is
- * still sent separately via {@link withDaemonFetch}.
+ * Append `token=<token>` when the caller has one: the desktop app and the
+ * hosted web client alike.
  */
 export function withCliTokenQuery(url: string, token: string): string {
   if (!token) return url
@@ -155,7 +150,7 @@ export function withCliTokenQuery(url: string, token: string): string {
 
 /**
  * Build `/cli/<route>?…` query params. Includes `token` whenever a
- * non-empty bearer is provided (desktop + web dual-auth).
+ * non-empty bearer is provided.
  */
 export function cliSearchParams(
   token: string,

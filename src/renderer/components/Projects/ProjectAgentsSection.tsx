@@ -697,7 +697,7 @@ export function ProjectNavSection({
     () => Object.entries(filesByAgent).filter(([ws]) => !memberIdSet.has(ws)).flatMap(([, d]) => d),
     [filesByAgent, memberIdSet],
   )
-  const toast = (text: string, kind: 'success' | 'error'): void => useToastStore.getState().addToast(text, kind)
+  const toast = (text: string, kind: 'success' | 'error'): void => void useToastStore.getState().addToast(text, kind)
 
   const toggleFold = (id: string): void => {
     setFolded((prev) => {

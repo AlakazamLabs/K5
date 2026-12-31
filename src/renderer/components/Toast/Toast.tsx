@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { floatMaterial } from '@/components/ui/float-material'
 import { createPortal } from 'react-dom'
 import { installingCliLabel, useCliInstallStore } from '@/lib/ensure-cli'
-import { useToastStore } from '@/stores/toast'
+import { STAYS, useToastStore } from '@/stores/toast'
 import { useSettingsStore } from '@/stores/settings'
 import { usePageViewStore, type AppPage } from '@/stores/page-view'
 import { isEffectivelyHidden } from '@/lib/workspace-switch-focus'
@@ -29,7 +29,7 @@ function ToastItem({ toast }: { toast: ToastData }): React.JSX.Element {
 
   useEffect(() => {
     const el = progressRef.current
-    if (!el) return
+    if (!el || toast.duration === STAYS) return
     el.style.width = '100%'
     el.style.transition = `width ${toast.duration}ms linear`
     requestAnimationFrame(() => {

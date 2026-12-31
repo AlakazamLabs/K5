@@ -14,6 +14,7 @@
 // - the 24 recovery words live in the dialog's state only, are never
 //   copied to the clipboard, and are gone once the check step starts.
 
+import { OneSignIn } from '../shared/OneSignIn'
 import React, { useEffect, useId, useRef, useState } from 'react'
 import { Button, Callout, Input, Radio, Spinner, Surface, Textarea } from '@/components/ui'
 import { daemonErrorText } from '@/lib/daemon-error'
@@ -398,7 +399,7 @@ export function RevealDialog({ secret, onClose }: { secret: VaultSecret; onClose
         }
       >
         {/* A recovery key (personReveal) gets no Copy: it is written down. */}
-        <RevealPanel value={shown.value} actions={secret.personReveal ? null : <CopyButton text={shown.value} />} />
+        <OneSignIn><RevealPanel value={shown.value} actions={secret.personReveal ? null : <CopyButton text={shown.value} />} /></OneSignIn>
         <p className={MUTED}>Version {shown.version}. It hides again after 30 seconds, or when you close this.</p>
       </Sheet>
     )

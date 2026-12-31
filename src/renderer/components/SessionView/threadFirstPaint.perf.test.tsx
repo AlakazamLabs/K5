@@ -71,7 +71,7 @@ const report: string[] = []
 async function measure(label: string, scope: ServerScope, cached: boolean, latencyMs: number): Promise<{ ms: number; render: number; readsBefore: number }> {
   if (cached) saveThreadView(copiesOf(scope), 'k2', 'conv-1', rows(100) as never)
   daemonCliGet.mockImplementation(
-    (_s: unknown, _route: string, p: Record<string, unknown>) =>
+    (_s: unknown, _route: string, p: Record<string, unknown> = {}) =>
       new Promise((resolve) =>
         setTimeout(
           () =>

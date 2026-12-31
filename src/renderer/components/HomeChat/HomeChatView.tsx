@@ -58,6 +58,7 @@ import { daemonErrorText } from '@/lib/daemon-error'
 import { useConnectHostStore } from '@/stores/connect-host'
 import { useToastStore } from '@/stores/toast'
 import { composePaste } from '@/lib/compose-paste'
+import { getHomeChatDraft, setHomeChatDraft } from '@/lib/composer-drafts'
 import { activeHomeHostKey } from '@/lib/home-address'
 import type { HomeChatTarget } from '@/lib/home-chat/address'
 import {
@@ -99,6 +100,8 @@ import {
   undoReaction,
 } from '@/lib/home-chat/chat'
 import { useSessionHere } from '@/lib/signed-in-as'
+import { keyByNow, typedKey } from '@/lib/unsent-words'
+import { useTypedBox } from '@/lib/use-typed-key'
 import { noteHomeChatSend } from '@/lib/home-chat/stamp'
 import { useHomesStore } from '@/stores/homes'
 import {
@@ -574,19 +577,24 @@ function HomeChat({ target, session }: { target: HomeChatTarget; session: string
       .map((m) => authorName(m, me, names))
   }, [typingNow, hostKey, conv, me, names])
   const lastTyping = useRef(0)
+  // What is typed here is kept for this chat, also while another one shows.
+  const addressId = `${hostKey}|${target.address}`
+  const addressKey = typedKey(scope, addressId)
+  const draftApi = useRef<ThreadChatDraftApi>(null)
+  const { key: chatKey, box: draftBox, here: boxHere } = useTypedBox(scope, conv ? `${hostKey}|${conv}` : addressId, (key) => getHomeChatDraft(key, addressKey), draftApi)
   const onDraftChange = useCallback(
     (text: string) => {
+      setHomeChatDraft(chatKey, text, addressKey)
       if (!conv || !text.trim()) return
       const now = Date.now()
       if (now - lastTyping.current < TYPING_INTERVAL_MS) return
       lastTyping.current = now
       typingHomeChat(scope, conv).catch(() => undefined)
     },
-    [conv, scope],
+    [conv, scope, chatKey, addressKey],
   )
 
   // ── Send ─────────────────────────────────────────────────────────────
-  const draftApi = useRef<ThreadChatDraftApi>(null)
   const [busy, setBusy] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
   const retryRef = useRef<{ conv: string; text: string; nonce: string } | null>(null)
@@ -611,7 +619,10 @@ function HomeChat({ target, session }: { target: HomeChatTarget; session: string
       sendHomeChatMessage(scope, { conv, text, nonce, replyTo: reply?.id ?? null, attachments: ids })
         .then((m) => {
           retryRef.current = null
-          draftApi.current?.set('')
+          // Gone from its own chat, whichever shows by now.
+          const [own, before] = [keyByNow(chatKey), keyByNow(addressKey)]
+          if (getHomeChatDraft(own, before).trim() === text) setHomeChatDraft(own, '', before)
+          if (boxHere() && draftApi.current?.get().trim() === text) draftApi.current.set('')
           composeFiles.clear()
           setReply(null)
           sentRef.current = true
@@ -621,7 +632,7 @@ function HomeChat({ target, session }: { target: HomeChatTarget; session: string
         .catch((e: unknown) => setSendError(daemonErrorText(e) || String(e)))
         .finally(() => setBusy(false))
     },
-    [busy, conv, scope, reply, target, composeFiles],
+    [busy, conv, scope, reply, target, composeFiles, chatKey, addressKey, boxHere],
   )
   // The "+" menu: the agent chat's (Attach a file or image, Save to stash).
   const plusMenu = useComposePlusMenu()
@@ -902,9 +913,9 @@ function HomeChat({ target, session }: { target: HomeChatTarget; session: string
           </ThreadChatNote>
         ) : (
           <ThreadChatDraftComposer
-            key={`${hostKey}|${conv ?? target.address}`}
+            key={draftBox}
             apiRef={draftApi}
-            initialValue=""
+            initialValue={getHomeChatDraft(chatKey, addressKey)}
             onDraftChange={onDraftChange}
             testId="home-chat-compose"
             inputTestId="home-chat-input"

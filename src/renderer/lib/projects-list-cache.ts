@@ -6,7 +6,8 @@
 // as soon as that lands; nothing here is ever written to a server.
 //
 //   - Key: (server host key, login). A different login on the same server
-//     never sees another's list.
+//     never sees another's list. In a browser the login is the session
+//     (`webSessionMark`), not the saved name.
 //   - In memory for this window, and in IndexedDB on this computer. Every
 //     IndexedDB call is wrapped: a window without it, or a failing one, just
 //     has no saved copy.
@@ -16,7 +17,8 @@
 //     304 with no body when it has not.
 //   - Forgotten for a server when its login is signed out or replaced.
 
-import { useConnectHostStore, activeHostKey, type ConnectHost } from '@/stores/connect-host'
+import { isWebClient } from '@/lib/is-web'
+import { useConnectHostStore, activeHostKey, type ActiveHost, type ConnectHost } from '@/stores/connect-host'
 
 /** Bump when the stored shape changes; older rows are then ignored. */
 export const PROJECTS_LIST_CACHE_VERSION = 1
@@ -42,6 +44,13 @@ interface Row extends StoredProjectsList {
 const memory = new Map<string, Row>()
 let watching: (() => void) | null = null
 let opening: Promise<IDBDatabase> | null = null
+
+/** In a browser a list's login is the session's mark after this (a login's
+ *  name has no colon). */
+export const SESSION_LOGIN = 'in:'
+
+/** The keys this window read or saved. */
+const held = new Set<string>()
 
 /** The key of one server login's list. `login` is the username ('' for this computer). */
 export function projectsListCacheKey(hostKey: string, login: string): string {
@@ -191,29 +200,35 @@ function view<T>(row: Row): StoredProjectsList<T> {
 
 // ── Sign-out / login change ────────────────────────────────────────────────
 
-function loginOf(h: ConnectHost): string {
-  return h.token ? `${h.username ?? ''}:${h.token}` : ''
+interface Login {
+  name: string
+  token: string
 }
 
 /** Forget a server's lists when its login is signed out, replaced or the
  *  server is removed from this computer. Installed on first use. */
 function watchLogins(): void {
   if (watching) return
-  const logins = (hosts: readonly ConnectHost[] | undefined): Map<string, string> => {
-    const m = new Map<string, string>()
-    for (const h of hosts ?? []) m.set(activeHostKey(h), loginOf(h))
+  // The window's own server counts also when it isn't in the saved list
+  // (removed in another window).
+  const logins = (s: { hosts?: readonly ConnectHost[]; activeHost?: ActiveHost }): Map<string, Login> => {
+    const m = new Map<string, Login>()
+    const active = s.activeHost && s.activeHost !== 'local' ? [s.activeHost] : []
+    for (const h of [...active, ...(s.hosts ?? [])]) m.set(activeHostKey(h), { name: h.username ?? '', token: h.token })
     return m
   }
   try {
-    let before = logins(useConnectHostStore.getState().hosts)
+    let before = logins(useConnectHostStore.getState())
     watching = useConnectHostStore.subscribe((s) => {
-      const now = logins(s.hosts)
+      const now = logins(s)
       for (const [hostKey, login] of before) {
-        if (!login) continue
         const cur = now.get(hostKey)
+        // Signed out already: only a removal is left to hear.
+        if (cur && !login.token) continue
         // A token refresh for the same user keeps the list; anything else
-        // (signed out, another user, removed) forgets it.
-        const sameUser = cur && cur.split(':')[0] === login.split(':')[0]
+        // (signed out, another user, removed) forgets it. A login without a
+        // name is its token.
+        const sameUser = cur && cur.token && (cur.token === login.token || (cur.name !== '' && cur.name === login.name))
         if (!sameUser) {
           const p = forgetProjectsListsForHost(hostKey).finally(() => pendingWrites.delete(p))
           pendingWrites.add(p)
@@ -238,6 +253,7 @@ export function peekProjectsList<T = unknown>(key: string): StoredProjectsList<T
 /** This window's copy, else the one saved on this computer. */
 export async function readProjectsList<T = unknown>(key: string): Promise<StoredProjectsList<T> | null> {
   watchLogins()
+  held.add(key)
   const hit = memory.get(key)
   if (hit) return view<T>(hit)
   const row = coerce(await idbGet(key), key)
@@ -252,6 +268,7 @@ export async function readProjectsList<T = unknown>(key: string): Promise<Stored
 /** Remember the list the daemon just gave (and its tag). */
 export function saveProjectsList(key: string, hostKey: string, projects: readonly unknown[], tag: string | null, now: number = Date.now()): void {
   watchLogins()
+  held.add(key)
   const row: Row = { key, hostKey, projects: [...projects], tag, savedAt: now, v: PROJECTS_LIST_CACHE_VERSION }
   memory.set(key, row)
   const p = idbPut(row).finally(() => pendingWrites.delete(p))
@@ -265,10 +282,24 @@ export async function flushProjectsListWritesForTests(): Promise<void> {
   await Promise.all([...pendingWrites])
 }
 
-/** Forget every list of one server (signed out, removed). */
+/** Forget every list of one server (signed out, removed); in a browser only
+ *  this page's own. */
 export function forgetProjectsListsForHost(hostKey: string): Promise<void> {
   for (const [key, row] of [...memory]) if (row.hostKey === hostKey) memory.delete(key)
-  return idbDeleteWhere((row) => row.hostKey === hostKey)
+  const web = isWebClient()
+  const mine = new Set(held)
+  return idbDeleteWhere((row) => row.hostKey === hostKey && (!web || mine.has(row.key)))
+}
+
+/** An unused session lasts this long on the server. */
+const SESSION_DAYS_MS = 7 * 24 * 60 * 60 * 1000
+
+/** In a browser, as a page starts: forget a server's lists nothing reads any
+ *  more, those that aren't a session's and those of closed tabs once
+ *  their session is over. */
+export function forgetUnreadProjectsLists(hostKey: string, now: number = Date.now()): Promise<void> {
+  const session = projectsListCacheKey(hostKey, SESSION_LOGIN)
+  return idbDeleteWhere((row) => row.hostKey === hostKey && (!row.key.startsWith(session) || now - row.savedAt > SESSION_DAYS_MS))
 }
 
 /** Tests: forget this window's copies and the open database handle (a
@@ -276,6 +307,7 @@ export function forgetProjectsListsForHost(hostKey: string): Promise<void> {
 export async function resetProjectsListCacheForTests(opts: { clearDisk?: boolean } = {}): Promise<void> {
   if (opts.clearDisk) await idbDeleteWhere(() => true)
   memory.clear()
+  held.clear()
   if (watching) {
     watching()
     watching = null

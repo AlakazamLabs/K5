@@ -1501,13 +1501,12 @@ pub fn needs_socket_body() -> String {
 /// passport bound to an agent cgroup, unless it is the session socket's own
 /// forward for that session ([`is_forward_from`]). It reads the credential
 /// the routes will use: the dispatcher's own fold (Bearer, else `?token=`,
-/// else the session cookie; review F4), and also a Bearer or query or
+/// else an App's session cookie; review F4), and also a Bearer or query or
 /// cookie passport that the fold would pass over (any bound one refuses).
 /// Inert when identity is unavailable (the emergency off-switch included).
 pub fn tcp_refusal(query: &str, head: &str, peer: Option<std::net::SocketAddr>, ingress: &str) -> Option<String> {
     agent_cgroup::availability().ok()?;
-    // `secure: false`: the fold reads every session cookie name (the
-    // `__Host-` one first); the check below sees all of them anyway.
+    // The check below sees every session cookie, under any name.
     let (folded, _) = crate::routes::http::effective_auth_query(query, head, false);
     let mut seen: Vec<String> = Vec::new();
     seen.extend(crate::routes::http::extract_token(&folded).map(str::to_string));

@@ -13,7 +13,9 @@
 import { daemonCliPost, isHostSwitchedError } from '@/lib/daemon-cli'
 import { isMissingResolveLinksRoute as isMissingRoute } from '@/lib/file-link-legacy'
 import type { ServerScope } from '@/kessel/server-scope'
-import { mayHaveLanded, writeChecked, writeTimeoutMs } from '@/lib/editor/save-model/write'
+import { isNotTheAuthor } from '@/lib/author'
+import { unansweredWrites, writerOf } from '@/lib/editor/save-model/unanswered'
+import { leftUnanswered, mayHaveLanded, writeChecked, writeTimeoutMs, type Sent } from '@/lib/editor/save-model/write'
 import { isNotFoundReadError } from '@/components/FileViewerPane/textLock'
 import { readFileText } from '@/lib/read-file-text'
 
@@ -86,7 +88,7 @@ export async function pickUntitledName(scope: ServerScope, dir: string, taken: s
 }
 
 /** First saves that got no answer: by server and tab name, the text sent. */
-const unanswered = new Map<string, string>()
+const unanswered = unansweredWrites<string>()
 
 /** Where the first save of `sent` landed, if it did: the name asked for, or
  *  the free one the server took instead (it walks the same names). */
@@ -100,6 +102,7 @@ async function landedAt(scope: ServerScope, prefix: string, name: string, sent: 
     } catch (err) {
       // The server takes the first free name: nothing landed further on.
       if (isNotFoundReadError(err)) return null
+      if (isNotTheAuthor(err) || isHostSwitchedError(err)) throw err
       if (mayHaveLanded(err)) throw err
     }
   }
@@ -120,25 +123,29 @@ export async function saveNewUntitledFile(
   // The last try may have made the file, though no answer came: that one is
   // ours, not a reason for a second.
   const key = `${scope.connectionKey}\n${filePath}`
-  const sent = unanswered.get(key)
+  const before = writerOf(scope)
+  const sent = unanswered.of(key, before).at(-1)
   if (sent !== undefined) {
     const at = await landedAt(scope, prefix, name, sent, taken)
     if (at !== null && (await writeChecked(scope, at, content, sent)).ok) {
-      unanswered.delete(key)
+      unanswered.answered(key, before)
       return at
     }
   }
-  const limit = { timeoutMs: writeTimeoutMs(content) }
+  let made: Sent | null = null
+  const limit = { timeoutMs: writeTimeoutMs(content), onSent: () => void (made = { key: `${scope.connectionKey}\n${filePath}`, by: writerOf(scope) }) }
   try {
     const res = await daemonCliPost(scope, 'fs/create-untitled', { dir, prefer: name, taken, content }, limit)
-    unanswered.delete(key)
+    const it = made as Sent | null
+    if (it !== null) unanswered.answered(it.key, it.by)
     return `${prefix}${answeredName(res)}`
   } catch (err) {
     if (!isMissingRoute(err)) {
-      if (mayHaveLanded(err)) unanswered.set(key, content)
+      const it = made as Sent | null
+      if (leftUnanswered(it, err)) unanswered.add(it.key, content, it.by)
       throw err
     }
-    await daemonCliPost(scope, 'fs/write-file', { path: filePath, content }, limit)
+    await daemonCliPost(scope, 'fs/write-file', { path: filePath, content }, { timeoutMs: limit.timeoutMs })
     return filePath
   }
 }

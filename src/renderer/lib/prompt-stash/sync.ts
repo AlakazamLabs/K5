@@ -11,6 +11,7 @@ import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { scopeForHost, type ServerScope } from '@/kessel/server-scope'
 import { HOMES_SYNC_CONTROL_KEY, parseDevices } from '@/lib/homes-sync/runner'
 import { thisDevice } from '@/lib/homes-sync'
+import { isWebClient } from '@/lib/is-web'
 import { onHomesDeviceRemoved, onStashChanged } from '@/stores/session-events'
 import { applyStashSync, readStashFile, setStashLocalChangeListener } from '@/stores/prompt-stash'
 import { readAllStashRecords } from './idb'
@@ -75,7 +76,9 @@ export function stashRestoreDeps(): RestoreDeps {
 let started = false
 
 export function startStashSync(): () => void {
-  if (started || typeof window === 'undefined') return () => {}
+  // The web client has no server on this computer: its stash stays in the
+  // browser, each login's by itself.
+  if (started || typeof window === 'undefined' || isWebClient()) return () => {}
   started = true
   const cleanups: Array<() => void> = []
 

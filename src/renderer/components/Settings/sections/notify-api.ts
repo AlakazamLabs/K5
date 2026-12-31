@@ -453,8 +453,8 @@ export async function fetchOwnerAccounts(scope: ServerScope = primaryScope()): P
  *  linked takes this computer's own check; on a Linux server the owner's
  *  sheet asks for an owner login's password (`withOwnerCheck`). */
 export async function setOwnerAccounts(accounts: string[], scope: ServerScope = primaryScope()): Promise<OwnerAccounts> {
-  return withOwnerCheck(async (confirmToken) =>
-    parseOwnerAccounts(await daemonCliPost<unknown>(scope, 'owner/accounts', confirmToken ? { accounts, confirmToken } : { accounts })),
+  return withOwnerCheck(scope, async (own, confirmToken) =>
+    parseOwnerAccounts(await daemonCliPost<unknown>(own, 'owner/accounts', confirmToken ? { accounts, confirmToken } : { accounts })),
   )
 }
 

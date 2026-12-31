@@ -43,11 +43,22 @@ export function TerminalErrorBox({
   message,
   again,
   onStartAgain,
+  onRetry,
 }: {
   message: string
   again?: StartAgain | null
   onStartAgain?: (again: StartAgain) => void
+  /** It was only not started: the same start once more. */
+  onRetry?: () => void
 }): React.JSX.Element {
+  if (onRetry) {
+    return (
+      <div data-testid="terminal-pane-error" className="p-4 space-y-3 type-row text-[var(--color-text-primary)]">
+        <p>{message}</p>
+        <Button onClick={onRetry}>Start it again</Button>
+      </div>
+    )
+  }
   if (again && onStartAgain) {
     return (
       <div data-testid="terminal-pane-error" className="p-4 space-y-3 type-row text-[var(--color-text-primary)]">

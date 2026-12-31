@@ -25,6 +25,8 @@ import { getDaemonWs, invalidateDaemonWs, daemonWsBase, type DaemonWsAvailable }
 import { daemonCliGet } from '@/lib/daemon-cli'
 import { useActiveStore } from '@/stores/active'
 import { useConnectHostStore } from '@/stores/connect-host'
+import { sameLogin } from '@/lib/connected-login'
+import { loginOn } from '@/lib/press'
 import { jittered } from '@/lib/backoff'
 import { noteLocalOk, noteLocalTrouble } from '@/lib/local-health'
 import { logRemotePath } from '@/lib/remote-path-log'
@@ -1304,6 +1306,34 @@ function noteOpened(scope: ServerScope): void {
   if (!scope.isRemote) noteLocalOk()
 }
 
+/** Who is signed in on `scope`'s server, by server and name (`loginOn`), a
+ *  temporary password's session too; null: nobody. */
+function whoIsOn(scope: ServerScope): string | null {
+  return loginOn(scope, { ...useConnectHostStore.getState(), restrictedHosts: [] })
+}
+
+/** A subscription belongs to the login it was made for, and asks before each
+ *  opening (after a wait for recovery, by a timer) whether that login is the
+ *  one signed in. The same login signing in again goes on. `follows`: a
+ *  subscription that names no workspace goes on with whoever is signed in. */
+function loginKeeper(scope: ServerScope, follows = false): { mayOpen(): boolean; now(): string | null; stillFor(login: string | null): boolean } {
+  let login = whoIsOn(scope)
+  return {
+    mayOpen() {
+      const now = whoIsOn(scope)
+      if (now === null) return true
+      if (login === null || follows) login = now
+      return sameLogin(login, now)
+    },
+    now: () => whoIsOn(scope),
+    /** May a frame of a socket opened for `login` still be handed on? */
+    stillFor(openedFor) {
+      const now = whoIsOn(scope)
+      return now === null || sameLogin(now, openedFor)
+    },
+  }
+}
+
 /**
  * Fire `onRecovered` ONCE, as soon as the active host is no longer a
  * recovering remote (push-style — a store subscription, nothing polls or
@@ -1379,6 +1409,7 @@ export function subscribeToWorkspaceSessionEvents(
   let backoffMs = INITIAL_BACKOFF_MS
   let stopped = false
   const gone = new AbortController()
+  const keeper = loginKeeper(scope)
   const carrier = handlers.carryAppBus ? registerAppBusCarrier(scope) : null
 
   const clearReconnect = (): void => {
@@ -1445,8 +1476,16 @@ export function subscribeToWorkspaceSessionEvents(
     scheduleReconnect()
   }
 
+  /** Another login is signed in by now: this subscription is over. */
+  const ended = (): boolean => {
+    if (!stopped && !keeper.mayOpen()) end()
+    return stopped
+  }
+
   const openSocket = async (): Promise<void> => {
-    if (stopped) return
+    if (ended()) return
+    // Nobody is signed in: wait for a token.
+    if (keeper.now() === null) return scheduleReconnect()
     let creds: DaemonWsAvailable
     try {
       creds = await getDaemonWs(scope)
@@ -1462,7 +1501,8 @@ export function subscribeToWorkspaceSessionEvents(
       return
     }
 
-    if (stopped) return
+    if (ended()) return
+    const openedFor = keeper.now()
 
     // 0.40.68 / GH#57: tear down any prior socket BEFORE opening a new
     // one. Leaving a half-open CONNECTING/CLOSING WS alongside a new
@@ -1482,9 +1522,7 @@ export function subscribeToWorkspaceSessionEvents(
       }
     }
 
-    // Pragmatic WS auth: in-memory session token on the query (desktop +
-    // web). Hosted-web HTTP uses cookie-only; browsers also send the
-    // k2_session cookie on same-origin WS upgrades as a second factor.
+    // The session goes on the query, on the desktop and in the web client.
     const url = `${daemonWsBase(creds)}/cli/sessions/events?path=${encodeURIComponent(projectPath)}&token=${encodeURIComponent(creds.token)}`
     let ws: WebSocket
     try {
@@ -1518,6 +1556,7 @@ export function subscribeToWorkspaceSessionEvents(
     }
 
     ws.onmessage = (ev) => {
+      if (stopped || !keeper.stillFor(openedFor)) return
       const raw = typeof ev.data === 'string' ? ev.data : null
       if (raw === null) return
       let msg: SessionEventMessage
@@ -1571,9 +1610,8 @@ export function subscribeToWorkspaceSessionEvents(
     }
   }
 
-  void openSocket()
-
-  return () => {
+  const end = (): void => {
+    if (stopped) return
     stopped = true
     gone.abort()
     carrier?.release()
@@ -1587,6 +1625,10 @@ export function subscribeToWorkspaceSessionEvents(
       socket = null
     }
   }
+
+  void openSocket()
+
+  return end
 }
 
 // ── App-level Active-state mirror (#672) ──────────────────────────────────
@@ -2812,6 +2854,7 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
   let backoffMs = INITIAL_BACKOFF_MS
   let stopped = false
   const gone = new AbortController()
+  const keeper = loginKeeper(scope, true)
 
   const clearReconnect = (): void => {
     if (reconnectTimer !== null) {
@@ -2859,8 +2902,16 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
     scheduleReconnect()
   }
 
+  /** Another login is signed in by now: this subscription is over. */
+  const ended = (): boolean => {
+    if (!stopped && !keeper.mayOpen()) end()
+    return stopped
+  }
+
   const openSocket = async (): Promise<void> => {
-    if (stopped) return
+    if (ended()) return
+    // Nobody is signed in: wait for a token.
+    if (keeper.now() === null) return scheduleReconnect()
     let creds: DaemonWsAvailable
     try {
       creds = await getDaemonWs(scope)
@@ -2871,7 +2922,8 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
       scheduleReconnect()
       return
     }
-    if (stopped) return
+    if (ended()) return
+    const openedFor = keeper.now()
 
     // 0.40.68 / GH#57: close prior socket before redial (see session-events
     // workspace subscriber — same attach/detach thrash class).
@@ -2921,7 +2973,8 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
     ws.onmessage = (ev) => {
       // Unsubscribed (the window moved to another server or login): a
       // frame the old socket still delivers is the old one's.
-      if (stopped) return
+      // A socket hands on frames only for the login it was opened for.
+      if (stopped || !keeper.stillFor(openedFor)) return
       const raw = typeof ev.data === 'string' ? ev.data : null
       if (raw === null) return
       let msg: SessionEventMessage
@@ -2985,10 +3038,9 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
     }
   }
 
-  void openSocket()
-
-  return () => {
-    if (!stopped) bus.openSockets -= 1
+  const end = (): void => {
+    if (stopped) return
+    bus.openSockets -= 1
     stopped = true
     gone.abort()
     clearReconnect()
@@ -3001,6 +3053,10 @@ export function subscribeToActiveState(scope: ServerScope): UnsubscribeFn {
       socket = null
     }
   }
+
+  void openSocket()
+
+  return end
 }
 
 // ── Workspace-scoped tab / heartbeat subscription (#676/#677) ──────────────
@@ -3061,6 +3117,7 @@ export function subscribeToWorkspaceTabEvents(
   let backoffMs = INITIAL_BACKOFF_MS
   let stopped = false
   const gone = new AbortController()
+  const keeper = loginKeeper(scope)
 
   const clearReconnect = (): void => {
     if (reconnectTimer !== null) {
@@ -3108,8 +3165,16 @@ export function subscribeToWorkspaceTabEvents(
     scheduleReconnect()
   }
 
+  /** Another login is signed in by now: this subscription is over. */
+  const ended = (): boolean => {
+    if (!stopped && !keeper.mayOpen()) end()
+    return stopped
+  }
+
   const openSocket = async (): Promise<void> => {
-    if (stopped) return
+    if (ended()) return
+    // Nobody is signed in: wait for a token.
+    if (keeper.now() === null) return scheduleReconnect()
     let creds: DaemonWsAvailable
     try {
       creds = await getDaemonWs(scope)
@@ -3120,7 +3185,8 @@ export function subscribeToWorkspaceTabEvents(
       scheduleReconnect()
       return
     }
-    if (stopped) return
+    if (ended()) return
+    const openedFor = keeper.now()
 
     // 0.40.68 / GH#57: close prior socket before redial (see session-events
     // workspace subscriber — same attach/detach thrash class).
@@ -3167,6 +3233,7 @@ export function subscribeToWorkspaceTabEvents(
     }
 
     ws.onmessage = (ev) => {
+      if (stopped || !keeper.stillFor(openedFor)) return
       const raw = typeof ev.data === 'string' ? ev.data : null
       if (raw === null) return
       let msg: SessionEventMessage
@@ -3204,9 +3271,8 @@ export function subscribeToWorkspaceTabEvents(
     }
   }
 
-  void openSocket()
-
-  return () => {
+  const end = (): void => {
+    if (stopped) return
     stopped = true
     gone.abort()
     clearReconnect()
@@ -3219,4 +3285,8 @@ export function subscribeToWorkspaceTabEvents(
       socket = null
     }
   }
+
+  void openSocket()
+
+  return end
 }

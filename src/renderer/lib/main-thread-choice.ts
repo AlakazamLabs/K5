@@ -46,8 +46,8 @@ const TITLE_NAME_MAX = 32
  *  the choice, or null for Cancel (Esc, the ×, a press outside): nothing
  *  changes. Keeping the main chat's Thread has the focus, so Enter picks it.
  *  Neither answer deletes anything: the Thread not picked is kept under a
- *  new address of its own (`<agent>/<n>`). */
-export async function askMainThreadChoice(name: string): Promise<MainThreadChoice | null> {
+ *  new address of its own (`<agent>/<n>`). `still`: see the dialog's. */
+export async function askMainThreadChoice(name: string, still?: () => boolean): Promise<MainThreadChoice | null> {
   const full = name.trim() || 'this chat'
   const short = full.length > TITLE_NAME_MAX ? `${full.slice(0, TITLE_NAME_MAX - 1).trimEnd()}…` : full
   const id = await useConfirmDialogStore.getState().choose({
@@ -55,6 +55,7 @@ export async function askMainThreadChoice(name: string): Promise<MainThreadChoic
     titleTooltip: short === full ? undefined : `Make ${full} Primary?`,
     message: 'Choose which Thread Primary keeps.',
     asked: 'slow',
+    still,
     choices: [
       {
         id: 'keep_main',

@@ -1,7 +1,8 @@
 // "Sign out" in the hosted web version: the last item of the profile panel's
 // list, on its own under a line. The desktop app has no such item.
 //
-// - Something would be lost (a running call, text not sent): it asks first,
+// - Something would be lost (a running call, text not sent, a file's unsaved
+//   text): it asks first, in one window with a line for each,
 //   with Stay focused (Enter keeps things as they are).
 // - It waits for the server's answer to end the page's own session
 //   (`endWebSession`), the row saying "Signing out…".
@@ -24,33 +25,49 @@ import { isWebClient } from '@/lib/is-web'
 import { Button, DialogFrame, DialogScrim, Spinner } from '@/components/ui'
 import { hostBaseUrl, useConnectHostStore } from '@/stores/connect-host'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
-import { homeHostKey } from '@/lib/host-key'
+import { primaryScope } from '@/kessel/server-scope'
+import { unsentWords, type UnsentWords } from '@/lib/unsent-words'
 import { endWebSession, forgetWebSessionIfHeld, readWebSessionToken, type WebSignOutAnswer } from '@/web/session-token'
-import { clearServerComposerDrafts, signOutPage, signOutStakes, type SignOutStakes } from '@/web/sign-out'
+import { clearServerCopies, signOutPage, signOutStakes, type SignOutStakes } from '@/web/sign-out'
 import { NAV_ROW_PAD, NAV_ROW_PLACE } from '../settings-nav-row'
 import { drillRowClass } from '../settings-drill'
 
 type Phase = 'idle' | 'asking' | 'retrying' | Exclude<WebSignOutAnswer, 'ended'>
 
+/** Of a file's text. An editor may have kept it in this browser; the usual
+ *  viewer hasn't. */
+const UNSAVED = 'If you sign out now, it may be lost. Save it first.'
+
+/** How many of the files are named. */
+const NAMED = 3
+
 /** The question before signing out: only what applies. */
 function question(stakes: SignOutStakes): { title: string; message: string } {
   const texts = stakes.unsent === 1 ? 'A message isn’t sent' : `${stakes.unsent} messages aren’t sent`
+  const names = stakes.files.map((f) => f.split('/').pop() || f)
+  if (names.length > 0) {
+    const files = names.length === 1 ? `“${names[0]}” has text that isn’t saved` : `${names.length} files have text that isn’t saved`
+    const more = names.length > NAMED ? `${names.slice(0, NAMED).join('\n')}\nand ${names.length - NAMED} more` : names.join('\n')
+    const list = names.length === 1 ? '' : `\n${more}`
+    if (!stakes.call && stakes.unsent === 0) return { title: files, message: `${UNSAVED}${list}` }
+    return {
+      title: 'Sign out?',
+      message: [stakes.call && 'Signing out ends the call.', stakes.unsent > 0 && `${texts}. If you sign out now, ${stakes.unsent === 1 ? 'it’s' : 'they’re'} lost.`, `${files}. ${UNSAVED}${list}`].filter(Boolean).join('\n'),
+    }
+  }
   if (stakes.call && stakes.unsent > 0) return { title: 'You’re in a call', message: 'Signing out ends the call, and what isn’t sent is lost.' }
   if (stakes.call) return { title: 'You’re in a call', message: 'Signing out ends the call.' }
   return { title: texts, message: 'Signing out loses what isn’t sent.' }
 }
 
 /** The page's own session: this tab's, else the store's copy (the tab's
- *  storage off, blocked or cleared), else '' (the cookie alone). */
+ *  storage off, blocked or cleared), else '' (it holds none). */
 function pageSession(): string {
   const tab = readWebSessionToken()
   if (tab) return tab
   const active = useConnectHostStore.getState().activeHost
   return active === 'local' ? '' : active.token
 }
-
-/** The window's server, as its terminal drafts' keys name it. */
-const windowHostKey = (): string => homeHostKey(useConnectHostStore.getState().activeHost)
 
 export function WebSignOut({ serverName, narrow }: { serverName: string; narrow: boolean }): React.JSX.Element | null {
   if (!isWebClient()) return null
@@ -62,6 +79,8 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
   // The session asked about: kept for "Try again".
   const asked = useRef<string | null>(null)
   const ended = useRef(false)
+  // Whose words go with it: read at the press, while the login is there.
+  const words = useRef<UnsentWords | null>(null)
   // The dialog shown before "Try again" (it stays while trying).
   const lastWas = useRef<'refused' | 'no-answer'>('refused')
   const itemRef = useRef<HTMLButtonElement>(null)
@@ -82,13 +101,15 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
       return
     }
     ended.current = true
-    clearServerComposerDrafts(windowHostKey())
-    signOutPage.reload()
+    words.current?.clear()
+    void clearServerCopies(useConnectHostStore.getState().activeHost, session).finally(() => signOutPage.reload())
   }
 
   const ask = async (again: boolean): Promise<void> => {
     const session = asked.current ?? pageSession()
     asked.current = session
+    // A page that holds none has nothing to end at the server: it asks nothing.
+    if (session === '') return finish(session)
     setPhase(again ? 'retrying' : 'asking')
     const active = useConnectHostStore.getState().activeHost
     // Asking that throws instead of answering counts as no answer: "Trying…"
@@ -115,8 +136,9 @@ function WebSignOutItem({ serverName, narrow }: { serverName: string; narrow: bo
     if (starting.current || phase === 'asking' || phase === 'retrying') return
     starting.current = true
     try {
-      const stakes = await signOutStakes(windowHostKey())
-      if (stakes.call || stakes.unsent > 0) {
+      words.current = unsentWords(primaryScope())
+      const stakes = await signOutStakes(words.current)
+      if (stakes.call || stakes.unsent > 0 || stakes.files.length > 0) {
         const q = question(stakes)
         const go = await useConfirmDialogStore.getState().confirm({ ...q, confirmLabel: 'Sign out', cancelLabel: 'Stay', destructive: true, safeDefault: true })
         if (!go) return

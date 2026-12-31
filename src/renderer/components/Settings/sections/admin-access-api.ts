@@ -1,7 +1,7 @@
 // Settings → Admin Access: the daemon routes behind the people list.
 // Moved out of K2ConnectSection (the Tunnel page keeps its own tunnel
 // calls). Users, policy and whoami talk to the server the window is on
-// (`getDaemonWs(primaryScope())`), with the same stale-token retry as
+// (`primaryScope()`), under the login that asked, with the same stale-token retry as
 // before: a 403 re-reads the creds once, and a dead pooled socket on a
 // remote server retries through withRemoteRetry.
 //
@@ -13,15 +13,16 @@
 //   GET  /cli/tunnel/config        (this computer only) the address to give a new person
 
 import { getDaemonWs, getLocalDaemonWs, daemonHttpBase, invalidateDaemonWs } from '@/kessel/daemon-ws'
+import { begunBy } from '@/lib/begun-by'
 import { withRemoteRetry } from '@/lib/remote-retry'
-import { primaryScope } from '@/kessel/server-scope'
+import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { vaultConfirmOn } from './vault-api'
 
-async function send(path: string, init: RequestInit): Promise<Response> {
+async function send(own: ServerScope, path: string, init: RequestInit): Promise<Response> {
   return withRemoteRetry(async () => {
     const once = async (): Promise<Response> => {
-      const creds = await getDaemonWs(primaryScope())
+      const creds = await getDaemonWs(own)
       const sep = path.includes('?') ? '&' : '?'
       return fetch(`${daemonHttpBase(creds)}${path}${sep}token=${creds.token}`, init)
     }
@@ -38,12 +39,16 @@ async function send(path: string, init: RequestInit): Promise<Response> {
 
 /** GET /cli/users<suffix>. */
 export function userGet(suffix: string): Promise<Response> {
-  return send(`/cli/users${suffix}`, { method: 'GET' })
+  return begunBy(primaryScope()).run((own) => send(own, `/cli/users${suffix}`, { method: 'GET' }), 'reads')
 }
 
 /** POST /cli/users<suffix> with a JSON body. */
 export function userPost(suffix: string, body?: unknown): Promise<Response> {
-  return send(`/cli/users${suffix}`, {
+  return begunBy(primaryScope()).run((own) => post(own, suffix, body))
+}
+
+function post(own: ServerScope, suffix: string, body?: unknown): Promise<Response> {
+  return send(own, `/cli/users${suffix}`, {
     method: 'POST',
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -80,10 +85,10 @@ export function setOwnerCheckAsk(ask: OwnerCheckAsk | null): void {
 
 /** Trade an owner login's password for a one-time confirm for `secretId`
  *  (`null`: cancelled, or this server offers no such check). */
-async function ownerCheckToken(secretId: string): Promise<string | null> {
+async function ownerCheckToken(secretId: string, own: ServerScope): Promise<string | null> {
   const ask = currentOwnerCheckAsk()
   if (!ask) return null
-  const confirm = vaultConfirmOn(primaryScope())
+  const confirm = vaultConfirmOn(own)
   const started = await confirm.start('owner-login', secretId)
   if (!started.methods.includes('owner-login-password')) return null
   const answer = await ask({ secretId, login: started.login ?? null })
@@ -109,17 +114,20 @@ function ownerCheckSecret(body: unknown): string | null {
 
 /** 0.46.20: run `send` (a daemonCliPost-based call that throws on a
  *  refusal); when the daemon asks for this computer's own check on a Linux
- *  server, ask the owner, confirm, and run `send` again with the token. */
-export async function withOwnerCheck<T>(send: (confirmToken?: string) => Promise<T>): Promise<T> {
-  try {
-    return await send()
-  } catch (e) {
-    const secretId = ownerCheckSecret((e as { body?: unknown } | null)?.body ?? null)
-    if (!secretId) throw e
-    const token = await ownerCheckToken(secretId)
-    if (!token) throw e
-    return send(token)
-  }
+ *  server, ask the owner, confirm, and run `send` again with the token. All
+ *  of it is one person's: `own` is the scope for each request. */
+export function withOwnerCheck<T>(scope: ServerScope, send: (own: ServerScope, confirmToken?: string) => Promise<T>): Promise<T> {
+  return begunBy(scope).run(async (own) => {
+    try {
+      return await send(own)
+    } catch (e) {
+      const secretId = ownerCheckSecret((e as { body?: unknown } | null)?.body ?? null)
+      if (!secretId) throw e
+      const token = await ownerCheckToken(secretId, own)
+      if (!token) throw e
+      return send(own, token)
+    }
+  })
 }
 
 /** 0.46.20: POST /cli/users<suffix> for a change that, from the owner key,
@@ -129,19 +137,21 @@ export async function withOwnerCheck<T>(send: (confirmToken?: string) => Promise
  *  `vault_presence_required` with the step's `confirm`; this asks the owner
  *  for an owner login's password, trades it for a one-time confirm and sends
  *  the request again with it. Any other answer comes back as it is. */
-export async function userPostChecked(suffix: string, body: Record<string, unknown>): Promise<Response> {
-  const res = await userPost(suffix, body)
-  if (res.status !== 403 && res.status !== 409) return res
-  const secretId = ownerCheckSecret(await res.clone().json().catch(() => null))
-  if (!secretId) return res
-  const token = await ownerCheckToken(secretId)
-  if (!token) return res
-  return userPost(suffix, { ...body, confirmToken: token })
+export function userPostChecked(suffix: string, body: Record<string, unknown>): Promise<Response> {
+  return begunBy(primaryScope()).run(async (own) => {
+    const res = await post(own, suffix, body)
+    if (res.status !== 403 && res.status !== 409) return res
+    const secretId = ownerCheckSecret(await res.clone().json().catch(() => null))
+    if (!secretId) return res
+    const token = await ownerCheckToken(secretId, own)
+    if (!token) return res
+    return post(own, suffix, { ...body, confirmToken: token })
+  })
 }
 
 /** GET /cli/auth/whoami on the window's server. */
 export function whoamiGet(): Promise<Response> {
-  return send('/cli/auth/whoami', { method: 'GET' })
+  return begunBy(primaryScope()).run((own) => send(own, '/cli/auth/whoami', { method: 'GET' }), 'reads')
 }
 
 /** 0.46.8: whether a users/add or users/set-password answer says the

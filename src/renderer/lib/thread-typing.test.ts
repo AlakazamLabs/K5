@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, renderHook } from '@testing-library/react'
 
 vi.mock('@/lib/shared-whoami', () => ({
+  AnotherSession: class extends Error {},
   loadWhoami: vi.fn(async () => null),
   resetSharedWhoamiForTests: () => {},
 }))

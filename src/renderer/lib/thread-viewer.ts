@@ -17,13 +17,17 @@
 // (`principal` + the owner's linked logins, on a server with
 // `thread-push-v1`), else `GET /cli/auth/whoami`. Until that answers, the
 // saved login on the scope's server entry stands in (this computer's daemon
-// is always the owner token). Answers are memoized per connection; a
+// is always the owner token). Answers are memoized per session on a connection
+// (whoever signs in next is asked about anew, also under the same name); a
 // `notify_prefs_changed` event drops the memo (owner logins can be linked).
 
-import { useEffect, useState } from 'react'
-import { loadWhoami, resetSharedWhoamiForTests } from '@/lib/shared-whoami'
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { isWebClient } from '@/lib/is-web'
+import { hasOnlyCookie, sessionOf } from '@/lib/login-id'
+import { AnotherSession, askingAsNow, loadWhoamiOf, resetSharedWhoamiForTests } from '@/lib/shared-whoami'
 import type { ServerScope } from '@/kessel/server-scope'
 import { fetchNotifyPrefs } from '@/components/Settings/sections/notify-api'
+import { useConnectHostStore } from '@/stores/connect-host'
 import { onNotifyPrefsChanged } from '@/stores/session-events'
 
 /** `doc.author` on a Thread post. */
@@ -187,6 +191,8 @@ const guesses = new Map<string, ThreadViewer>()
  *  login (a hosted web page) is unknown until whoami answers. The same
  *  login always returns the same (frozen) object. */
 export function guessThreadViewer(scope: ServerScope): ThreadViewer | null {
+  // A browser's entry keeps the name of whoever signed in last.
+  if (isWebClient()) return null
   const username = scope.connectHost()?.username?.trim()
   if (username) {
     let guess = guesses.get(username)
@@ -206,7 +212,7 @@ const failedAt = new Map<string, number>()
 const listeners = new Set<() => void>()
 
 function keyOf(scope: ServerScope): string {
-  return scope.connectionKey
+  return `${scope.connectionKey}\n${sessionOf(scope) ?? ''}`
 }
 
 function changed(): void {
@@ -214,16 +220,19 @@ function changed(): void {
 }
 
 async function fetchViewer(scope: ServerScope): Promise<ThreadViewer> {
+  const token = scope.connectHost()?.token ?? ''
   if (scope.serverSupports('thread-push-v1')) {
     try {
-      const prefs = await fetchNotifyPrefs(scope)
+      const prefs = await fetchNotifyPrefs(askingAsNow(scope))
       if (prefs.principal) return { principal: prefs.principal, aliases: prefs.aliases }
     } catch (e) {
+      if (e instanceof AnotherSession) throw e
       console.warn('[thread] notify/prefs failed; asking whoami', e)
     }
   }
   // One whoami per login, shared with the clone-proposals banner.
-  const w = await loadWhoami(scope)
+  const { who: w, token: of } = await loadWhoamiOf(scope)
+  if (of !== token) throw new AnotherSession('another session is here by now')
   if (w?.owner === true) return OWNER_VIEWER
   const username = typeof w?.username === 'string' ? w.username.trim() : ''
   if (!username) throw new Error('auth/whoami named no login')
@@ -243,6 +252,7 @@ export function threadViewerNow(scope: ServerScope): ThreadViewer | null {
 /** Ask the server who this is (one request per connection; a failure
  *  answers the guess and is retried after a minute). */
 export function loadThreadViewer(scope: ServerScope): Promise<ThreadViewer | null> {
+  if (hasOnlyCookie(scope)) return Promise.resolve(null)
   const key = keyOf(scope)
   const hit = cache.get(key)
   if (hit) return Promise.resolve(hit)
@@ -250,6 +260,8 @@ export function loadThreadViewer(scope: ServerScope): Promise<ThreadViewer | nul
   if (running) return running
   const failed = failedAt.get(key)
   if (failed !== undefined && Date.now() - failed < RETRY_MS) return Promise.resolve(guessThreadViewer(scope))
+  // Whoever asks is the one here now, also when the answer comes under another login.
+  const guess = guessThreadViewer(scope)
   const p = fetchViewer(scope)
     .then(
       (v) => {
@@ -260,8 +272,9 @@ export function loadThreadViewer(scope: ServerScope): Promise<ThreadViewer | nul
       },
       (e: unknown) => {
         console.warn('[thread] viewer lookup failed; using the saved login', e)
-        failedAt.set(key, Date.now())
-        return guessThreadViewer(scope)
+        // Not asked for this session: nothing failed.
+        if (!(e instanceof AnotherSession)) failedAt.set(key, Date.now())
+        return guess
       },
     )
     .finally(() => {
@@ -304,6 +317,8 @@ export function setThreadViewerForTests(scope: ServerScope, viewer: ThreadViewer
 /** The person looking at `scope`'s Threads, kept current. */
 export function useThreadViewer(scope: ServerScope): ThreadViewer | null {
   const [, bump] = useState(0)
+  const session = (): string => keyOf(scope)
+  const who = useSyncExternalStore(useConnectHostStore.subscribe, session, session)
   useEffect(() => {
     const off = onThreadViewerChange(() => bump((n) => n + 1))
     void loadThreadViewer(scope)
@@ -315,6 +330,6 @@ export function useThreadViewer(scope: ServerScope): ThreadViewer | null {
       off()
       offPrefs()
     }
-  }, [scope])
+  }, [scope, who])
   return threadViewerNow(scope)
 }

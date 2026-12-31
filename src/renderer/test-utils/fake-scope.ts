@@ -26,3 +26,10 @@ export function fakeScope(hostKey: string, opts?: { remote?: boolean }): ServerS
     serverSupports: () => true,
   }
 }
+
+/** The same, with somebody signed in there: what a request that builds its own
+ *  address (lib/begun-by.ts) needs, on any server but this computer's own. */
+export function signedInScope(hostKey: string): ServerScope {
+  const host = { id: hostKey, label: hostKey, hostname: hostKey, port: 443, secure: true, username: 'ana', token: 'ana-1', remember: false, lastConnectedAt: null }
+  return { ...fakeScope(hostKey), connectHost: () => host }
+}

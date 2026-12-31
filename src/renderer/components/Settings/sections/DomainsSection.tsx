@@ -13,6 +13,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { getDaemonWs, daemonHttpBase } from '@/kessel/daemon-ws'
+import { begunBy, isLoginChanged, type BegunBy } from '@/lib/begun-by'
 import type { SettingEntry } from '../searchManifest'
 import {
   SaveError,
@@ -66,14 +67,17 @@ function toApiError(status: number, body: unknown): DomainApiError {
   return new DomainApiError(err?.hint || `the server answered ${status}`, err?.code ?? null)
 }
 
-async function cliCall(path: string, payload?: unknown): Promise<unknown> {
-  const creds = await getDaemonWs(primaryScope())
-  const res = await fetch(`${daemonHttpBase(creds)}${path}?token=${creds.token}`, payload === undefined
-    ? { method: 'GET' }
-    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-  const body = await res.json().catch(() => ({}))
-  if (!res.ok) throw toApiError(res.status, body)
-  return body
+/** `by`: who began it, where a question to the person came first. */
+function cliCall(path: string, payload?: unknown, by: BegunBy = begunBy(primaryScope())): Promise<unknown> {
+  return by.run(async (own) => {
+    const creds = await getDaemonWs(own)
+    const res = await fetch(`${daemonHttpBase(creds)}${path}?token=${creds.token}`, payload === undefined
+      ? { method: 'GET' }
+      : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) throw toApiError(res.status, body)
+    return body
+  }, payload === undefined ? 'reads' : undefined)
 }
 
 /** Copy for a 409 `zone_owned_elsewhere` attach. */
@@ -86,10 +90,15 @@ export function domainErrorText(e: unknown): string {
 }
 
 /** What failed, in plain words, and the server's reason after it. */
-type ActionFailure = { title: string; detail: string }
+type ActionFailure = {
+  title: string
+  detail: string
+  /** The server said nothing: this window broke it off, and `detail` says why. */
+  brokenOff?: boolean
+}
 
 function failure(title: string, e: unknown): ActionFailure {
-  return { title, detail: domainErrorText(e) }
+  return { title, detail: domainErrorText(e), brokenOff: isLoginChanged(e) }
 }
 
 function ActionError({ error, onDismiss }: { error: ActionFailure | null; onDismiss(): void }): React.JSX.Element | null {
@@ -101,7 +110,7 @@ function ActionError({ error, onDismiss }: { error: ActionFailure | null; onDism
         <div className="min-w-0">
           <p className="type-row">{error.title}</p>
           <p className="type-hint text-[var(--color-text-secondary)] mt-0.5 break-words">
-            {plain ? error.detail : `The server said: ${error.detail.replace(/[.\s]+$/, '')}.`} Nothing changed; try again.
+            {error.brokenOff ? error.detail : `${plain ? error.detail : `The server said: ${error.detail.replace(/[.\s]+$/, '')}.`} Nothing changed; try again.`}
           </p>
         </div>
         <Button variant="quiet" className="flex-shrink-0" onClick={onDismiss}>
@@ -298,11 +307,11 @@ export const DOMAINS_MANIFEST: SettingEntry[] = [
 
 // ── The page ────────────────────────────────────────────────────────
 
-type Load<T> = { kind: 'loading' } | { kind: 'error'; detail: string; unreadable: boolean } | { kind: 'ready'; data: T }
+type Load<T> = { kind: 'loading' } | { kind: 'error'; detail: string; unreadable: boolean; brokenOff: boolean } | { kind: 'ready'; data: T }
 
 /** A failed read: the server's reason, or an answer K2 can't read. */
-function readFailure(e: unknown): { kind: 'error'; detail: string; unreadable: boolean } {
-  return { kind: 'error', detail: domainErrorText(e), unreadable: e instanceof DomainsParseError }
+function readFailure(e: unknown): { kind: 'error'; detail: string; unreadable: boolean; brokenOff: boolean } {
+  return { kind: 'error', detail: domainErrorText(e), unreadable: e instanceof DomainsParseError, brokenOff: isLoginChanged(e) }
 }
 
 export function DomainsSection(): React.JSX.Element {
@@ -395,13 +404,14 @@ function DomainsGroup({
     })
 
   const remove = async (d: DomainRow): Promise<void> => {
+    const by = begunBy(primaryScope())
     const yes = await useConfirmDialogStore.getState().confirm({
       title: `Remove ${d.apex}?`,
       message: `This server stops answering for ${d.apex}${d.names.length > 0 ? ` and its ${d.names.length === 1 ? 'name' : `${d.names.length} names`}` : ''}. Its nameservers at your registrar stay as they are.`,
       confirmLabel: 'Remove',
       destructive: true,
     })
-    if (yes) void run(`${PRODUCT_NAME} couldn’t remove ${d.apex}.`, () => cliCall('/cli/domains/remove', { apex: d.apex }))
+    if (yes) void run(`${PRODUCT_NAME} couldn’t remove ${d.apex}.`, () => cliCall('/cli/domains/remove', { apex: d.apex }, by))
   }
 
   const domains = state.kind === 'ready' ? state.data : []
@@ -483,6 +493,7 @@ function DomainsGroup({
           kind="error"
           title={`${PRODUCT_NAME} couldn’t read your domains from this server`}
           detail={state.unreadable ? null : state.detail}
+          ours={state.brokenOff}
           testId="domains-load-error"
           action={<Button variant="quiet" onClick={() => void refresh()}>Try again</Button>}
         >
@@ -729,13 +740,14 @@ function NamesGroup({ domains, refresh }: { domains: DomainRow[]; refresh(): Pro
   const checkNow = (n: DomainNameRow): void =>
     void run(n.hostname, `${PRODUCT_NAME} couldn’t check ${n.hostname}.`, 'Checked', () => cliCall('/cli/app/domain/check', { app: n.app?.app, host: n.hostname }))
   const remove = async (n: DomainNameRow): Promise<void> => {
+    const by = begunBy(primaryScope())
     const yes = await useConfirmDialogStore.getState().confirm({
       title: `Remove ${n.hostname}?`,
       message: `This server stops answering for ${n.hostname}. Its DNS records stay where you manage them.`,
       confirmLabel: 'Remove',
       destructive: true,
     })
-    if (yes) void run(n.hostname, `${PRODUCT_NAME} couldn’t remove ${n.hostname}.`, 'Removed', () => cliCall('/cli/domains/names/remove', { hostname: n.hostname }))
+    if (yes) void run(n.hostname, `${PRODUCT_NAME} couldn’t remove ${n.hostname}.`, 'Removed', () => cliCall('/cli/domains/names/remove', { hostname: n.hostname }, by))
   }
 
   return (
@@ -1129,6 +1141,7 @@ function UploadForm({ names, onDone }: { names: string[]; onDone(ok: boolean): v
 
   const upload = async (): Promise<void> => {
     if (!valid || busy) return
+    const by = begunBy(primaryScope())
     const yes = await useConfirmDialogStore.getState().confirm({
       title: `Replace the certificate for ${host}?`,
       message: `${PRODUCT_NAME} uses this certificate and its key from now on, and stops renewing the name by itself.`,
@@ -1139,7 +1152,7 @@ function UploadForm({ names, onDone }: { names: string[]; onDone(ok: boolean): v
     setBusy(true)
     setError(null)
     try {
-      await cliCall('/cli/certs/upload', { hostname: host, certPem: cert, keyPem: key })
+      await cliCall('/cli/certs/upload', { hostname: host, certPem: cert, keyPem: key }, by)
       onDone(true)
     } catch (e) {
       setError(failure(`${PRODUCT_NAME} couldn’t use this certificate for ${host}.`, e))
@@ -1176,7 +1189,7 @@ function UploadForm({ names, onDone }: { names: string[]; onDone(ok: boolean): v
       {error && (
         <Callout tone="error" role="alert">
           <p className="type-row">{error.title}</p>
-          <p className="type-hint text-[var(--color-text-secondary)] mt-0.5 break-words">The server said: {error.detail.replace(/[.\s]+$/, '')}.</p>
+          <p className="type-hint text-[var(--color-text-secondary)] mt-0.5 break-words">{error.brokenOff ? error.detail : `The server said: ${error.detail.replace(/[.\s]+$/, '')}.`}</p>
         </Callout>
       )}
       <div className="flex items-center justify-end gap-2">
@@ -1215,11 +1228,11 @@ export function FirewallPanel(): React.JSX.Element {
     void load()
   }, [load])
 
-  const act = async (title: string, path: string, payload: unknown): Promise<boolean> => {
+  const act = async (title: string, path: string, payload: unknown, by?: BegunBy): Promise<boolean> => {
     setBusy(true)
     setError(null)
     try {
-      await cliCall(path, payload)
+      await cliCall(path, payload, by)
       await load()
       return true
     } catch (e) {
@@ -1232,13 +1245,14 @@ export function FirewallPanel(): React.JSX.Element {
 
   const close = async (r: FirewallPort): Promise<void> => {
     const what = firewallPortWords(r).what
+    const by = begunBy(primaryScope())
     const yes = await useConfirmDialogStore.getState().confirm({
       title: `Close port ${r.port}/${r.proto}?`,
       message: `Nothing on the internet can reach ${what.toLowerCase()} on this port any more.`,
       confirmLabel: 'Close port',
       destructive: true,
     })
-    if (yes) void act(`${PRODUCT_NAME} couldn’t close port ${r.port}/${r.proto}.`, '/cli/firewall/close', { port: `${r.port}/${r.proto}` })
+    if (yes) void act(`${PRODUCT_NAME} couldn’t close port ${r.port}/${r.proto}.`, '/cli/firewall/close', { port: `${r.port}/${r.proto}` }, by)
   }
 
   const heading = (
@@ -1262,6 +1276,7 @@ export function FirewallPanel(): React.JSX.Element {
           kind="error"
           title={`${PRODUCT_NAME} couldn’t read the firewall from this server`}
           detail={state.unreadable ? null : state.detail}
+          ours={state.brokenOff}
           testId="firewall-load-error"
           action={<Button variant="quiet" onClick={() => void load()}>Try again</Button>}
         >

@@ -17,7 +17,9 @@ import { isMacPlatform } from '@/lib/desktop-chrome'
 import { LOCAL_HOME_HOST } from '@/lib/host-key'
 import { isStashChord, readComposeFiles, stashChordLabel, stashSourceFor } from '@/lib/prompt-stash/compose'
 import { orNull, type StashFileInput, type StashRecord, type StashSource } from '@/lib/prompt-stash/record'
+import { askWebPersonKey } from '@/lib/sign-in-here'
 import { readStashFile, saveToStash, usePromptStashStore } from '@/stores/prompt-stash'
+import { stashFailed } from '@/lib/prompt-stash/failed'
 import { COMPOSE_BOX, menuAbove } from '@/lib/menu-anchor'
 import { useContextMenuStore } from '@/stores/context-menu'
 import { useToastStore } from '@/stores/toast'
@@ -89,16 +91,18 @@ export function useComposeStash({
       busy.current = true
       setSaving(true)
       try {
+        // Whose it is, as it is pressed: the files can take a while.
+        const [as, source] = [askWebPersonKey(), sourceOf(scope, agent, agentName ?? agent)]
         const files = draft.files ? await draft.files() : []
         if (!text && files.length === 0) return false
-        const r = await saveToStash({ text, source: await sourceOf(scope, agent, agentName ?? agent) }, files)
+        const r = await saveToStash({ as, text, source: await source }, files)
         if (r.status !== 'saved') return false
         useToastStore.getState().addToast('Saved to your stash', 'success', 2500)
         return true
       } catch (err) {
         useToastStore
           .getState()
-          .addToast(`Couldn't stash: ${err instanceof Error ? err.message : String(err)}. Your draft is still here.`, 'error')
+          .addToast(stashFailed(err), 'error')
         return false
       } finally {
         busy.current = false

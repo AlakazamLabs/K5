@@ -18,7 +18,11 @@
 import { SharedStyle } from '@/components/ui/SharedStyle'
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type JSX } from 'react'
 import { STASH_CAP, stashAge, stashPreview, stashSourceLabel, type StashRecord } from '@/lib/prompt-stash/record'
+import { usePromptStashStore } from '@/stores/prompt-stash'
 import { useStashSyncStatus } from '@/lib/prompt-stash/sync-runner'
+import { knownReason } from '@/lib/known-reason'
+import { UNEXPECTED } from '@/lib/sign-in-words'
+import { useToastStore } from '@/stores/toast'
 import type { ContextMenuItemDef } from '@/stores/context-menu'
 import { ZEN_DRAWER_EAR_FILL } from '@/components/Zen/widgets/ZenActivityDrawer'
 import { CHAMFER_CUT, CHAMFER_SCOPE, chamferPolygon, chamferVars } from '@/components/Thread/chamfer'
@@ -272,6 +276,59 @@ export interface StashDrawerProps {
   now?: number
 }
 
+/** Stashes in a list that is no login's own: only their number, no word of
+ *  them, until the person says they're theirs. The line stays while some wait. */
+function FromBefore({ count, muted, zen }: { count: number; muted: string; zen: boolean }): JSX.Element {
+  const [busy, setBusy] = useState(false)
+  const waiting = usePromptStashStore((s) => s.rest)
+  const room = usePromptStashStore((s) => Math.max(0, STASH_CAP - s.items.length))
+  const stashes = (n: number): string => (n === 1 ? '1 stash' : `${n} stashes`)
+  const it = count === 1 ? 'it' : 'them'
+  const some = waiting && room > 0 && room < count
+  const [line, press] =
+    room === 0
+      ? [`${stashes(count)} didn't fit: your stash is full (${STASH_CAP}). Remove ${count === 1 ? 'one to add it' : 'some to add the rest'}.`, count === 1 ? 'Add it' : 'Add the rest']
+      : some
+        ? [`${stashes(count)} are still waiting. There's room for ${room} now.`, `Add ${room}`]
+        : waiting
+          ? [`${stashes(count)} ${count === 1 ? 'is' : 'are'} still waiting. There's room for ${it} now.`, count === 1 ? 'Add it' : 'Add the rest']
+          : [`Before the update, ${stashes(count)} ${count === 1 ? 'was' : 'were'} saved in this browser under your name. Add ${it} to your stash?`, `Add ${it}`]
+  const button: CSSProperties = { color: zen ? 'var(--zen-text)' : 'var(--color-text-primary)', background: 'none', border: 'none', fontSize: 11, padding: 0 }
+  const add = (): void => {
+    setBusy(true)
+    usePromptStashStore
+      .getState()
+      .addMine()
+      .catch((err: unknown) => {
+        console.error('[stash] adding those from before failed:', err)
+        useToastStore.getState().addToast(`Couldn't add ${it} to your stash: ${knownReason(err) ?? UNEXPECTED}. Try again.`, 'error')
+      })
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div data-testid="stash-from-before" style={{ padding: '0 12px 4px', fontSize: 11, color: muted }}>
+      <span role="status">{line}</span>
+      <div className="flex" style={{ gap: 12, paddingTop: 2 }}>
+        <button
+          type="button"
+          // Begins as the button reads, for whoever steers by voice.
+          aria-label={`${press}: ${some ? 'stashes' : stashes(count)} from before the update`}
+          disabled={busy || room === 0}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={add}
+          className="cursor-pointer underline disabled:cursor-default disabled:no-underline"
+          style={{ ...button, opacity: room === 0 ? 0.5 : 1 }}
+        >
+          {press}
+        </button>
+        <button type="button" disabled={busy} onMouseDown={(e) => e.preventDefault()} onClick={() => usePromptStashStore.getState().notMine()} className="cursor-pointer underline" style={button}>
+          Not mine
+        </button>
+      </div>
+    </div>
+  )
+}
+
 /** The stash list. Takes focus when it opens, so the keys work at once. */
 export function StashDrawer({
   items,
@@ -292,6 +349,8 @@ export function StashDrawer({
   const at = Math.min(active, Math.max(0, items.length - 1))
   const clock = now ?? Date.now()
   // stash-sync-v1: records the server refused at the 50 cap stay here.
+  const nobodys = usePromptStashStore((s) => s.nobodys)
+  const mine = usePromptStashStore((s) => s.mine)
   const heldAtCap = useStashSyncStatus((s) => s.heldAtCap)
 
   useLayoutEffect(() => {
@@ -391,6 +450,23 @@ export function StashDrawer({
           ✕
         </button>
       </div>
+      {mine > 0 ? <FromBefore count={mine} muted={muted} zen={zen} /> : null}
+      {nobodys ? (
+        <div data-testid="stash-nobodys" className="flex items-baseline" style={{ gap: 8, padding: '0 12px 4px', fontSize: 11, color: muted }}>
+          <span role="status" className="min-w-0 flex-1">
+            {"This browser still has stashes from before the update. They may not all be yours, so they aren't shown."}
+          </span>
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => usePromptStashStore.getState().nobodysRead()}
+            className="flex-shrink-0 cursor-pointer underline"
+            style={{ color: zen ? 'var(--zen-text)' : 'var(--color-text-primary)', background: 'none', border: 'none', fontSize: 11, padding: 0 }}
+          >
+            OK
+          </button>
+        </div>
+      ) : null}
       {heldAtCap > 0 ? (
         <div data-testid="stash-sync-full" style={{ padding: '0 12px 4px', fontSize: 11, color: muted }}>
           {heldAtCap === 1 ? '1 stash' : `${heldAtCap} stashes`} on this device didn't sync: your stash is full ({STASH_CAP}). Remove one to sync{' '}

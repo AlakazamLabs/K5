@@ -4,6 +4,7 @@
 // drift. A password K2 makes is shown once, in the open dialog only:
 // closing drops it.
 
+import { OneSignIn } from '../shared/OneSignIn'
 import React, { useEffect, useId, useState } from 'react'
 import { Button, Callout, Checkbox, Input, Radio, Surface } from '@/components/ui'
 import { SETTING_ROW_LABEL } from '../controls/SettingControls'
@@ -176,7 +177,7 @@ export function AddPersonDialog({
         <Surface chamfer material="tile" className="divide-y divide-[var(--color-border)]">
           {serverAddress ? <CopyLine label="Server address" value={serverAddress} testId="added-address" /> : null}
           <CopyLine label="Username" value={who} />
-          {added.password ? <CopyLine label="Password" value={added.password} testId="one-time-secret" /> : null}
+          {added.password ? <OneSignIn><CopyLine label="Password" value={added.password} testId="one-time-secret" /></OneSignIn> : null}
         </Surface>
         {added.roleNote ? (
           <Callout tone="warn" role="alert" className="type-hint">

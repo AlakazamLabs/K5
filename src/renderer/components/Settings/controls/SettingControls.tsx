@@ -243,6 +243,7 @@ export function SettingsLoadState({
   title,
   children,
   detail,
+  ours = false,
   action,
   testId,
 }: {
@@ -250,6 +251,8 @@ export function SettingsLoadState({
   title: string
   children?: React.ReactNode
   detail?: string | null
+  /** `detail` is this window's own sentence: the server said nothing. */
+  ours?: boolean
   action?: React.ReactNode
   testId?: string
 }): React.JSX.Element {
@@ -270,7 +273,7 @@ export function SettingsLoadState({
           <div className="min-w-0">
             <p className={kind === 'error' ? 'type-row text-[var(--color-status-error-soft)]' : SETTING_ROW_LABEL}>{title}</p>
             {children && <p className={SETTING_ROW_HINT}>{children}</p>}
-            {reason && <p className={SETTING_SERVER_REASON} data-load-detail="">The server said: {reason}.</p>}
+            {reason && <p className={SETTING_SERVER_REASON} data-load-detail="">{ours ? detail : `The server said: ${reason}.`}</p>}
           </div>
         </div>
         {action && <div className="flex items-center gap-2 flex-shrink-0">{action}</div>}

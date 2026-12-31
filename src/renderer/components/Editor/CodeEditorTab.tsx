@@ -9,7 +9,7 @@
 // until E6 restyles it, and the file opens in it as it does today. ⌘E toggles
 // the two; ⇧⌘E opens Source.
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Extension } from '@codemirror/state'
 import { Segmented } from '@/components/ui'
 import { getLanguageName } from '@/components/FileViewerPane/CodeEditor'
@@ -30,6 +30,10 @@ const MODE_OPTIONS: { value: CodeMode; label: string }[] = [
 export function CodeEditorTab(p: EditorProps): React.JSX.Element {
   const { filePath, text, renderPreview } = p
   const [picked, setPicked] = useState<CodeMode>('preview')
+  const { broughtBack = false } = p
+  useEffect(() => {
+    if (broughtBack) setPicked('source')
+  }, [broughtBack])
   const mode: CodeMode = renderPreview ? picked : 'source'
   const frame = useEditorFrame(p.width, mode)
   const wrap = useSettingsStore((s) => s.editor.wordWrap)

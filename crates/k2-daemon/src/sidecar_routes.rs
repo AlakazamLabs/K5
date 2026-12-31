@@ -210,7 +210,7 @@ pub fn caller_from_session(
 }
 
 /// Classify a TCP caller. `query` is the dispatcher's effective auth
-/// query (Bearer / cookie already folded into `token=`).
+/// query (Bearer / an App's cookie already folded into `token=`).
 pub fn caller_from_tcp(path: &str, query: &str, bearer: Option<&str>, owner_token: &str) -> Caller {
     let presented = crate::routes::http::extract_token(query)
         .filter(|s| !s.is_empty())

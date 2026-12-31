@@ -9,6 +9,7 @@
 // refusal, and a read that returns binary-looking text, locks the pane:
 // no editor, and no Save / Cmd+S / save handle / unmount ever writes.
 
+import 'fake-indexeddb/auto'
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'

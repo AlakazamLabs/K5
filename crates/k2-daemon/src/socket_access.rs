@@ -64,7 +64,7 @@ impl LoginCheck {
     }
 
     /// For a socket the dispatcher admitted with `token_ok` on this query
-    /// (`effective_auth_query` has folded a Bearer or cookie credential in).
+    /// (`effective_auth_query` has folded a Bearer or an App's cookie in).
     pub(crate) fn from_query(query: &str, owner: &str) -> Self {
         Self::new(crate::routes::http::extract_token(query).unwrap_or_default(), owner)
     }

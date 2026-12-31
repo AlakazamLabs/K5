@@ -26,6 +26,7 @@ import { loginCoordinator, WINDOW_INSTANCE_ID } from '@/lib/host-login-coord'
 import { autoSignIn, savedPasswordFor } from '@/lib/auto-sign-in'
 import { createHostSessionSync, type HostSessionEvent } from '@/lib/host-session-sync'
 import { isWebClient } from '@/lib/is-web'
+import { endSession } from '@/lib/owed-sign-outs'
 import { onLoginLanded, onSavedHostRekey, onHostTokenSet, onSilentLogin } from '@/lib/connect-host-hooks'
 import { CLI_CONNECTED_RETRY_DELAYS_MS, withRemoteRetry } from '@/lib/remote-retry'
 import { noteServerId } from '@/lib/server-ids'
@@ -238,10 +239,11 @@ export function postLogout(base: string, token: string, init: RequestInit = {}):
 
 /**
  * The user signs out of a saved server from Settings (an explicit gesture,
- * so the keychain token may go — MS36). Logs this session out on the server
- * (best effort), forgets the token in memory and in the keychain, keeps the
- * remembered password, blocks automatic re-login until the next sign-in in
- * any window, and tells the other windows.
+ * so the keychain token may go — MS36). Forgets the token in memory and in
+ * the keychain at once, whatever the server says, keeps the remembered
+ * password, blocks automatic re-login until the next sign-in in any window,
+ * tells the other windows, and logs this session out on the server; one it
+ * can't reach is tried again (lib/owed-sign-outs.ts).
  */
 export async function signOutOfHost(host: ConnectHost): Promise<void> {
   const hostKey = homeHostKey(host)
@@ -250,15 +252,12 @@ export async function signOutOfHost(host: ConnectHost): Promise<void> {
   useConnectHostStore.getState().dropSessionInMemory(host.id)
   hostPool.noteSignedOut(hostKey)
   sessionSync.signedOut(host)
-  if (token.length > 0) {
-    try {
-      await postLogout(hostBaseUrl(host), token, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
-    } catch (err) {
-      // The server is unreachable; the token is still forgotten here.
-      console.warn('[host-session] logout request failed:', err)
-    }
-  }
+  // Before the server is asked: that can take seconds, and by then the saved
+  // one can be a newer sign-in's.
   await forgetToken(host.id)
+  if (token.length === 0) return
+  const base = hostBaseUrl(host)
+  await endSession(host.label, () => postLogout(base, token, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }))
 }
 
 /** Test-only: forget every pool entry. */

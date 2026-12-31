@@ -53,7 +53,6 @@ vi.mock('./useNotifyPrefs', async (orig) => ({
 }))
 
 import { K2ConnectSection } from './K2ConnectSection'
-import { setOwnerCheckAsk } from './admin-access-api'
 
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -102,7 +101,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  setOwnerCheckAsk(null)
   vi.unstubAllGlobals()
 })
 
@@ -155,14 +153,13 @@ describe('Add a person as an Admin or Owner', () => {
     cli.server = 'linux'
     render(<K2ConnectSection panel="people" />)
     await screen.findByTestId('person-row-zoe')
-    const asked: unknown[] = []
-    setOwnerCheckAsk(async (q) => {
-      asked.push(q)
-      return { password: 'zoes pw' }
-    })
     await addAs('ada', 'admin')
+    // The sheet the page itself asks with: a stand-in could come before it is there, and would never be asked.
+    const sheet = await screen.findByTestId('owner-check-dialog')
+    expect(sheet.textContent).toContain('(zoe)')
+    act(() => void fireEvent.change(within(sheet).getByLabelText('Owner login password'), { target: { value: 'zoes pw' } }))
+    act(() => void fireEvent.click(within(sheet).getByRole('button', { name: 'Confirm' })))
     await screen.findByTestId('person-added-dialog')
-    expect(asked).toEqual([{ secretId: 'admin:ada', login: 'zoe' }])
     expect(posts()).toEqual(['/cli/users/add', '/cli/users/add'])
     const adds = cli.fetches.filter((f) => f.path === '/cli/users/add')
     expect(adds[0]?.body).not.toHaveProperty('confirmToken')

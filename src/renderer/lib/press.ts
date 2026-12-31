@@ -20,7 +20,7 @@
 import type { Room } from '@/stores/room'
 import type { TabsRoomApi } from '@/stores/tabs-state'
 import { useConnectHostStore, type ConnectHostState } from '@/stores/connect-host'
-import { connectedLogin } from '@/lib/connected-login'
+import { connectedLogin, sameLogin } from '@/lib/connected-login'
 import { onHostTokenSet } from '@/lib/connect-host-hooks'
 import { isWebClient } from '@/lib/is-web'
 import { scopeForHost, type ServerScope } from '@/kessel/server-scope'
@@ -97,7 +97,7 @@ function listen(): void {
         t.server = server
         t.servers++
       }
-      if (login !== t.login || (t.scope.isPrimary && state.sessionEpoch !== t.epoch)) t.logins++
+      if (!sameLogin(login, t.login) || (t.scope.isPrimary && state.sessionEpoch !== t.epoch)) t.logins++
       t.login = login
       t.epoch = state.sessionEpoch
     }
@@ -131,7 +131,9 @@ function track(scope: ServerScope): Track {
  *  of these, and ends with it). Holds no token. */
 export function signInMark(scope: ServerScope): string {
   const t = track(scope)
-  return [scope.connectionKey, t.servers, t.logins, signedIn(scope, useConnectHostStore.getState())].join('\n')
+  // A change the listener hasn't counted yet counts already.
+  const ahead = sameLogin(signedIn(scope, useConnectHostStore.getState()), t.login) ? 0 : 1
+  return [scope.connectionKey, t.servers, t.logins + ahead].join('\n')
 }
 
 /** `fn` whenever a sign-in mark may have moved: the connect-host store
@@ -185,7 +187,7 @@ export function takePress(room: PressRoom, where: { cwd: string; group: number }
   const gone = (): GoneReason | null => {
     if (room.tabs.room.isDisposed()) return 'closed'
     if (room.scope.connectionKey !== at.server || t.servers !== at.servers) return 'server'
-    if (signedIn(room.scope, useConnectHostStore.getState()) !== at.login || t.logins !== at.logins) return 'login'
+    if (!sameLogin(signedIn(room.scope, useConnectHostStore.getState()), at.login) || t.logins !== at.logins) return 'login'
     if (room.roomId() !== at.workspace || w.count !== at.moves) return 'workspace'
     return null
   }

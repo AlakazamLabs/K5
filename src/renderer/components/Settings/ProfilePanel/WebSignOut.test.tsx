@@ -4,7 +4,7 @@
 // cookie, and takes `Authorization` before the cookie.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 
 const env = vi.hoisted(() => ({ web: true }))
 vi.mock('@/lib/is-web', () => ({ isWebClient: () => env.web }))
@@ -17,8 +17,12 @@ import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { CONFIRM_DIALOG_CLOSED, useConfirmDialogStore } from '@/stores/confirm-dialog'
 import ConfirmDialog from '@/components/ConfirmDialog/ConfirmDialog'
 import { voice } from '@/stores/voice'
+import { useHeldText } from '@/lib/unsaved-viewers'
 import { hostScopedKey } from '@/lib/host-scoped-storage'
-import { holdOpenBox, setProjectChatDraft } from '@/lib/composer-drafts'
+import { setHomeChatDraft, setProjectChatDraft } from '@/lib/composer-drafts'
+import { noteLogin, resetLoginIdsForTests, sessionOf } from '@/lib/login-id'
+import { resetSignInsForTests } from '@/lib/sign-in-here'
+import { primaryScope } from '@/kessel/server-scope'
 import { keepZenComposeDraft } from '@/lib/zen/zen-compose-drafts'
 
 const HOST: ConnectHost = { id: 'web-same-origin', label: 'Studio', hostname: 'studio.example', port: 443, secure: true, username: 'a', token: 'key-a', remember: false, lastConnectedAt: null }
@@ -36,6 +40,9 @@ beforeEach(() => {
   Object.assign(server, { live: new Set(['key-a', 'key-b']), cookie: 'key-b', replies: [], asked: [], hung: [] })
   persistWebSessionToken('key-a')
   useConnectHostStore.setState({ activeHost: HOST, hosts: [HOST] })
+  resetLoginIdsForTests()
+  resetSignInsForTests()
+  noteLogin(sessionOf(primaryScope()), HOST, { id: 'u-a', username: 'a' })
   reload.mockReset()
   signOutPage.reload = reload
   confirm.mockReset()
@@ -74,7 +81,8 @@ async function press(el: HTMLElement = item()): Promise<void> {
     for (let i = 0; i < 5; i++) await Promise.resolve()
   })
 }
-const draft = (host: string, rest: string): string => hostScopedKey(host, `k2:composer:draft:${rest}`)
+/** Where the message box of `rest` is kept, for the login `id`. */
+const draft = (host: string, rest: string, id = 'u-a'): string => hostScopedKey(host, `k2:composer:draft:as:${encodeURIComponent(`id:${id}`)}:${rest}`)
 
 describe('Sign out in the web version', () => {
   it('guard: the desktop app never shows the item', () => {
@@ -179,15 +187,15 @@ describe('Sign out in the web version', () => {
     expect(server.asked).toEqual([])
   })
 
-  it('guard: text in an open chat box (Home chat keeps it only there) and in the agent’s Thread counts too', async () => {
-    const release = holdOpenBox(() => 'typed in Home chat')
+  it('guard: text in Home chat and in the agent’s Thread counts too', async () => {
+    setHomeChatDraft('c1', 'typed in Home chat')
     keepZenComposeDraft('agent-1::studio.example', 'typed in the Thread')
     try {
       render(<WebSignOut serverName="Studio" narrow={false} />)
       await press()
       expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: '2 messages aren’t sent' }))
     } finally {
-      release()
+      setHomeChatDraft('c1', '')
       keepZenComposeDraft('agent-1::studio.example', '')
     }
   })
@@ -198,6 +206,68 @@ describe('Sign out in the web version', () => {
     await press()
     expect(confirm).not.toHaveBeenCalled()
     expect(reload).toHaveBeenCalledTimes(1)
+  })
+
+  describe('files with unsaved text', () => {
+    /** Viewers on screen, each with a file; `unsaved: false` holds what the file has. */
+    const open = (...files: Array<[string, boolean]>): void => files.forEach(([file, unsaved], i) => void renderHook(() => useHeldText(`v${i}`, `t${i}`, { edited: true, unsaved, file }, () => undefined)))
+    const asked = (): unknown => (confirm.mock.calls as unknown[][])[0]?.[0]
+
+    it('one: it asks by its name; Stay asks the server nothing and keeps the page', async () => {
+      confirm.mockImplementation(async () => false)
+      open(['/ws/notes.txt', true])
+      render(<WebSignOut serverName="Studio" narrow={false} />)
+      await press()
+      expect(asked()).toMatchObject({ title: '“notes.txt” has text that isn’t saved', message: 'If you sign out now, it may be lost. Save it first.', confirmLabel: 'Sign out', cancelLabel: 'Stay', safeDefault: true })
+      expect(server.asked).toEqual([])
+      expect(reload).not.toHaveBeenCalled()
+      expect(readWebSessionToken()).toBe('key-a')
+    })
+
+    it('Sign out goes on: the session ends and the page loads anew', async () => {
+      open(['/ws/notes.txt', true])
+      render(<WebSignOut serverName="Studio" narrow={false} />)
+      await press()
+      expect(server.asked).toEqual(['key-a'])
+      expect(reload).toHaveBeenCalledTimes(1)
+    })
+
+    it('five, one of them in two viewers: the number, three names, and how many more', async () => {
+      open(['/ws/a.md', true], ['/ws/b.md', true], ['/ws/b.md', true], ['/ws/c.md', true], ['/ws/d.md', true], ['/ws/e.md', true])
+      render(<WebSignOut serverName="Studio" narrow={false} />)
+      await press()
+      expect(asked()).toMatchObject({ title: '5 files have text that isn’t saved', message: 'If you sign out now, it may be lost. Save it first.\na.md\nb.md\nc.md\nand 2 more' })
+    })
+
+    it('with a call and a message not sent: one window, a line for each', async () => {
+      voice.store.setState({ call: { hostKey: 'studio.example', serverLabel: 'Studio', roomId: 'r1', roomName: 'Room', callId: 'c1', phase: 'connected' } as never })
+      setProjectChatDraft('g1', 'half a thought')
+      open(['/ws/notes.txt', true])
+      render(<WebSignOut serverName="Studio" narrow={false} />)
+      await press()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(asked()).toMatchObject({ title: 'Sign out?', message: 'Signing out ends the call.\nA message isn’t sent. If you sign out now, it’s lost.\n“notes.txt” has text that isn’t saved. If you sign out now, it may be lost. Save it first.' })
+    })
+
+    it('Stay has the focus', async () => {
+      useConfirmDialogStore.setState({ confirm: realConfirm } as never)
+      open(['/ws/notes.txt', true])
+      const view = render(<><WebSignOut serverName="Studio" narrow={false} /><ConfirmDialog /></>)
+      await press(screen.getByRole('button', { name: 'Sign out' }))
+      expect(document.activeElement?.textContent).toBe('Stay')
+      view.unmount()
+      useConfirmDialogStore.setState({ ...CONFIRM_DIALOG_CLOSED })
+    })
+
+    it('guard: nothing unsaved, or its viewer has closed: no question', async () => {
+      const closed = renderHook(() => useHeldText('gone', 'gone', { edited: true, unsaved: true, file: '/ws/gone.txt' }, () => undefined))
+      closed.unmount()
+      open(['/ws/notes.txt', false])
+      render(<WebSignOut serverName="Studio" narrow={false} />)
+      await press()
+      expect(confirm).not.toHaveBeenCalled()
+      expect(reload).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('guard: a running call: it asks first', async () => {
@@ -231,17 +301,6 @@ describe('Sign out in the web version', () => {
     } finally {
       for (const spy of spies) spy.mockRestore()
     }
-  })
-
-  it('guard: the cookie alone (no copy in the tab or the store): ended loads anew', async () => {
-    sessionStorage.clear()
-    useConnectHostStore.setState({ activeHost: { ...HOST, token: '' } })
-    server.cookie = 'key-a'
-    render(<WebSignOut serverName="Studio" narrow={false} />)
-    await press()
-    expect(server.asked).toEqual([null])
-    expect(server.live.has('key-a')).toBe(false)
-    expect(reload).toHaveBeenCalledTimes(1)
   })
 
   it('guard: both questions open with Stay focused, so Enter keeps things as they are', async () => {

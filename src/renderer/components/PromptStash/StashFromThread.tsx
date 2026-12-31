@@ -11,6 +11,7 @@ import type { ServerScope } from '@/kessel/server-scope'
 import type { OverlayStashOffer } from '@/components/SessionView/overlayThread'
 import { stashSourceFor } from '@/lib/prompt-stash/compose'
 import { orNull, stashOfferView, type StashSource } from '@/lib/prompt-stash/record'
+import { askWebPersonKey } from '@/lib/sign-in-here'
 import { saveToStash } from '@/stores/prompt-stash'
 import { useToastStore } from '@/stores/toast'
 import { StashGlyph } from './PromptStash'
@@ -36,6 +37,8 @@ export async function stashThreadText(args: {
   if (!text && quotes.length === 0) return false
   try {
     const r = await saveToStash({
+      // First: whose it is, as it is pressed.
+      as: askWebPersonKey(),
       text,
       ...(quotes.length > 0 ? { quotes } : {}),
       source: await sourceFor(args.scope, args.agent, args.agentName),

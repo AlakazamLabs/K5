@@ -4,6 +4,7 @@
 //   - A viewer that holds one keeps its file: another file opened beside it
 //     gets a viewer of its own (stores/tabs.ts).
 //   - A tab has unsaved text while any viewer in it does.
+//   - Sign out in a browser asks about the files that have (web/sign-out.ts).
 
 import { useLayoutEffect } from 'react'
 
@@ -11,11 +12,15 @@ interface Held {
   tabId: string
   /** It differs from the file. */
   unsaved: boolean
+  file: string
 }
 
 const held = new Map<string, Held>()
 
 const tabUnsaved = (tabId: string): boolean => [...held.values()].some((h) => h.tabId === tabId && h.unsaved)
+
+/** The files with unsaved text on screen, each once. */
+export const unsavedFiles = (): string[] => [...new Set([...held.values()].filter((h) => h.unsaved).map((h) => h.file))]
 
 /** Does this viewer (its item's id) hold a text of its own? */
 export function holdsText(itemId: string): boolean {
@@ -32,13 +37,13 @@ export function viewerFor(items: readonly { id: string; type: string; pinned?: b
 }
 
 /** A viewer says what it holds. `tell`: the tab's own mark. */
-export function useHeldText(itemId: string, tabId: string, now: { edited: boolean; unsaved: boolean }, tell: (tabId: string, unsaved: boolean) => void): void {
-  const { edited, unsaved } = now
+export function useHeldText(itemId: string, tabId: string, now: { edited: boolean; unsaved: boolean; file: string }, tell: (tabId: string, unsaved: boolean) => void): void {
+  const { edited, unsaved, file } = now
   useLayoutEffect(() => {
-    if (edited) held.set(itemId, { tabId, unsaved })
+    if (edited) held.set(itemId, { tabId, unsaved, file })
     else held.delete(itemId)
     tell(tabId, tabUnsaved(tabId))
-  }, [itemId, tabId, edited, unsaved, tell])
+  }, [itemId, tabId, edited, unsaved, file, tell])
   // Closed: the tab may stay, with other viewers. (A tab that is gone, or put
   // aside with its workspace, isn't in the store any more: nothing to tell.)
   useLayoutEffect(

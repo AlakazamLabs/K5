@@ -26,6 +26,7 @@
 //                  (`scopeForHost('local')`): make it a node, the owner's word
 //                  over it, and one-click pairing on the same Connect account.
 
+import { OneSignIn } from '../shared/OneSignIn'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SettingEntry } from '../searchManifest'
 import {
@@ -1237,10 +1238,12 @@ function PairOneMachine({
               Cancel
             </Button>
           </div>
-          <CopyBox label="Install on Linux" text={code.install.linux} />
-          <CopyBox label="Install on macOS" text={code.install.macos} />
-          <CopyBox label="Already installed: pair only" text={code.install.enrollOnly} />
-          <CopyBox label="Pairing code" text={code.enroll} />
+          <OneSignIn>
+            <CopyBox label="Install on Linux" text={code.install.linux} />
+            <CopyBox label="Install on macOS" text={code.install.macos} />
+            <CopyBox label="Already installed: pair only" text={code.install.enrollOnly} />
+            <CopyBox label="Pairing code" text={code.enroll} />
+          </OneSignIn>
         </div>
       )}
       {waiting.map((c) => (

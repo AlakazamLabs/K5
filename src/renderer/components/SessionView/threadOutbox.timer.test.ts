@@ -22,7 +22,7 @@ vi.mock('@/lib/daemon-cli', () => ({
 import { primaryScope } from '@/kessel/server-scope'
 import { noteSignedInAs, resetSignedInAsForTests } from '@/lib/signed-in-as'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
-import { persistWebSessionToken } from '@/web/session-token'
+import { persistWebSessionToken, webSessionMark } from '@/web/session-token'
 import { postThreadCompose } from './overlayThread'
 import { configureOutboxForTests, kickOutbox, loadOutbox, outboxBind, resetOutboxForTests } from './threadOutbox'
 import { resetThreadViewCacheForTests, savePendingSend } from './threadViewCache'
@@ -110,8 +110,10 @@ it('two Threads with different waits: the later one goes by itself after the fir
 })
 
 it('an own message no view has bound yet heads its own line only: another Thread goes by itself', async () => {
+  // Its own: written by the session that is here. By the name alone it would
+  // be offered as "Not sent", and leave at Retry.
   const id = 'd'.repeat(32)
-  await savePendingSend({ clientMsgId: id, hostKey: 'studio.example', addr: 'nova', text: 'unbound', body: { text: 'unbound', clientMsgId: id }, keyed: true, createdAtSec: 1, state: 'waiting', attempts: 1, login: 'a', v: 1 })
+  await savePendingSend({ clientMsgId: id, hostKey: 'studio.example', addr: 'nova', text: 'unbound', body: { text: 'unbound', clientMsgId: id }, keyed: true, createdAtSec: 1, state: 'waiting', attempts: 1, login: 'a', session: webSessionMark('a-1') ?? undefined, v: 1 })
   resetOutboxForTests()
   await loadOutbox()
   timersSet = 0

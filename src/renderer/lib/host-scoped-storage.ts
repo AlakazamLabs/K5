@@ -37,6 +37,9 @@ export const UNPREFIXED_KEY_PREFIXES: readonly string[] = [
   'heartbeats.section-collapsed.',
 ]
 
+/** What a person typed and didn't send (lib/unsent-words.ts). */
+const TYPED = 'k2:composer:draft:'
+
 /** The selected-tab map: one item whose ENTRIES are re-keyed. */
 export const SELECTED_TABS_STORAGE_KEY = 'k2so:selected-tabs'
 
@@ -163,8 +166,9 @@ export function __resetHostScopedKeysMigrationForTests(): void {
 
 /** MS61: a saved server's host key changed. Move every `<oldKey>|…` key
  *  (and every `<oldKey>|…` entry of the selected-tab map) to `<newKey>|…`.
- *  An entry already written under the new key wins. Idempotent, so every
- *  window may run it. Returns how many items moved. */
+ *  An entry already written under the new key wins; typed words that find
+ *  others there stay where they are. Idempotent, so every window may run it.
+ *  Returns how many items moved. */
 export function rekeyHostScopedStorage(storage: MigratableStorage, oldKey: string, newKey: string): number {
   if (oldKey === newKey) return 0
   const from = `${oldKey}|`
@@ -177,10 +181,12 @@ export function rekeyHostScopedStorage(storage: MigratableStorage, oldKey: strin
   let moved = 0
   for (const k of keys) {
     const value = storage.getItem(k)
-    storage.removeItem(k)
     if (value === null) continue
     const target = to + k.slice(from.length)
-    if (storage.getItem(target) === null) storage.setItem(target, value)
+    const there = storage.getItem(target)
+    if (there === null) storage.setItem(target, value)
+    else if (there !== value && k.startsWith(TYPED, from.length)) continue
+    storage.removeItem(k)
     moved += 1
   }
   const selected = storage.getItem(SELECTED_TABS_STORAGE_KEY)

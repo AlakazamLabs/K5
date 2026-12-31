@@ -32,6 +32,7 @@ import { daemonCliGet, daemonCliPost } from '@/lib/daemon-cli'
 import { primaryScope } from '@/kessel/server-scope'
 import { getWindowLabel } from '@/lib/window-chrome'
 import { setOwnerAccounts } from '@/components/Settings/sections/notify-api'
+import { begunBy } from '@/lib/begun-by'
 import { withOwnerCheck } from '@/components/Settings/sections/admin-access-api'
 import { OwnerCheckHost } from '@/components/Settings/sections/OwnerCheckHost'
 import { CHAMFER_CLIP, resolvePersonColor } from '@/components/Presence/PresenceChip'
@@ -181,23 +182,25 @@ function CreateAdminForm({
     if (!ready) return
     setBusy(true)
     setErr(null)
-    const scope = primaryScope()
     try {
-      if (created.current !== name) {
-        // The owner's OWN login: they chose this password, so it is never
-        // temporary (users/add makes a temporary one by default, 0.46.8).
-        const body: Record<string, unknown> = { username: name, password, mustChangePassword: false }
-        if (firstName.trim()) body.firstName = firstName.trim()
-        if (lastName.trim()) body.lastName = lastName.trim()
-        await daemonCliPost(scope, 'users/add', body)
-        created.current = name
-      }
-      // 0.46.20: making an admin from the owner key asks this computer's
-      // own check (Touch ID on a Mac; an owner login's password on Linux).
-      await withOwnerCheck((confirmToken) =>
-        daemonCliPost(scope, 'users/set-role', confirmToken ? { username: name, role: 'admin', confirmToken } : { username: name, role: 'admin' }),
-      )
-      await setOwnerAccounts([name], scope)
+      // One person's: the login, its role and the link.
+      await begunBy(primaryScope()).run(async (own) => {
+        if (created.current !== name) {
+          // The owner's OWN login: they chose this password, so it is never
+          // temporary (users/add makes a temporary one by default, 0.46.8).
+          const body: Record<string, unknown> = { username: name, password, mustChangePassword: false }
+          if (firstName.trim()) body.firstName = firstName.trim()
+          if (lastName.trim()) body.lastName = lastName.trim()
+          await daemonCliPost(own, 'users/add', body)
+          created.current = name
+        }
+        // 0.46.20: making an admin from the owner key asks this computer's
+        // own check (Touch ID on a Mac; an owner login's password on Linux).
+        await withOwnerCheck(own, (mine, confirmToken) =>
+          daemonCliPost(mine, 'users/set-role', confirmToken ? { username: name, role: 'admin', confirmToken } : { username: name, role: 'admin' }),
+        )
+        await setOwnerAccounts([name], own)
+      })
       onDone()
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e))

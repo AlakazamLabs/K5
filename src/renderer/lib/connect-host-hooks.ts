@@ -42,6 +42,10 @@ export interface HostTokenSet {
   hostKey: string
   token: string
   silent: boolean
+  /** The name the new token goes with, and the saved one it had until now;
+   *  '' where there is none. (The saved entry still has the earlier one.) */
+  username: string
+  prevUsername: string
 }
 type HostTokenSetListener = (event: HostTokenSet) => void
 const hostTokenSetListeners = new Set<HostTokenSetListener>()

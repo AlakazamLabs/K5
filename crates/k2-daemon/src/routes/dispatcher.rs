@@ -1418,11 +1418,12 @@ async fn handle_one_request(
     // the CSRF gate below needs it after `req` is dropped.
     let path = path.to_string();
     let method = method.to_string();
-    // Hosted web cookie auth (§2.3 / §9.2): fold Bearer / query / cookie
-    // into a single effective `token=` query so every existing
-    // `token_ok` / `extract_token` call site accepts the cookie without
-    // a signature change. Preference: Bearer > ?token= > k2_session cookie.
+    // Fold Bearer / query / an App's cookie into a single effective `token=`
+    // query, so every `token_ok` / `extract_token` call site sees one
+    // credential. This server's own cookie is none (`session_cookie`); a
+    // sign-out asks the request as it was sent whether it names a session.
     // `cookie_only` drives the CSRF gate below.
+    let names_a_session = super::session_cookie::names_a_session(query, &req);
     let (query, cookie_only) = super::http::effective_auth_query(query, &req, request_secure);
     // 0.47.1 (session-end-reason-v1): every answer from here on to an ended
     // session's token can say why it ended.
@@ -1591,10 +1592,7 @@ async fn handle_one_request(
     // Refused BEFORE any upgrade or handler.
     // Rule 2 (the hosted web client's edge host) counts only this box's own
     // label; read only when the gate has a cookie to judge.
-    let own_label = cookie_gated
-        .then(|| k2_core::tunnel::config::load().ok().map(|c| c.subdomain.trim().to_ascii_lowercase()))
-        .flatten()
-        .filter(|l| !l.is_empty());
+    let own_label = cookie_gated.then(super::http::own_label).flatten();
     if let Some(r) = super::http::cookie_origin_gate(cookie_gated, &method, &headers_blob, &forwarded, own_label.as_deref()) {
         super::http::drain_request(&mut *stream, &mut buf).await;
         super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
@@ -5927,19 +5925,21 @@ async fn handle_one_request(
             send_with_retry_after(&mut *stream, &r).await;
         }
         // POST /cli/auth/logout — K2 Connect #4. Deletes the CALLER's own
-        // persisted session record (per-device logout). Authorized by the
-        // caller's own session token in `?token=` / Bearer / k2_session
-        // cookie (effective_auth_query folded them into `query`); the OWNER
-        // token has no session so it's a harmless idempotent no-op.
-        // POST-gated (mutating /cli/* route → the `if !is_post { 405 }`
-        // guard, per the contract). Hosted web: always clears the
-        // k2_session cookie (Max-Age=0) so the browser drops it even when
-        // the session was already expired server-side.
+        // persisted session record (per-device logout); whose, and what it
+        // clears: `session_cookie::sign_out`. The OWNER token has no session,
+        // so it's a harmless idempotent no-op.
         "/cli/auth/logout" => {
             if !super::http::require_post(&mut *stream, &mut buf, is_post).await { return DispatchOutcome::Done; }
+            let (tok, clear) = match super::session_cookie::sign_out(names_a_session, &query, &method, &path, &headers_blob, &forwarded, request_secure) {
+                Ok(it) => it,
+                Err(r) => {
+                    super::http::drain_request(&mut *stream, &mut buf).await;
+                    super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;
+                    return DispatchOutcome::Done;
+                }
+            };
             // Drain the (ignored) body so a half-read socket isn't left.
             let _ = super::http::read_post_body(&mut *stream, &mut buf).await;
-            let tok = super::http::extract_token(&query).unwrap_or("").to_string();
             let (r, logged_out_user) = crate::rt::spawn_blocking(move || {
                 crate::connect_users_routes::handle_logout_with_user(&tok)
             })
@@ -5963,7 +5963,6 @@ async fn handle_one_request(
                     if web_client_header { "web" } else { "api" },
                 ));
             }
-            let clear = super::http::session_cookie_clear_lines(request_secure);
             super::http::send_response_with_headers(&mut *stream, r.status, r.content_type, &r.body, &clear).await;
         }
         // phone-web-off (2026-10-24): Companion pairing. See

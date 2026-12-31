@@ -6,6 +6,7 @@
 // and what to do next. A password is shown once, in the open dialog only:
 // closing drops it.
 
+import { OneSignIn } from '../shared/OneSignIn'
 import React, { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Button, Callout, DialogFrame, DialogScrim, Input, Radio, Surface } from '@/components/ui'
@@ -403,7 +404,7 @@ export function PasswordResetDialog({
         </p>
         {done.password ? (
           <Surface chamfer material="tile">
-            <CopyLine label="Password" value={done.password} testId="one-time-secret" />
+            <OneSignIn><CopyLine label="Password" value={done.password} testId="one-time-secret" /></OneSignIn>
           </Surface>
         ) : null}
         <div data-testid="reset-next-steps">

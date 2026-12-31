@@ -20,7 +20,7 @@ vi.mock('@/lib/daemon-cli', async (orig) => ({
 }))
 
 import { DaemonHttpError } from '@/lib/daemon-http-error'
-import { getDraft, putDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
+import { getDraft, putDraft, OWN_DRAFTS, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { sha256Hex } from '@/lib/editor/save-model/write'
 import { EditorFile } from './EditorFile'
 
@@ -278,15 +278,15 @@ describe('drafts and the restore bar', () => {
     post.mockRejectedValue(new Error('No space left on device'))
     render(<Harness initial={'a\n'} />)
     type('a\nmine\n')
-    await waitFor(async () => expect((await getDraft('local', PATH))?.text).toBe('a\nmine\n'))
+    await waitFor(async () => expect((await getDraft(OWN_DRAFTS, PATH))?.text).toBe('a\nmine\n'))
     post.mockReset()
     post.mockResolvedValue({})
     cmdS()
-    await waitFor(async () => expect(await getDraft('local', PATH)).toBeNull())
+    await waitFor(async () => expect(await getDraft(OWN_DRAFTS, PATH)).toBeNull())
   })
 
   it('after a restart: the words come back with the bar, and save in a moment; Undo goes back to the file', async () => {
-    await putDraft('local', PATH, 'a\nmine\n', 'a\n')
+    await putDraft(OWN_DRAFTS, PATH, 'a\nmine\n', 'a\n')
     render(<Harness initial={'a\n'} />)
     await waitFor(() => expect(bar().getAttribute('data-kind')).toBe('restored'))
     expect(bar().textContent).toContain('Restored your unsaved changes from before K2 quit.')
@@ -301,7 +301,7 @@ describe('drafts and the restore bar', () => {
   })
 
   it('a restored draft saves on its own', async () => {
-    await putDraft('local', PATH, 'a\nmine\n', 'a\n')
+    await putDraft(OWN_DRAFTS, PATH, 'a\nmine\n', 'a\n')
     render(<Harness initial={'a\n'} />)
     await waitFor(() => expect(writes()).toHaveLength(1), { timeout: 2000 })
     expect(writes()[0]).toMatchObject({ content: 'a\nmine\n', expect: await sha256Hex('a\n') })

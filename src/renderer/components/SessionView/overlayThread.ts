@@ -7,7 +7,6 @@ import {
   threadErrorText,
 } from '@/lib/thread-address-bus'
 import type { ServerScope } from '@/kessel/server-scope'
-import { sessionMarkOf } from '@/lib/signed-in-as'
 import { httpCodeOf, httpStatusOf } from '@/lib/daemon-http-error'
 import { threadAttachmentRefusalText } from '@/lib/thread-compose-attachments'
 import { THREAD_POST_WORDS, threadReasonGiven } from './threadReason'
@@ -25,7 +24,7 @@ import {
   outboxRetry,
   POST_IDEMPOTENCY_FEATURE,
   scopeForSend,
-  scopeLogin,
+  outboxWriter,
   threadNewestSeq,
   type OutboxEntry,
   type OutboxSendOutcome,
@@ -911,8 +910,6 @@ export async function postThreadCompose(
   // FIRST (saved on disk), keyed by its own id, and leaves it only when the
   // server confirmed it. The post always carries the id: a server with
   // post-idempotency-v1 never posts it twice; an older one ignores it.
-  const login = scopeLogin(scope)
-  const session = sessionMarkOf(scope)
   const clientMsgId = newClientMsgId()
   body.clientMsgId = clientMsgId
   const key = outboxKey(scope, addr)
@@ -931,8 +928,7 @@ export async function postThreadCompose(
     state: outboxHasEarlier(key, clientMsgId, scope) ? 'waiting' : 'sending',
     attempts: 0,
     nextAttemptAtMs: 0,
-    login: login ?? '',
-    ...(session !== null ? { session } : {}),
+    ...outboxWriter(scope),
     ...(afterSeq !== undefined ? { afterSeq } : {}),
   }
   const saved = outboxAdd(entry)

@@ -113,7 +113,8 @@ describe('saveNewUntitledFile', () => {
     expect(daemonCliPost.mock.calls[0].slice(1)).toEqual([
       'fs/create-untitled',
       { dir: '/ws', prefer: 'Untitled-2', taken: ['Untitled'], content: 'typed' },
-      { timeoutMs: 31_000 },
+      // Told in this window as it leaves; nothing of it goes to the server.
+      { timeoutMs: 31_000, onSent: expect.any(Function) },
     ])
   })
 

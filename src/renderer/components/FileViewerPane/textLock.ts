@@ -20,6 +20,7 @@
 //
 // Pure (no React) so it is unit-testable and cheap to import.
 
+import { isWebClient } from '@/lib/is-web'
 import { errorMessage, httpCodeOf } from '@/lib/daemon-http-error'
 import { PRODUCT_NAME } from '@/lib/brand'
 
@@ -91,12 +92,25 @@ export function textLockForBinaryContent(keptText: string | null = null): TextLo
  *  offer a kept draft back on the next open; the editor frame does). */
 export const LEAVE_KEPT_COPY_LABEL = 'Copy my edit'
 
+/** Where such an edit is: on this computer, and its writer gets it back; there
+ *  too, but nobody knows whose it is, so nobody does; nowhere. */
+export type KeptHow = 'kept' | 'nobodys' | 'lost'
+
+/** Where a text is kept, as a person reads it. */
+export const keptWhere = (): string => (isWebClient() ? 'in this browser' : 'on this computer')
+
 /** Closing a tab with unsaved edits wrote nothing: the file changed or was
  *  removed outside K2 (`reason` null), or the save failed (`reason` says why).
- *  The edit is kept on this computer as a draft. */
-export function leaveKeptMessage(fileName: string, reason: string | null): string {
-  const where = `it's kept on this computer, and ${LEAVE_KEPT_COPY_LABEL} puts it on the clipboard.`
-  return reason === null
-    ? `${fileName} changed or was removed outside ${PRODUCT_NAME}, so your edit wasn't written; ${where}`
-    : `Couldn't save ${fileName} as its tab closed (${reason}), so your edit wasn't written; ${where}`
+ *  The edit is kept on this computer as a draft. `copy`: with the button. */
+export function leaveKeptMessage(fileName: string, reason: string | null, copy = true, how: KeptHow = 'kept'): string {
+  const where = keptWhere()
+  const outside = reason === null
+  const begin = outside ? `${fileName} changed or was removed outside ${PRODUCT_NAME}, so your edit wasn't written` : `Couldn't save ${fileName} as its tab closed`
+  if (how === 'lost') {
+    const lost = outside ? `. It couldn't be kept ${where} either.` : `, and ${copy ? 'your' : 'the'} edit couldn't be kept ${where}.`
+    return `${begin}${lost} ${copy ? "Copy it now, or it's lost." : "It's lost."}`
+  }
+  if (how === 'nobodys') return `${begin}. The edit can't be shown again, because it isn't clear who wrote it.`
+  if (copy) return `${begin}${outside ? '' : ` (${reason}), so your edit wasn't written`}; it's kept ${where}, and ${LEAVE_KEPT_COPY_LABEL} puts it on the clipboard.`
+  return outside ? `${begin}. It's kept ${where}. Sign in again: if the file is still there, opening it brings your edit back.` : `${begin} (${reason}). Your edit is kept ${where}. Sign in again and open the file to get it back.`
 }

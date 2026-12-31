@@ -48,6 +48,7 @@ import { resetHomeChatViewCacheForTests } from '@/lib/home-chat/chat'
 import { __resetServerScopesForTests, noteServerVersion } from '@/kessel/server-scope'
 import type { HomeChatTarget } from '@/lib/home-chat/address'
 import { rememberPeopleNames, resetKnownNamesForTests } from '@/lib/home-chat/known-names'
+import { getHomeChatDraft, resetComposerDraftsForTests, setHomeChatDraft } from '@/lib/composer-drafts'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -115,6 +116,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   resetHomeChatForTests()
+  resetComposerDraftsForTests()
 })
 
 async function open(): Promise<void> {
@@ -498,6 +500,78 @@ describe("a DM's header is the agent Thread's", () => {
     expect(within(header).queryByTestId('thread-view-identity')).toBeNull()
     expect(screen.getByTestId('home-chat-view').querySelector('.k2-header-blur')).toBeNull()
     expect(screen.getByTestId('home-chat-thread').querySelector('[data-zen-conversation-body]')?.getAttribute('style')).not.toContain('--thread-float-inset')
+  })
+})
+
+describe('what is typed and not sent', () => {
+  const box = (): HTMLTextAreaElement => screen.getByTestId('home-chat-input') as HTMLTextAreaElement
+  const typeIn = (value: string): Promise<void> => act(async () => void fireEvent.change(box(), { target: { value } }))
+  const KEY = 'local|600'
+
+  it('stays with its chat when another place shows, and is there on coming back', async () => {
+    await open()
+    await typeIn('half a thought')
+    cleanup()
+    await open()
+    expect(box().value).toBe('half a thought')
+  })
+
+  it('typed before the conversation was known: it is the conversation’s afterwards, and only once', () => {
+    setHomeChatDraft('local|600::local', 'early')
+    expect(getHomeChatDraft(KEY, 'local|600::local')).toBe('early')
+    setHomeChatDraft(KEY, 'early and more', 'local|600::local')
+    expect([getHomeChatDraft(KEY), getHomeChatDraft('local|600::local')]).toEqual(['early and more', ''])
+  })
+
+  it('sent: gone, also when its chat was left before the answer came', async () => {
+    let answer!: () => void
+    const sent = h.post.getMockImplementation()!
+    h.post.mockImplementation(async (s, route, b) => {
+      if (route === 'home-chat/send') await new Promise<void>((done) => (answer = done))
+      return sent(s, route, b)
+    })
+    await open()
+    await typeIn('on its way')
+    await act(async () => void fireEvent.keyDown(box(), { key: 'Enter' }))
+    cleanup()
+    expect(getHomeChatDraft(KEY)).toBe('on its way')
+    await act(async () => answer())
+    await waitFor(() => expect(getHomeChatDraft(KEY)).toBe(''))
+  })
+
+  /** The next message waits for its answer. */
+  function slowSend(): () => Promise<void> {
+    let answer!: () => void
+    const sent = h.post.getMockImplementation()!
+    h.post.mockImplementation(async (s, route, b) => {
+      if (route === 'home-chat/send') await new Promise<void>((done) => (answer = done))
+      return sent(s, route, b)
+    })
+    return () => act(async () => answer())
+  }
+
+  it('typed before the conversation was known and sent as it was: gone from both places', async () => {
+    setHomeChatDraft('local|600::local', 'early')
+    const answer = slowSend()
+    await open()
+    expect(box().value).toBe('early')
+    await act(async () => void fireEvent.keyDown(box(), { key: 'Enter' }))
+    cleanup()
+    await answer()
+    await waitFor(() => expect(getHomeChatDraft(KEY, 'local|600::local')).toBe(''))
+  })
+
+  it('an answer for one chat leaves the same words in another one’s box', async () => {
+    const answer = slowSend()
+    const view = render(<HomeChatView target={CHANNEL} />)
+    await screen.findByText('mine')
+    await typeIn('ok')
+    await act(async () => void fireEvent.keyDown(box(), { key: 'Enter' }))
+    view.rerender(<HomeChatView target={{ ...CHANNEL, conv: '700', address: '700::local' }} />)
+    await typeIn('ok')
+    await answer()
+    expect(box().value).toBe('ok')
+    expect([getHomeChatDraft(KEY), getHomeChatDraft('local|700')]).toEqual(['', 'ok'])
   })
 })
 

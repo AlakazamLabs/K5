@@ -65,6 +65,7 @@ import {
   useProjectGroupsStore,
 } from '@/stores/project-groups'
 import { activeHostKey, useConnectHostStore } from '@/stores/connect-host'
+import { holdSignIn } from '@/lib/hold-sign-in'
 import { useSettingsStore } from '@/stores/settings'
 import { useToastStore } from '@/stores/toast'
 import { usePageViewStore } from '@/stores/page-view'
@@ -2129,24 +2130,26 @@ function NewProjectDialog({
 
 // ── The settings surface (master-detail) ─────────────────────────────────
 
-/** Last Workspace Resources answer per (host, project) — a revisit paints
- *  its list at once instead of "Loading…" (0.46.1). */
+/** Last Workspace Resources answer per (host, sign-in, project) — a revisit
+ *  paints its list at once instead of "Loading…" (0.46.1). */
 const docsCache = new Map<string, ProjectGroupHtmlDoc[]>()
 
 function docsKey(groupId: string): string {
-  return `${activeHostKey(useConnectHostStore.getState().activeHost)}:${groupId}`
+  const { activeHost, sessionEpoch } = useConnectHostStore.getState()
+  return `${activeHostKey(activeHost)}:${sessionEpoch}:${groupId}`
 }
 
 /** Fields with an optimistic edit in flight, per project: they win over
  *  any show answer that lands meanwhile, so a refetch can't snap them
- *  back. `seq` lets a newer edit of the same field outlive an older one. */
-type PendingEdits = Map<string, Map<string, { value: unknown; seq: number }>>
+ *  back. `seq` lets a newer edit of the same field outlive an older one;
+ *  `still`: it counts in the sign-in it was made in. */
+type PendingEdits = Map<string, Map<string, { value: unknown; seq: number; still: () => boolean }>>
 
 function withPending(show: ProjectGroupShow, pending: PendingEdits): ProjectGroupShow {
   const fields = pending.get(show.id)
   if (!fields || fields.size === 0) return show
   const out: Record<string, unknown> = { ...show }
-  for (const [k, v] of fields) out[k] = v.value
+  for (const [k, v] of fields) if (v.still()) out[k] = v.value
   return out as unknown as ProjectGroupShow
 }
 
@@ -2172,17 +2175,21 @@ export function useProjectSettingsData(selectedId: string | null): {
   reload: () => void
   reloadDocs: () => void
 } {
+  // Another sign-in reads the role, the page and its documents anew.
+  const signIn = useConnectHostStore((s) => s.sessionEpoch)
+
   // The signed-in person's role on this server (owner token → owner).
   const [role, setRole] = useState<ProjectRole | null>(null)
   useEffect(() => {
     let cancelled = false
+    const still = holdSignIn()
     void fetchViewerRole().then((r) => {
-      if (!cancelled) setRole(r)
+      if (!cancelled && still()) setRole(r)
     })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [signIn])
 
   // This project's structural revision: a chat line or another
   // project's change never refetches the panel.
@@ -2199,6 +2206,15 @@ export function useProjectSettingsData(selectedId: string | null): {
     docs: ProjectGroupHtmlDoc[] | null
     error: string | null
   } | null>(null)
+  // Drawn for another sign-in: nothing of the one before, not even once.
+  const [drawnFor, setDrawnFor] = useState(signIn)
+  if (drawnFor !== signIn) {
+    setDrawnFor(signIn)
+    setRole(null)
+    setDetail((selectedId && getCachedShow(selectedId)) || null)
+    setDetailError(null)
+    setDocsState(null)
+  }
   const [reloadNonce, setReloadNonce] = useState(0)
   const [docsNonce, setDocsNonce] = useState(0)
 
@@ -2213,15 +2229,16 @@ export function useProjectSettingsData(selectedId: string | null): {
       return
     }
     let cancelled = false
+    const still = holdSignIn()
     fetchProjectGroupShow(primaryScope(), selectedId)
       .then((data) => {
-        if (cancelled) return
+        if (cancelled || !still()) return
         setCachedShow(data)
         setDetail(withPending(data, pendingRef.current))
         setDetailError(null)
       })
       .catch((e) => {
-        if (cancelled) return
+        if (cancelled || !still()) return
         setDetailError({ id: selectedId, message: errorMessage(e) })
       })
     const row = useProjectGroupsStore.getState().groups?.find((g) => g.id === selectedId)
@@ -2229,7 +2246,7 @@ export function useProjectSettingsData(selectedId: string | null): {
     return () => {
       cancelled = true
     }
-  }, [selectedId, revision, reloadNonce])
+  }, [selectedId, revision, reloadNonce, signIn])
 
   // Workspace Resources, fetched in parallel with show (not after the
   // panel mounts) and on resource changes. Same project revision key.
@@ -2237,14 +2254,15 @@ export function useProjectSettingsData(selectedId: string | null): {
     if (selectedId === null) return
     let cancelled = false
     const load = (): void => {
+      const still = holdSignIn()
       fetchProjectGroupResources(primaryScope(), selectedId)
         .then((d) => {
-          if (cancelled) return
+          if (cancelled || !still()) return
           docsCache.set(docsKey(selectedId), d)
           setDocsState({ id: selectedId, docs: d, error: null })
         })
         .catch((e) => {
-          if (cancelled) return
+          if (cancelled || !still()) return
           setDocsState({
             id: selectedId,
             docs: docsCache.get(docsKey(selectedId)) ?? null,
@@ -2258,7 +2276,7 @@ export function useProjectSettingsData(selectedId: string | null): {
       cancelled = true
       off()
     }
-  }, [selectedId, revision, reloadNonce, docsNonce])
+  }, [selectedId, revision, reloadNonce, docsNonce, signIn])
 
   // What the panel shows: the selected project's show view; else its
   // cached one (painted at once, revalidating); else the PREVIOUS
@@ -2293,6 +2311,7 @@ export function useProjectSettingsData(selectedId: string | null): {
       patch: Partial<ProjectGroup>,
       run: () => Promise<ProjectGroup | void>,
     ): Promise<void> => {
+      const still = holdSignIn()
       const seq = ++editSeq.current
       const keys = Object.keys(patch) as Array<keyof ProjectGroup>
       const base = shownRef.current?.id === groupId ? shownRef.current : getCachedShow(groupId)
@@ -2303,11 +2322,12 @@ export function useProjectSettingsData(selectedId: string | null): {
         fields = new Map()
         pendingRef.current.set(groupId, fields)
       }
-      for (const k of keys) fields.set(k, { value: patch[k], seq })
+      for (const k of keys) fields.set(k, { value: patch[k], seq, still })
       const pending = fields
 
       const apply = (p: Partial<ProjectGroup>): void => {
-        if (Object.keys(p).length === 0) return
+        // An edit belongs to the sign-in it was made in.
+        if (Object.keys(p).length === 0 || !still()) return
         setDetail((d) => (d && d.id === groupId ? { ...d, ...p } : d))
         const cached = getCachedShow(groupId)
         if (cached) setCachedShow({ ...cached, ...p })

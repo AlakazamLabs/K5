@@ -11,7 +11,7 @@ vi.mock('@/kessel/daemon-ws', () => ({
   getDaemonWs: vi.fn(async () => ({ token: 'tok', port: 1 })),
   daemonHttpBase: () => 'http://daemon.test',
 }))
-vi.mock('@/kessel/server-scope', () => ({ primaryScope: () => 'local' }))
+vi.mock('@/kessel/server-scope', () => ({ primaryScope: () => ({ id: 'local', isPrimary: true, isRemote: false, hostKey: 'local', connectionKey: 'local', connectHost: () => null }) }))
 
 // DN12e: capture the `domains_changed` subscription so a test can fire it.
 const domainsChangedHandlers = new Set<(e: unknown) => void>()

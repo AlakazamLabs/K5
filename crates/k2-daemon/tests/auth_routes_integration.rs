@@ -1765,8 +1765,8 @@ async fn update_status_unknown_job_is_404_for_owner() {
 // Group — Hosted web cookie auth transport (PRD §2.3 / §9.2, phase 2a)
 //
 // 1. login with web flag → Set-Cookie: k2_session=…
-// 2. Cookie-only + X-K2-Client → gated route (whoami) succeeds
-// 3. Cookie-only POST without CSRF header → 403
+// 2. The cookie alone signs nobody in
+// 3. A sign-out by the cookie without the CSRF header → 403
 // 4. Query token still works without cookie
 // 5. Secure omitted on plain HTTP; present with X-Forwarded-Proto: https
 // 6. Logout clears cookie + revokes session
@@ -1870,48 +1870,19 @@ async fn web_login_via_header_sets_cookie_and_secure_with_forwarded_proto() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cookie_only_whoami_succeeds_with_web_client_header() {
+async fn the_cookie_alone_is_nobody_for_whoami() {
     let _g = lock();
     with_temp_home(|| {
         let session = seed_user_session("cookiewho", "password123", Role::Member);
         let d = futures_block(test_harness::start(OWNER_TOKEN));
-
-        // Cookie only + X-K2-Client on GET whoami (CSRF not required on GET).
-        let r = http_with_headers(
-            d.port,
-            "GET",
-            "/cli/auth/whoami",
-            None,
-            &[
-                &format!("Cookie: k2_session={session}"),
-                "X-K2-Client: web",
-            ],
-        );
-        assert_eq!(
-            r.status, 200,
-            "cookie-only whoami must 200; body={}",
-            r.body
-        );
-        assert!(
-            r.body.contains("cookiewho"),
-            "whoami should report the connect-user; body={}",
-            r.body
-        );
-
-        // Cookie only WITHOUT web header on GET still works (CSRF is
-        // mutating-only). Confirms cookie is accepted as an auth source.
-        let r2 = http_with_headers(
-            d.port,
-            "GET",
-            "/cli/auth/whoami",
-            None,
-            &[&format!("Cookie: k2_session={session}")],
-        );
-        assert_eq!(
-            r2.status, 200,
-            "cookie-only GET whoami without X-K2-Client still 200; body={}",
-            r2.body
-        );
+        let bare = http(d.port, "GET", "/cli/auth/whoami", None);
+        assert_ne!(bare.status, 200, "{}", bare.body);
+        let cookie = format!("Cookie: k2_session={session}");
+        for headers in [vec![cookie.as_str(), "X-K2-Client: web"], vec![cookie.as_str()]] {
+            let r = http_with_headers(d.port, "GET", "/cli/auth/whoami", None, &headers);
+            assert_eq!((r.status, &r.body), (bare.status, &bare.body), "{headers:?}");
+        }
+        assert_eq!(connect_users::validate_session(&session), Some("cookiewho".to_string()), "the session itself is live");
     });
 }
 

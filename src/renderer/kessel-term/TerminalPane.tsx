@@ -58,6 +58,8 @@ import {
   type FrameCoalescer,
 } from './frameCoalescer'
 import { getDaemonWs, invalidateDaemonWs, daemonHttpBase, daemonWsBase, type DaemonWsAvailable } from '../kessel/daemon-ws'
+import { begunBy, isLoginChanged } from '@/lib/begun-by'
+import { notStarted } from './notStarted'
 import { logRemotePath } from '@/lib/remote-path-log'
 import { usePageLive } from '@/contexts/TabVisibilityContext'
 import { dialGridWsWithRetry, keepsGridDial, type GridDial } from './gridDialRetry'
@@ -363,7 +365,7 @@ type Phase =
   // re-running the spawn POST (spawn lifecycle is a separate effect now).
   | { kind: 'parked'; sessionId: string }
   | { kind: 'exited'; sessionId: string; exitCode: number | null }
-  | { kind: 'error'; message: string; startAgain?: StartAgain | null }
+  | { kind: 'error'; message: string; startAgain?: StartAgain | null; notStarted?: true }
 
 // 0.37.9 — Fallback shadow textarea style for the brief window
 // before snapshot/cellMetrics are available. Off-screen-far-left
@@ -1240,6 +1242,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     // never matches a daemon-spawned session → /cli/sessions/v2/spawn
     // creates a duplicate PTY instead of attaching. See PRD.
     const agentName = attachAgentName ?? `tab-${terminalId}`
+    // Started under the login that opened it, on every try, or not at all.
+    const by = begunBy(room.scope)
 
     async function boot() {
       perfLog('mount', spawnedAt
@@ -1368,6 +1372,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       }
       let spawn: SpawnResponse | null = null
       let attempt = 0
+      // The start itself may have reached the server.
+      let spawnLeft = false
       while (true) {
         if (cancelled) return
         attempt += 1
@@ -1375,23 +1381,26 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         try {
           if (!creds) {
             perfLog('creds_start', { attempt: String(attempt) })
-            creds = await getDaemonWs(room.scope)
+            creds = await by.run(getDaemonWs)
             perfLog('creds_end', { elapsed_ms: (performance.now() - __t_attempt).toFixed(1) })
           }
           perfLog('spawn_fetch_start', { attempt: String(attempt) })
           const __t_spawn_fetch = performance.now()
-          // Desktop: ?token=. Hosted web: cookie + X-K2-Client (no query token).
-          const spawnRes = await fetch(
+          // ?token=, and X-K2-Client on hosted web.
+          const key = creds
+          // Its answer comes to this login or to nobody.
+          spawnLeft = true
+          const spawnRes = await by.run(() => fetch(
             withCliTokenQuery(
-              `${daemonHttpBase(creds)}/cli/sessions/v2/spawn`,
-              creds.token,
+              `${daemonHttpBase(key)}/cli/sessions/v2/spawn`,
+              key.token,
             ),
             withDaemonFetch({
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(spawnBody),
             }),
-          )
+          ))
           if (spawnRes.status >= 500) {
             // Daemon answered but failed — likely mid-init right
             // after restart. Retryable.
@@ -1501,12 +1510,17 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
           // until the deadline.
           invalidateDaemonWs()
           creds = null
+          if (by.other()) {
+            if (!cancelled) setPhase({ kind: 'error', message: notStarted(e, spawnLeft, room.scope.label), notStarted: true })
+            return
+          }
           const elapsedTotalMs = performance.now() - __t_boot_start
           if (elapsedTotalMs > BOOT_DEADLINE_MS) {
             if (!cancelled) {
               setPhase({
                 kind: 'error',
-                message: `spawn failed after ${Math.round(elapsedTotalMs / 1000)}s: ${String(e)}`,
+                ...(isLoginChanged(e) ? { notStarted: true as const } : {}),
+                message: isLoginChanged(e) ? notStarted(e, spawnLeft, room.scope.label) : `spawn failed after ${Math.round(elapsedTotalMs / 1000)}s: ${String(e)}`,
               })
             }
             return
@@ -5377,7 +5391,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
 
   // ── Render ────────────────────────────────────────────────────
   const startAgain = (again: StartAgain): void => { startAgainRef.current = again; setReconnectAttempt((n) => n + 1) }
-  const errorBox = phase.kind === 'error' ? <TerminalErrorBox message={phase.message} again={phase.startAgain} onStartAgain={startAgain} /> : null
+  const errorBox = phase.kind === 'error' ? <TerminalErrorBox message={phase.message} again={phase.startAgain} onStartAgain={startAgain} onRetry={phase.notStarted ? () => setReconnectAttempt((n) => n + 1) : undefined} /> : null
   // A failed spawn or attach is the terminal's, not the Thread's (it posts
   // through the daemon; the session runs headless): see terminalPaneStates.
   const overlayOnScreen = sessionChrome != null && (showThreadOverlay || showChatterOverlay)

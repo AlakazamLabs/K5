@@ -110,7 +110,7 @@ pub(crate) fn credential_earns_full(tok: &str, owner_token: &str) -> bool {
 }
 
 /// Pick the view for one `/boot-status` (or `/ping`) request. `token` is
-/// the already-folded effective credential (Bearer > `?token=` > cookie,
+/// the already-folded effective credential (Bearer > `?token=` > an App's cookie,
 /// `routes::http::effective_auth_query`). Loopback (after
 /// `reclassify_proxied`) is always full; elsewhere a valid credential is
 /// full, and no / a bad credential gets the configured public view. Never
@@ -1759,7 +1759,7 @@ pub fn features() -> Vec<&'static str> {
 }
 
 /// PRD boot-status-ghost: `/boot-status` answers `view` (public | compat |
-/// full) and `protocolMin`, reads a token (Bearer, `?token=`, cookie) for
+/// full) and `protocolMin`, reads a token (Bearer, `?token=`) for
 /// the full body, and accepts `scope: "status"` keys. A client that sent a
 /// token and sees this key with `view != "full"` knows its token was not
 /// accepted (stale session), not that the daemon is old.

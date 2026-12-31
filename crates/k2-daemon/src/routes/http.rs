@@ -83,18 +83,17 @@ pub(crate) fn repeated_key_body(key: &str) -> String {
 
 // `extract_bearer` lives in `k2_daemon_ctx::http` and is re-exported above.
 
-// ── Hosted web client cookie auth (PRD hosted-web-client §2.3 / §9.2) ──
+// ── A request's credential, and the web client's cookie ────────────────
 //
-// Browser-safe third credential source alongside `?token=` and Bearer.
-// Preference order (first non-empty wins):
-//   1. Authorization: Bearer <token>
-//   2. ?token=<token>          (CLI / desktop — stays primary for non-browser)
-//   3. Cookie: k2_session=…    (web SPA only; never the owner daemon token)
+// `Authorization: Bearer <token>`, else `?token=<token>`. The hosted web
+// client names its session that way too. Its cookie `k2_session` signs
+// nobody in: only a sign-out may take a session from it
+// (`super::session_cookie`). On an App's address the App's own session
+// cookie is a third source, and a request signed in by it alone needs
+// `X-K2-Client: web` (or `X-K2-CSRF: web`) to change anything.
 //
-// Cookie value is the raw connect-users session token (same store as login).
-// CSRF: when the request authenticates ONLY via cookie, mutating methods
-// under /cli/* require `X-K2-Client: web` (or `X-K2-CSRF: web`). WebSocket
-// upgrades are GET and are exempt. Secure (and the `__Host-` name) is set
+// The cookie's value is the raw connect-users session token (same store as
+// login), never the owner token. Secure (and the `__Host-` name) is set
 // only when the request is https by `forwarded::Facts::secure` — omitted
 // for local HTTP Caddy (http://127.0.0.1) so laptop dev can set the cookie.
 
@@ -109,8 +108,8 @@ pub(crate) fn repeated_key_body(key: &str) -> String {
 // Reading: the `__Host-` name first; the plain name only when the request
 // has no `__Host-` one. The plain name stays accepted on https for the
 // cookies set before 0.47.0, while [`legacy_names_open`] says so.
-// Either name is a cookie credential: the same CSRF and Origin gates run on
-// it (`cookie_only`), so an old name is accepted only behind the same rules.
+// The same CSRF and Origin gates run on either name, so an old name is
+// accepted only behind the same rules.
 
 /// Connect-user web session cookie over https. Value is the raw session
 /// token from `connect_users::create_session`, never the owner daemon token.
@@ -195,7 +194,7 @@ pub(crate) const HINT_WEB_CLIENT_DISABLED: &str =
 
 /// First `Host:` header value (trim; may include port).
 pub(crate) fn extract_host(headers_blob: &str) -> Option<&str> {
-    for line in headers_blob.lines() {
+    for line in request_head(headers_blob).lines() {
         let Some(colon) = line.find(':') else { continue };
         let (name, rest) = line.split_at(colon);
         if name.eq_ignore_ascii_case("host") {
@@ -333,8 +332,8 @@ pub(crate) fn is_web_client_request(headers_blob: &str) -> bool {
 /// effective token (`Authorization: Bearer` or `?token=`, already folded
 /// into `query` by [`effective_auth_query`]) must validate as a device
 /// session, which only a redeemed pairing code mints. A cookie-borne
-/// credential never passes (`cookie_only`): that is the browser session
-/// the wall exists to stop. A forged `X-K2-Client` with no device session,
+/// credential never passes (`cookie_only`): that is a browser, which the
+/// wall exists to stop. A forged `X-K2-Client` with no device session,
 /// or with a password login's ordinary session, is refused as before.
 pub(crate) fn device_session_passes_web_wall(query: &str, cookie_only: bool) -> bool {
     if cookie_only {
@@ -555,6 +554,12 @@ pub(crate) fn all_session_cookie_values(headers_blob: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The App session cookie's values, under either name.
+pub(crate) fn app_cookie_values(headers_blob: &str) -> Vec<&str> {
+    let head = request_head(headers_blob);
+    [SKIN_SESSION_COOKIE_NAME, PLAIN_SKIN_SESSION_COOKIE_NAME].iter().filter_map(|n| extract_cookie(head, n)).collect()
+}
+
 /// True when `X-K2-Client: web` or `X-K2-CSRF: web` is present (case-
 /// insensitive header name; value compared case-insensitively after trim).
 pub(crate) fn has_web_client_header(headers_blob: &str) -> bool {
@@ -654,7 +659,9 @@ fn clear_lines(host_name: &str, plain_name: &str, same_site: &str, secure: bool)
 
 /// Resolve the effective request credential and whether it is cookie-only.
 ///
-/// Preference: Bearer → `?token=` → `k2_session` cookie. Returns
+/// Preference: Bearer → `?token=` → on an App's address the App's session
+/// cookie. This server's own cookie is no credential, on any route
+/// (`super::session_cookie`). Returns
 /// `(effective_query, cookie_only)` where `effective_query` always carries
 /// `token=<winner>` when any source presented a non-empty credential so
 /// existing [`token_ok`] / [`extract_token`] call sites keep working
@@ -674,14 +681,12 @@ pub(crate) fn effective_auth_query(query: &str, headers_blob: &str, secure: bool
     }
     let bearer = extract_bearer(headers_blob).filter(|s| !s.is_empty());
     let qtok = extract_token(query).filter(|s| !s.is_empty());
-    // L7: Skin Host folds the App session cookie and ignores the Connect
-    // one; an operator Host folds the Connect cookie and ignores the App
-    // one. Either by its `__Host-` name first (`read_session_cookie`).
-    let cookie = if host_is_skin_cookie_class(headers_blob) {
-        extract_skin_session_cookie(headers_blob, secure).filter(|s| !s.is_empty())
-    } else {
-        extract_session_cookie(headers_blob, secure).filter(|s| !s.is_empty())
-    };
+    // L7: only an App's address has a cookie that signs in, and only the
+    // App's own; by its `__Host-` name first (`read_session_cookie`).
+    let cookie = host_is_skin_cookie_class(headers_blob)
+        .then(|| extract_skin_session_cookie(headers_blob, secure))
+        .flatten()
+        .filter(|s| !s.is_empty());
 
     let cookie_only = cookie.is_some() && bearer.is_none() && qtok.is_none();
 
@@ -781,9 +786,10 @@ pub(crate) fn cookie_csrf_gate(
 // (or, with none, `Sec-Fetch-Site`), which the browser sets. SameSite and
 // the `X-K2-Client` header play no part in this decision.
 //
-// The gate runs on EVERY cookie-only request — every method, GET and
-// WebSocket upgrades included — once, at the dispatcher chokepoint, before
-// any route or handler runs.
+// The gate runs on EVERY request an App's cookie alone signs in — every
+// method, GET and WebSocket upgrades included — once, at the dispatcher
+// chokepoint, before any route or handler runs; and on a sign-out that takes
+// its session from this server's own cookie (`super::session_cookie`).
 //
 // Allowed origins for a cookie-only request (exact scheme + host + port):
 //
@@ -949,6 +955,12 @@ pub(crate) fn own_edge_authority(bare_host: &str, own_label: Option<&str>) -> Op
         return super::dispatcher::app_web_root_location(label).map(|_| format!("{label}.app.{zone}"));
     }
     None
+}
+
+/// This box's own tunnel label, for [`cookie_origin_gate`]'s rule 2.
+pub(crate) fn own_label() -> Option<String> {
+    let label = k2_core::tunnel::config::load().ok()?.subdomain.trim().to_ascii_lowercase();
+    (!label.is_empty()).then_some(label)
 }
 
 /// Origin gate for cookie-only credentials (0.44.4). Runs on EVERY
@@ -2672,7 +2684,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_auth_query_prefers_bearer_then_query_then_cookie() {
+    fn effective_auth_query_prefers_bearer_then_query_and_never_this_server_s_cookie() {
         // Bearer wins over query + cookie.
         let (q, cookie_only) = effective_auth_query(
             "token=QVAL&foo=1",
@@ -2691,23 +2703,23 @@ mod tests {
         assert_eq!(q, "token=QVAL");
         assert!(!cookie_only);
 
-        // Cookie alone → inject token= + cookie_only.
+        // The cookie alone: no credential.
         let (q, cookie_only) = effective_auth_query(
             "foo=1",
             "GET / HTTP/1.1\r\nCookie: k2_session=CVAL\r\n",
             true,
         );
-        assert_eq!(q, "token=CVAL&foo=1");
-        assert!(cookie_only);
+        assert_eq!(q, "foo=1");
+        assert!(!cookie_only);
 
-        // The `__Host-` cookie wins over a plain-named one beside it.
+        // Under either name.
         let (q, cookie_only) = effective_auth_query(
             "",
             "GET / HTTP/1.1\r\nCookie: k2_session=OLD; __Host-k2_session=MINE\r\n",
             true,
         );
-        assert_eq!(q, "token=MINE");
-        assert!(cookie_only);
+        assert_eq!(q, "");
+        assert!(!cookie_only);
 
         // Nothing → empty query, not cookie_only.
         let (q, cookie_only) = effective_auth_query("", "GET / HTTP/1.1\r\nHost: x\r\n", true);
@@ -3152,11 +3164,11 @@ mod tests {
         assert_eq!(q, "");
         assert!(!cookie_only);
 
-        // Operator Host folds Connect, ignores skin cookie.
+        // This server's own address: neither cookie counts.
         let op = "GET /cli/thread HTTP/1.1\r\nHost: rosita.k2.dev\r\nCookie: k2_skin_session=k2skn_abc; k2_session=connecttok\r\n";
         let (q, cookie_only) = effective_auth_query("", op, true);
-        assert_eq!(q, "token=connecttok");
-        assert!(cookie_only);
+        assert_eq!(q, "");
+        assert!(!cookie_only);
 
         let op_skin_only = "GET /cli/thread HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: k2_skin_session=k2skn_abc\r\n";
         let (q, cookie_only) = effective_auth_query("", op_skin_only, true);

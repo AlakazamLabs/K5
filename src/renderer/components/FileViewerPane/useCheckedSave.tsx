@@ -16,15 +16,13 @@
 
 import { Suspense, lazy, useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { ServerScope } from '@/kessel/server-scope'
-import { isHostSwitchedError } from '@/lib/daemon-cli'
+import { HostSwitchedError, isHostSwitchedError } from '@/lib/daemon-cli'
 import { copyPath, saveNoticeView, type SaveNotice, type SaveNoticeView } from '@/lib/editor/save-model/notices'
 import { failureReason, writeChecked } from '@/lib/editor/save-model/write'
 import { readFileText } from '@/lib/read-file-text'
 import { SAVE_CSS } from '@/components/Editor/saveCss'
-import { SaveNoticeBar } from '@/components/Editor/SaveNoticeBar'
-import { LIVE_SHELL_CSS } from '@/components/LiveView/shell/shellCss'
-import { useTabWidth } from '@/components/LiveView/shell/useLiveShell'
 import { PRODUCT_NAME } from '@/lib/brand'
+import { ViewerSaveBar } from './ViewerSaveBar'
 
 const CompareView = lazy(() => import('@/components/Editor/CompareView').then((m) => ({ default: m.CompareView })))
 
@@ -76,22 +74,6 @@ function noticeView(n: Notice, fileName: string): SaveNoticeView<Action> {
   }
 }
 
-/** Narrower than this the buttons go below the words, as in the editors. */
-const NARROW_BELOW = 900
-
-/** The editors' own save bar, over the usual viewer. */
-function ViewerSaveBar({ view, kind, onAction }: { view: SaveNoticeView<Action>; kind: string; onAction: (id: Action | 'dismiss') => void }): ReactNode {
-  const [outer, width] = useTabWidth(undefined)
-  return (
-    <div ref={outer} data-testid="file-viewer-save-notice" className="ed-tab flex-shrink-0">
-      <style>{LIVE_SHELL_CSS + SAVE_CSS}</style>
-      <div className="lv-shell" data-narrow={width < NARROW_BELOW ? '' : undefined}>
-        <SaveNoticeBar<Action> view={view} kind={kind} onAction={onAction} />
-      </div>
-    </div>
-  )
-}
-
 export interface CheckedSaveOptions {
   scope: ServerScope
   filePath: string
@@ -139,9 +121,12 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
   const [saving, setSaving] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
   const file = useRef<File | null>(null)
-  const connection = o.scope.connectionKey
-  if (!file.current || connection !== file.current.connection || (o.filePath !== file.current.path && o.filePath !== file.current.was))
-    file.current = { path: o.filePath, was: null, scope: o.scope, connection, base: null, written: false, failures: 0, queue: Promise.resolve() }
+  const { scope } = o
+  // One for as long as the file is open for the same person. The window going to
+  // another server changes nothing of it: nothing leaves then (`moved`), and it
+  // goes on when the window comes back.
+  if (!file.current || scope !== file.current.scope || (o.filePath !== file.current.path && o.filePath !== file.current.was))
+    file.current = { path: o.filePath, was: null, scope, connection: scope.connectionKey, base: null, written: false, failures: 0, queue: Promise.resolve() }
   if (o.filePath === file.current.path) file.current.was = null
   // With nothing unsaved, an edit begins from what the editor shows now.
   const dirty = o.editedContent !== null && o.editedContent !== o.content
@@ -154,7 +139,7 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
   useEffect(() => {
     setNotice(null)
     setSaving(false)
-  }, [o.filePath, connection])
+  }, [o.filePath, scope])
 
   /** `over`: write over this version (Save it again, Replace their save). */
   const save = useCallback((given?: string, over?: Base): Promise<unknown> => {
@@ -167,7 +152,8 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
     const gone = asked.knownDeleted()
     let failure: unknown = null
     const write = async (): Promise<void> => {
-      if (moved(f) || (shown() && live.current.locked())) return
+      if (moved(f)) return void (failure = new HostSwitchedError(f.connection, f.scope.connectionKey))
+      if (shown() && live.current.locked()) return
       if (over === undefined && text === (f.base ?? '')) return
       if (shown()) setSaving(true)
       try {
@@ -191,8 +177,8 @@ export function useCheckedSave(o: CheckedSaveOptions): CheckedSave {
         live.current.setEditedContent((was) => (was === text ? null : was))
         setNotice(null)
       } catch (err) {
-        if (isHostSwitchedError(err)) return
         failure = err
+        if (isHostSwitchedError(err)) return
         console.error('[file-viewer] Save failed:', err)
         f.failures++
         if (shown()) setNotice({ kind: 'failed', reason: failureReason(err), second: f.failures > 1 })

@@ -386,7 +386,7 @@ describe('the Thread\'s message box (Zen look)', () => {
     const unnamed = item('failed')
     rerender(<ThreadItemRow item={{ ...unnamed, pending: { clientMsgId: 'abc', state: 'failed', unnamed: true }, doc: { ...unnamed.doc, body: '…' } }} />)
     const quiet = document.querySelector('[data-zen-message="pending:abc"]') as HTMLElement
-    expect(quiet.querySelector('[data-zen-message-meta]')?.textContent).toBe('Not sent')
+    expect(quiet.querySelector('[data-zen-message-meta]')?.textContent ?? '').toBe('')
     expect(quiet.querySelector('[data-thread-pending-actions]')).toBeNull()
     expect(quiet.querySelector('button')).toBeNull()
   })

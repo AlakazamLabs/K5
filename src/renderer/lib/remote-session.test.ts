@@ -32,6 +32,8 @@ vi.stubGlobal('localStorage', {
 
 // ── Mock the Tauri invoke bridge: fake keychain + hosts file ─────────────
 const fakeKeychain = new Map<string, string>()
+/** Writing this secret takes until `until` is done. */
+let slowWrite: { secret: string; until: Promise<void> } | null = null
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn(async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
@@ -40,6 +42,7 @@ vi.mock('@tauri-apps/api/core', () => ({
       case 'connect_hosts_write':
         return undefined
       case 'k2_secret_set':
+        if (slowWrite !== null && slowWrite.secret === args!.secret) await slowWrite.until
         fakeKeychain.set(`${args!.service}:${args!.account}`, args!.secret as string)
         return undefined
       case 'k2_secret_get':
@@ -65,16 +68,16 @@ import {
   useConnectHostStore,
   __resetConnectHostStoreForTests,
   K2_CONNECT_PASSWORD_KEYCHAIN_SERVICE,
-  type ConnectHost,
+  type ConnectHost
 } from '@/stores/connect-host'
 import { BRAND_ID } from '@/lib/brand'
 
 function makeHost(overrides?: Partial<ConnectHost>): ConnectHost {
   return {
-    id: 'rpm',
-    label: 'RPM box',
-    hostname: 'rpm.k2.dev',
-    username: 'rosita',
+    id: 'example',
+    label: 'Example box',
+    hostname: 'example.k2.dev',
+    username: 'oona',
     port: 443,
     secure: true,
     token: 'stale-tok',
@@ -108,6 +111,7 @@ function seedPassword(hostId: string, pw: string): void {
 beforeEach(() => {
   mem.clear()
   fakeKeychain.clear()
+  slowWrite = null
   __resetConnectHostStoreForTests()
   __resetRemoteSessionForTests()
   vi.unstubAllGlobals()
@@ -161,24 +165,24 @@ describe('reviveRemoteSession — dead session + remembered password', () => {
   it('whoami dead → login → fresh token committed to host list AND activeHost → revived', async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'hunter2')
+    seedPassword('example', 'hunter2')
 
     const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.includes('/cli/auth/whoami')) return fakeRes(403, { error: 'Invalid or missing auth token' })
       if (url.includes('/cli/auth/login')) {
-        return fakeRes(200, { token: 'fresh-tok', username: 'rosita', expiresAt: '2026-08-01T00:00:00+00:00' })
+        return fakeRes(200, { token: 'fresh-tok', username: 'oona', expiresAt: '2026-08-01T00:00:00+00:00' })
       }
       throw new Error(`unexpected fetch: ${url}`)
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('revived')
+    await expect(reviveRemoteSession('example')).resolves.toBe('revived')
 
     // Fresh token visible to every getDaemonWs() consumer: activeHost swapped
     // synchronously + host list updated.
     const s = useConnectHostStore.getState()
     expect((s.activeHost as ConnectHost).token).toBe('fresh-tok')
-    expect(s.hosts.find((h) => h.id === 'rpm')?.token).toBe('fresh-tok')
+    expect(s.hosts.find((h) => h.id === 'example')?.token).toBe('fresh-tok')
     // No sign-in raised — the revival was silent.
     expect(s.pendingSignIn).toBeNull()
 
@@ -187,25 +191,25 @@ describe('reviveRemoteSession — dead session + remembered password', () => {
     // a hosted apex host signs in through `<label>.app.k2.dev`; the whoami
     // probe stayed on the host's own origin.
     const loginCall = fetchMock.mock.calls.find(([u]) => (u as string).includes('/cli/auth/login'))!
-    expect(loginCall[0]).toBe('https://rpm.app.k2.dev/cli/auth/login')
+    expect(loginCall[0]).toBe('https://example.app.k2.dev/cli/auth/login')
     const whoamiCall = fetchMock.mock.calls.find(([u]) => (u as string).includes('/cli/auth/whoami'))!
-    expect(whoamiCall[0]).toBe('https://rpm.k2.dev/cli/auth/whoami?token=stale-tok')
+    expect(whoamiCall[0]).toBe('https://example.k2.dev/cli/auth/whoami?token=stale-tok')
     const init = loginCall[1] as RequestInit
-    expect(JSON.parse(init.body as string)).toEqual({ username: 'rosita', password: 'hunter2', app: BRAND_ID })
+    expect(JSON.parse(init.body as string)).toEqual({ username: 'oona', password: 'hunter2', app: BRAND_ID })
   })
 
   it('whoami alive → still-valid, no login attempt, token untouched', async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'hunter2')
+    seedPassword('example', 'hunter2')
 
     const fetchMock = vi.fn(async (url: string) => {
-      if (url.includes('/cli/auth/whoami')) return fakeRes(200, { username: 'rosita' })
+      if (url.includes('/cli/auth/whoami')) return fakeRes(200, { username: 'oona' })
       throw new Error(`unexpected fetch: ${url}`)
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('still-valid')
+    await expect(reviveRemoteSession('example')).resolves.toBe('still-valid')
     expect((useConnectHostStore.getState().activeHost as ConnectHost).token).toBe('stale-tok')
     expect(fetchMock.mock.calls.every(([u]) => (u as string).includes('whoami'))).toBe(true)
   })
@@ -213,10 +217,10 @@ describe('reviveRemoteSession — dead session + remembered password', () => {
   it('whoami blip (timeout/5xx) → unreachable, token untouched, no login', async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'hunter2')
+    seedPassword('example', 'hunter2')
     vi.stubGlobal('fetch', vi.fn(async () => fakeRes(502)))
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('unreachable')
+    await expect(reviveRemoteSession('example')).resolves.toBe('unreachable')
     expect((useConnectHostStore.getState().activeHost as ConnectHost).token).toBe('stale-tok')
   })
 
@@ -226,6 +230,17 @@ describe('reviveRemoteSession — dead session + remembered password', () => {
 })
 
 describe('reviveRemoteSession — the cases that need the user', () => {
+  it('signed out in the saved list only: the window’s session ends too', async () => {
+    const host = makeHost()
+    useConnectHostStore.setState({ activeHost: host, hosts: [host] })
+    useConnectHostStore.getState().dropSessionInMemory(host.id)
+    expect(await reviveRemoteSession(host.id, { force: true })).toBe('signin-required')
+    const { activeHost, pendingSignIn, recovery } = useConnectHostStore.getState()
+    expect(activeHost).toMatchObject({ token: '' })
+    expect(pendingSignIn).toMatchObject({ id: host.id })
+    expect(recovery).toEqual({ kind: 'signin-required' })
+  })
+
   it('dead session + NO remembered password → token dropped + sign-in raised', async () => {
     const host = makeHost({ remember: false })
     seedActive(host)
@@ -235,16 +250,16 @@ describe('reviveRemoteSession — the cases that need the user', () => {
       throw new Error(`unexpected fetch: ${url}`)
     }))
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('signin-required')
+    await expect(reviveRemoteSession('example')).resolves.toBe('signin-required')
     const s = useConnectHostStore.getState()
     expect((s.activeHost as ConnectHost).token).toBe('')
-    expect(s.pendingSignIn?.id).toBe('rpm')
+    expect(s.pendingSignIn?.id).toBe('example')
   })
 
   it('remembered password REJECTED (login 401) → signin-required, not an endless retry', async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'rotated-away')
+    seedPassword('example', 'rotated-away')
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes('/cli/auth/whoami')) return fakeRes(403, { error: 'Invalid or missing auth token' })
       if (url.includes('/cli/auth/login')) return fakeRes(401, { error: 'invalid username or password' })
@@ -252,10 +267,10 @@ describe('reviveRemoteSession — the cases that need the user', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('signin-required')
+    await expect(reviveRemoteSession('example')).resolves.toBe('signin-required')
     const s = useConnectHostStore.getState()
     expect((s.activeHost as ConnectHost).token).toBe('')
-    expect(s.pendingSignIn?.id).toBe('rpm')
+    expect(s.pendingSignIn?.id).toBe('example')
     // Exactly one login attempt — a rejected password is never re-fired here.
     expect(fetchMock.mock.calls.filter(([u]) => (u as string).includes('login')).length).toBe(1)
   })
@@ -268,7 +283,7 @@ describe('reviveRemoteSession — the cases that need the user', () => {
       throw new Error(`unexpected fetch: ${url}`)
     }))
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('signin-required')
+    await expect(reviveRemoteSession('example')).resolves.toBe('signin-required')
     expect((useConnectHostStore.getState().activeHost as ConnectHost).token).toBe('')
   })
 
@@ -280,11 +295,11 @@ describe('reviveRemoteSession — the cases that need the user', () => {
       throw new Error(`unexpected fetch: ${url}`)
     }))
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('signin-required')
+    await expect(reviveRemoteSession('example')).resolves.toBe('signin-required')
     const s = useConnectHostStore.getState()
     expect(s.activeHost).toBe('local')
     expect(s.pendingSignIn).toBeNull() // no overlay for a background tile
-    expect(s.hosts.find((h) => h.id === 'rpm')?.token).toBe('')
+    expect(s.hosts.find((h) => h.id === 'example')?.token).toBe('')
   })
 })
 
@@ -292,7 +307,7 @@ describe('reviveRemoteSession — the three-state recovery surface (active host)
   it("paints 'reauthenticating' while in flight and 'connected' on success", async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'hunter2')
+    seedPassword('example', 'hunter2')
 
     let releaseWhoami!: () => void
     const whoamiGate = new Promise<void>((r) => { releaseWhoami = r })
@@ -301,10 +316,10 @@ describe('reviveRemoteSession — the three-state recovery surface (active host)
         await whoamiGate
         return fakeRes(403, { error: 'Invalid or missing auth token' })
       }
-      return fakeRes(200, { token: 'fresh-tok', username: 'rosita', expiresAt: 'x' })
+      return fakeRes(200, { token: 'fresh-tok', username: 'oona', expiresAt: 'x' })
     }))
 
-    const p = reviveRemoteSession('rpm')
+    const p = reviveRemoteSession('example')
     // Mid-flight: state 2 of the owner contract.
     expect(useConnectHostStore.getState().recovery).toEqual({ kind: 'reauthenticating' })
     releaseWhoami()
@@ -321,7 +336,7 @@ describe('reviveRemoteSession — the three-state recovery surface (active host)
       throw new Error(`unexpected fetch: ${url}`)
     }))
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('signin-required')
+    await expect(reviveRemoteSession('example')).resolves.toBe('signin-required')
     expect(useConnectHostStore.getState().recovery).toEqual({ kind: 'signin-required' })
   })
 
@@ -333,7 +348,7 @@ describe('reviveRemoteSession — the three-state recovery surface (active host)
       throw new Error(`unexpected fetch: ${url}`)
     }))
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('signin-required')
+    await expect(reviveRemoteSession('example')).resolves.toBe('signin-required')
     expect(useConnectHostStore.getState().recovery).toEqual({ kind: 'connected' })
   })
 })
@@ -342,7 +357,7 @@ describe('reviveRemoteSession — single-flight + backoff', () => {
   it('concurrent callers share ONE whoami and ONE login', async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'hunter2')
+    seedPassword('example', 'hunter2')
 
     // Deferred whoami so both calls arrive while the first is in flight.
     let releaseWhoami!: () => void
@@ -353,14 +368,14 @@ describe('reviveRemoteSession — single-flight + backoff', () => {
         return fakeRes(403, { error: 'Invalid or missing auth token' })
       }
       if (url.includes('/cli/auth/login')) {
-        return fakeRes(200, { token: 'fresh-tok', username: 'rosita', expiresAt: 'x' })
+        return fakeRes(200, { token: 'fresh-tok', username: 'oona', expiresAt: 'x' })
       }
       throw new Error(`unexpected fetch: ${url}`)
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    const a = reviveRemoteSession('rpm')
-    const b = reviveRemoteSession('rpm')
+    const a = reviveRemoteSession('example')
+    const b = reviveRemoteSession('example')
     releaseWhoami()
     await expect(a).resolves.toBe('revived')
     await expect(b).resolves.toBe('revived')
@@ -374,45 +389,45 @@ describe('reviveRemoteSession — single-flight + backoff', () => {
   it('a failed attempt gates the next call (cooldown); force bypasses it', async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'hunter2')
+    seedPassword('example', 'hunter2')
     // Everything unreachable-shaped: whoami 502 → 'unreachable' failure.
     const fetchMock = vi.fn(async () => fakeRes(502))
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('unreachable')
+    await expect(reviveRemoteSession('example')).resolves.toBe('unreachable')
     const callsAfterFirst = fetchMock.mock.calls.length
 
     // Immediately again — inside the 1s window → cooldown, NO network.
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('cooldown')
+    await expect(reviveRemoteSession('example')).resolves.toBe('cooldown')
     expect(fetchMock.mock.calls.length).toBe(callsAfterFirst)
 
     // Forced (the user's explicit reconnect gesture) → probes again.
-    await expect(reviveRemoteSession('rpm', { force: true })).resolves.toBe('unreachable')
+    await expect(reviveRemoteSession('example', { force: true })).resolves.toBe('unreachable')
     expect(fetchMock.mock.calls.length).toBeGreaterThan(callsAfterFirst)
   })
 
   it('a success RESETS the failure backoff', async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'hunter2')
+    seedPassword('example', 'hunter2')
 
     // First attempt: unreachable (failure recorded).
     vi.stubGlobal('fetch', vi.fn(async () => fakeRes(502)))
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('unreachable')
+    await expect(reviveRemoteSession('example')).resolves.toBe('unreachable')
 
     // Forced success clears the failure count…
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       if (url.includes('/cli/auth/whoami')) return fakeRes(403, { error: 'Invalid or missing auth token' })
-      return fakeRes(200, { token: 'fresh-tok', username: 'rosita', expiresAt: 'x' })
+      return fakeRes(200, { token: 'fresh-tok', username: 'oona', expiresAt: 'x' })
     }))
-    await expect(reviveRemoteSession('rpm', { force: true })).resolves.toBe('revived')
+    await expect(reviveRemoteSession('example', { force: true })).resolves.toBe('revived')
 
     // …so the next unforced call is NOT in cooldown.
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      if (url.includes('/cli/auth/whoami')) return fakeRes(200, { username: 'rosita' })
+      if (url.includes('/cli/auth/whoami')) return fakeRes(200, { username: 'oona' })
       throw new Error(`unexpected fetch: ${url}`)
     }))
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('still-valid')
+    await expect(reviveRemoteSession('example')).resolves.toBe('still-valid')
   })
 })
 
@@ -420,7 +435,7 @@ describe('reviveRemoteSession — D3 404 is terminal, W4 temp password rotates (
   it('login 404 → signin-required (token dropped, RemoteSignIn raised); NOT a transient to backoff-loop on', async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'hunter2')
+    seedPassword('example', 'hunter2')
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes('/cli/auth/whoami')) return fakeRes(403, { error: 'Invalid or missing auth token' })
       if (url.includes('/cli/auth/login')) return fakeRes(404, { error: 'not_found' })
@@ -428,53 +443,53 @@ describe('reviveRemoteSession — D3 404 is terminal, W4 temp password rotates (
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('signin-required')
+    await expect(reviveRemoteSession('example')).resolves.toBe('signin-required')
     const s = useConnectHostStore.getState()
     expect((s.activeHost as ConnectHost).token).toBe('')
-    expect(s.pendingSignIn?.id).toBe('rpm')
+    expect(s.pendingSignIn?.id).toBe('example')
     expect(s.recovery.kind).toBe('signin-required')
     // Exactly one login attempt — no retry loop on the 404.
     expect(fetchMock.mock.calls.filter(([u]) => (u as string).includes('/cli/auth/login'))).toHaveLength(1)
     // The remembered password is kept (the user may still need it on the
     // sign-in form).
-    expect(fakeKeychain.get(`${K2_CONNECT_PASSWORD_KEYCHAIN_SERVICE}:rpm`)).toBe('hunter2')
+    expect(fakeKeychain.get(`${K2_CONNECT_PASSWORD_KEYCHAIN_SERVICE}:example`)).toBe('hunter2')
   })
 
   it('login mustChangePassword → signin-required on the ROTATION step; restricted token kept; not "revived"', async () => {
     const host = makeHost()
     seedActive(host)
-    seedPassword('rpm', 'temp-1')
+    seedPassword('example', 'temp-1')
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes('/cli/auth/whoami')) return fakeRes(403, { error: 'Invalid or missing auth token' })
       if (url.includes('/cli/auth/login')) {
-        return fakeRes(200, { token: 'restricted', username: 'rosita', expiresAt: 'x', mustChangePassword: true })
+        return fakeRes(200, { token: 'restricted', username: 'oona', expiresAt: 'x', mustChangePassword: true })
       }
       throw new Error(`unexpected fetch: ${url}`)
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('signin-required')
+    await expect(reviveRemoteSession('example')).resolves.toBe('signin-required')
     const s = useConnectHostStore.getState()
     expect(s.signInRotate).toBe(true)
-    expect(s.pendingSignIn?.id).toBe('rpm')
+    expect(s.pendingSignIn?.id).toBe('example')
     expect(s.pendingSignIn?.token).toBe('restricted')
     expect(s.signInActivate).toBe(true) // active host → completes with a switch
-    expect(s.hosts.find((h) => h.id === 'rpm')?.token).toBe('restricted')
+    expect(s.hosts.find((h) => h.id === 'example')?.token).toBe('restricted')
   })
 
   it('background (non-active) host with a temp password rotates WITHOUT activating', async () => {
     const host = makeHost()
     useConnectHostStore.getState().addHost(host) // saved, but 'local' stays active
-    seedPassword('rpm', 'temp-1')
+    seedPassword('example', 'temp-1')
     const fetchMock = vi.fn(async (url: string) => {
       if (url.includes('/cli/auth/whoami')) return fakeRes(403, { error: 'Invalid or missing auth token' })
       if (url.includes('/cli/auth/login')) {
-        return fakeRes(200, { token: 'restricted', username: 'rosita', expiresAt: 'x', mustChangePassword: true })
+        return fakeRes(200, { token: 'restricted', username: 'oona', expiresAt: 'x', mustChangePassword: true })
       }
       throw new Error(`unexpected fetch: ${url}`)
     })
     vi.stubGlobal('fetch', fetchMock)
-    await expect(reviveRemoteSession('rpm')).resolves.toBe('signin-required')
+    await expect(reviveRemoteSession('example')).resolves.toBe('signin-required')
     const s = useConnectHostStore.getState()
     expect(s.activeHost).toBe('local')
     expect(s.signInRotate).toBe(true)
@@ -486,7 +501,7 @@ describe('requirePasswordRotation (W2 route-back)', () => {
   it('active host → rotation step with the CURRENT token kept + recovery parked on signin-required', () => {
     const host = makeHost({ token: 'restricted' })
     seedActive(host)
-    requirePasswordRotation('rpm')
+    requirePasswordRotation('example')
     const s = useConnectHostStore.getState()
     expect(s.signInRotate).toBe(true)
     expect(s.pendingSignIn?.token).toBe('restricted')
@@ -497,7 +512,7 @@ describe('requirePasswordRotation (W2 route-back)', () => {
   it('no-op for local or a non-active host id', () => {
     const host = makeHost({ token: 'restricted' })
     useConnectHostStore.getState().addHost(host)
-    requirePasswordRotation('rpm')
+    requirePasswordRotation('example')
     expect(useConnectHostStore.getState().signInRotate).toBe(false)
     expect(useConnectHostStore.getState().pendingSignIn).toBeNull()
   })

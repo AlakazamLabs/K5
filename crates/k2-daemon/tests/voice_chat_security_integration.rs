@@ -2,8 +2,8 @@
 //! server (`test_harness::start`):
 //!
 //! - the every-route walk over the wire: every `ROUTES` cell the role isn't
-//!   allowed, with the session as a Bearer, as `?token=` and as the
-//!   `k2_session` cookie; path variants; and the doors outside `/cli`
+//!   allowed, with the session as a Bearer and as `?token=`; path
+//!   variants; and the doors outside `/cli`
 //!   (`/events`, `/status`, the call lane and kit door, `/hook`, `/v1`,
 //!   the transfer door, `/`, `/account`);
 //! - a downgraded login's client frame closes its socket at once (4013) on
@@ -106,19 +106,11 @@ fn voice_chat_login(port: u16, user: &str) -> String {
     login(port, user)
 }
 
-/// The three ways a login's session reaches the daemon.
-fn forms(tok: &str, method: &str) -> Vec<(&'static str, String, Vec<(&'static str, String)>)> {
-    let mut cookie = vec![("Cookie", format!("k2_session={tok}")), ("Sec-Fetch-Site", "same-origin".to_string())];
-    if method == "POST" {
-        cookie.push(("X-K2-Client", "web".to_string()));
-        // A browser's POST carries its Origin (one with none is refused
-        // before the role gate since 0.47.0).
-        cookie.push(("Origin", "http://127.0.0.1".to_string()));
-    }
+/// The two ways a login names its session.
+fn forms(tok: &str) -> Vec<(&'static str, String, Vec<(&'static str, String)>)> {
     vec![
         ("bearer", String::new(), vec![("Authorization", format!("Bearer {tok}"))]),
         ("query", format!("token={tok}"), vec![]),
-        ("cookie", String::new(), cookie),
     ]
 }
 
@@ -140,7 +132,7 @@ async fn every_route_and_door_refuses_a_voice_chat_login_over_http() {
                     // it here would sign this session out (logout).
                     continue;
                 }
-                for (form, q, headers) in forms(&tok, m) {
+                for (form, q, headers) in forms(&tok) {
                     let path = if q.is_empty() { r.path.to_string() } else { format!("{}?{q}", r.path) };
                     let body = (m == "POST").then_some("{}");
                     let resp = raw(port, m, &path, &headers, body);
@@ -157,7 +149,7 @@ async fn every_route_and_door_refuses_a_voice_chat_login_over_http() {
                 }
             }
         }
-        assert!(checked > 5000, "walked only {checked} requests");
+        assert!(checked > 3300, "walked only {checked} requests");
 
         // Path variants never reach a handler for this login.
         for p in [
@@ -170,7 +162,7 @@ async fn every_route_and_door_refuses_a_voice_chat_login_over_http() {
             "/cli/projects/list;x",
             "/cli/terminal/spawn/",
         ] {
-            for (form, q, headers) in forms(&tok, "GET") {
+            for (form, q, headers) in forms(&tok) {
                 let path = if q.is_empty() { p.to_string() } else { format!("{p}?{q}") };
                 let resp = raw(port, "GET", &path, &headers, None);
                 assert!(

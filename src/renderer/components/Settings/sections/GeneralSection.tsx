@@ -1043,7 +1043,7 @@ function ConfigLocationRow(): React.JSX.Element {
       setCopied(true)
       window.setTimeout(() => setCopied(false), 2000)
     }
-    const fail = (e: unknown): void => useToastStore.getState().addToast(`Couldn't copy the path: ${String(e)}`, 'error')
+    const fail = (e: unknown): void => void useToastStore.getState().addToast(`Couldn't copy the path: ${String(e)}`, 'error')
     if (!navigator.clipboard) return fail('the clipboard is not available here')
     navigator.clipboard.writeText(SETTINGS_FILE).then(done, fail)
   }

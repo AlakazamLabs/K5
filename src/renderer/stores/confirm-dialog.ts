@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { holdSignIn } from '@/lib/hold-sign-in'
+import { useConnectHostStore } from './connect-host'
 
 interface ConfirmDialogOptions {
   title: string
@@ -12,8 +14,11 @@ interface ConfirmDialogOptions {
   safeDefault?: boolean
   /** See `DialogCancelOptions.asked`. */
   asked?: boolean | 'slow'
-  /** It can't wait for the sign-in screen to go: drawn on top of it. */
+  /** It can't wait for the sign-in screen to go: drawn on top of it. It is
+   *  about this computer's app, so it stays when a sign-in ends, too. */
   overSignIn?: boolean
+  /** See `ChooseDialogOptions.still`. */
+  still?: () => boolean
 }
 
 /** One answer of a `choose` dialog (besides Cancel). */
@@ -41,6 +46,9 @@ interface ChooseDialogOptions {
   titleTooltip?: string
   /** See `DialogCancelOptions.asked`. */
   asked?: boolean | 'slow'
+  /** `holdSignIn()` from before what was waited for ahead of the question.
+   *  That sign-in is over by now: nothing is asked, the answer is Cancel. */
+  still?: () => boolean
 }
 
 interface ConfirmDialogState {
@@ -85,6 +93,25 @@ export const CONFIRM_DIALOG_CLOSED = {
   onChoose: null,
 } as const
 
+/** A question belongs to the sign-in it is asked under, and its answer would go
+ *  out under the one of that moment. So when that one ends (sign-out, another
+ *  login, another server) it is answered with `cancel`. A silent renewal goes
+ *  on with the same. Bound to this one question: `settle` lets go of it.
+ *  `cancel` comes at most once, and never after an answer. */
+function untilSignInEnds<T>(still: () => boolean, resolve: (answer: T) => void, cancel: T, close: (mine: (answer: T) => void) => void): (answer: T) => void {
+  const settle = (answer: T): void => {
+    off()
+    // Whoever hears of the sign-in first: an answer after it is none.
+    resolve(still() ? answer : cancel)
+  }
+  const off = useConnectHostStore.subscribe(() => {
+    if (still()) return
+    off()
+    close(settle)
+  })
+  return settle
+}
+
 export const useConfirmDialogStore = create<ConfirmDialogState>((set, get) => {
   /** Any dialog already open is answered as cancelled. */
   const cancelOpen = (): void => {
@@ -98,6 +125,8 @@ export const useConfirmDialogStore = create<ConfirmDialogState>((set, get) => {
 
     confirm: (opts) => {
       return new Promise<boolean>((resolve) => {
+        const still = opts.still ?? holdSignIn()
+        if (!opts.overSignIn && !still()) return resolve(false)
         cancelOpen()
         set({
           isOpen: true,
@@ -110,7 +139,7 @@ export const useConfirmDialogStore = create<ConfirmDialogState>((set, get) => {
           asked: opts.asked ?? false,
           overSignIn: opts.overSignIn ?? false,
           titleTooltip: '',
-          onResolve: resolve,
+          onResolve: opts.overSignIn ? resolve : untilSignInEnds<boolean>(still, resolve, false, (mine) => void (get().onResolve === mine && get().close())),
           choices: null,
           onChoose: null,
         })
@@ -119,6 +148,8 @@ export const useConfirmDialogStore = create<ConfirmDialogState>((set, get) => {
 
     choose: (opts) => {
       return new Promise<string | null>((resolve) => {
+        const still = opts.still ?? holdSignIn()
+        if (!still()) return resolve(null)
         cancelOpen()
         set({
           ...CONFIRM_DIALOG_CLOSED,
@@ -128,7 +159,7 @@ export const useConfirmDialogStore = create<ConfirmDialogState>((set, get) => {
           choices: opts.choices,
           titleTooltip: opts.titleTooltip ?? '',
           asked: opts.asked ?? false,
-          onChoose: resolve,
+          onChoose: untilSignInEnds<string | null>(still, resolve, null, (mine) => void (get().onChoose === mine && get().close())),
         })
       })
     },

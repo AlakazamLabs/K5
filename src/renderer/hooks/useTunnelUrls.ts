@@ -10,6 +10,7 @@
 
 import { useEffect, useState } from 'react'
 import { getDaemonWs, daemonHttpBase } from '@/kessel/daemon-ws'
+import { begunBy } from '@/lib/begun-by'
 import { withCliTokenQuery, withDaemonFetch } from '@/web/session-token'
 import {
   onAppHello,
@@ -38,18 +39,18 @@ export interface SubdomainsMap {
   targets: Record<string, SubdomainTargetInfo>
 }
 
-async function fetchTunnelStatus(scope: ServerScope): Promise<TunnelStatus> {
-  const creds = await getDaemonWs(scope)
+const fetchTunnelStatus = (scope: ServerScope): Promise<TunnelStatus> => begunBy(scope).run(async (own) => {
+  const creds = await getDaemonWs(own)
   const res = await fetch(
     withCliTokenQuery(`${daemonHttpBase(creds)}/cli/tunnel/status`, creds.token),
     withDaemonFetch({ method: 'GET' }),
   )
   if (!res.ok) throw new Error(`tunnel status ${res.status}`)
   return (await res.json()) as TunnelStatus
-}
+}, 'reads')
 
-async function fetchSubdomains(scope: ServerScope): Promise<SubdomainsMap> {
-  const creds = await getDaemonWs(scope)
+const fetchSubdomains = (scope: ServerScope): Promise<SubdomainsMap> => begunBy(scope).run(async (own) => {
+  const creds = await getDaemonWs(own)
   const res = await fetch(
     withCliTokenQuery(`${daemonHttpBase(creds)}/cli/tunnel/subdomains`, creds.token),
     withDaemonFetch({ method: 'GET' }),
@@ -62,7 +63,7 @@ async function fetchSubdomains(scope: ServerScope): Promise<SubdomainsMap> {
     primary: typeof data.primary === 'string' ? data.primary : '',
     targets: normalizeTargets(data.targets),
   }
-}
+}, 'reads')
 
 export interface TunnelUrlsState {
   /** `null` = not fetched yet / unreachable. */

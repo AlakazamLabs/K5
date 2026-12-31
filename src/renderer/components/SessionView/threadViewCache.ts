@@ -390,6 +390,8 @@ export interface PendingSendRow {
   login: string
   /** The web session that wrote it (`webSessionMark`). */
   session?: string
+  /** That login's id (lib/login-id.ts), once the server has said it. */
+  as?: string
   afterSeq?: number
   v: number
 }

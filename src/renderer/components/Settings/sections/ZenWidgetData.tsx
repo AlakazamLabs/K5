@@ -45,6 +45,7 @@ import { watchLocalZenChanged, zenLocalScope } from '@/lib/zen/zen-api'
 import { parseZenWidgetSize, zenLargeWidgetText } from '@/lib/zen/zen-widget-size'
 import { onGardenDataChanged } from '@/stores/session-events'
 import { useGardenAccessSwitchStore } from '@/lib/zen/garden-access-api'
+import { holdSignIn } from '@/lib/hold-sign-in'
 import { useConfirmDialogStore } from '@/stores/confirm-dialog'
 import { useToastStore } from '@/stores/toast'
 import { Button, OverflowMenu, Surface } from '@/components/ui'
@@ -283,6 +284,7 @@ function GrantList({
       .then((ok) => ok && reload())
   const unadmin = async (g: GardenGrantRow): Promise<void> => {
     const body = { widget, agent: g.subjectId, prefix: g.prefix }
+    const still = holdSignIn()
     let cascaded = 0
     const counted = await act.run(async () => {
       cascaded = (await revokeGardenAdmin({ ...body, dryRun: true })).cascaded
@@ -298,6 +300,7 @@ function GrantList({
       confirmLabel: 'Remove',
       destructive: true,
       asked: 'slow',
+      still,
     })
     if (yes && (await act.run(() => revokeGardenAdmin(body)))) reload()
   }

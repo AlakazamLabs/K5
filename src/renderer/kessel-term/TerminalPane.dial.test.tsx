@@ -66,6 +66,7 @@ vi.mock('@/stores/active-agents', () => ({
 }))
 vi.mock('@/stores/connect-host', () => ({
   useConnectHostStore: { getState: () => ({ activeHost: 'local' }) },
+  activeHostKey: () => 'local',
   onActiveHostChange: () => () => {},
 }))
 
@@ -73,10 +74,13 @@ import { TerminalPane } from './TerminalPane'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
 import { gridDialBackoffRemainingMs, gridDialInflightForTests, noteGridDialFailure, openQueuedWebSocket, resetGridDialQueueForTests } from '@/lib/grid-dial-queue'
 import { LiveSocket } from '@/test-utils/live-socket'
+import { signedInScope } from '@/test-utils/fake-scope'
 import { fixedStore, renderInRoom, testRoom } from '@/test-utils/room'
 import { useTabsStore } from '@/stores/tabs'
+import { getDaemonWs } from '../kessel/daemon-ws'
+import { daemonCliGet } from '@/lib/daemon-cli'
 
-const far = Object.create(primaryScope(), { isRemote: { value: true }, hostKey: { value: 'far' } }) as ServerScope
+const far = Object.create(primaryScope(), { isRemote: { value: true }, hostKey: { value: 'far' }, connectHost: { value: signedInScope('far').connectHost }, creds: { value: async () => ({ port: 9, token: 'ana-1', host: '127.0.0.1' }) } }) as ServerScope
 const room = testRoom({
   scope: far,
   tabs: useTabsStore,

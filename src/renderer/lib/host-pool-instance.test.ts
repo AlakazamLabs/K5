@@ -51,6 +51,8 @@ vi.mock('@tauri-apps/api/event', () => ({
 }))
 
 import { daemonCliGet, remoteCliInflightForTests } from './daemon-cli'
+import { backOnline } from './back-online'
+import { useToastStore } from '@/stores/toast'
 import { resetServerCliForTests, serverCliName } from './server-cli'
 import { hostPool, postLogout, signOutOfHost, __resetHostPoolForTests } from './host-pool-instance'
 import { scopeForHost, __resetServerScopesForTests } from '@/kessel/server-scope'
@@ -280,6 +282,87 @@ describe('sign out of a saved server', () => {
     expect(headers.get('Content-Type')).toBe('application/json')
     expect(h.keychain.has(`${K2_CONNECT_KEYCHAIN_SERVICE}:id-b`)).toBe(false)
     expect(h.invokes.map((i) => i.cmd)).toContain('connect_cli_token_delete')
+  })
+
+  describe('the server isn’t reached', () => {
+    const KEY = `${K2_CONNECT_KEYCHAIN_SERVICE}:id-b`
+    const said = (): string[] => useToastStore.getState().toasts.map((t) => t.message)
+    /** What each try gets, in order; the last one goes on. */
+    function answers(...of: Array<number | 'nothing' | (() => Promise<Response>)>) {
+      const keys: string[] = []
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          keys.push(new Headers(init?.headers).get('Authorization') ?? '')
+          const next = of.length > 1 ? of.shift()! : of[0]
+          if (next === 'nothing') throw new TypeError('Load failed')
+          return typeof next === 'number' ? json(next, {}) : next()
+        }),
+      )
+      return keys
+    }
+    beforeEach(() => {
+      vi.useFakeTimers()
+      vi.spyOn(console, 'warn').mockImplementation(() => {})
+      useToastStore.setState({ toasts: [] })
+    })
+    afterEach(async () => {
+      ;(await import('./owed-sign-outs')).resetOwedSignOutsForTests()
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+    })
+
+    it('says so, tries again until it is heard, and says that too', async () => {
+      const keys = answers('nothing', 502, 200)
+      await signOutOfHost(B)
+      expect(said()).toHaveLength(1)
+      expect(said()[0]).toContain('Signed out on this computer. Box B couldn’t be reached')
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(keys).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(keys).toEqual(['Bearer tok-old', 'Bearer tok-old', 'Bearer tok-old'])
+      expect(said().at(-1)).toBe('Box B has signed you out too.')
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect(keys).toHaveLength(3)
+    })
+
+    it.each([401, 403, 404])('%i: it doesn’t know the session any more: nothing more is sent', async (status) => {
+      const keys = answers(status)
+      await signOutOfHost(B)
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect([keys.length, said()]).toEqual([1, []])
+    })
+
+    it('never faster than every few minutes in the long run', async () => {
+      const keys = answers('nothing')
+      await signOutOfHost(B)
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect(keys.length).toBeGreaterThan(10)
+      expect(keys.length).toBeLessThan(30)
+      expect(said().filter((m) => m.includes('couldn’t be reached')).length).toBeLessThan(2)
+    })
+
+    it('the network is back: tried at once', async () => {
+      const keys = answers('nothing', 200)
+      await signOutOfHost(B)
+      backOnline()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(keys).toHaveLength(2)
+    })
+
+    it('the key has left the keychain before the server is asked, and a newer sign-in’s stays there', async () => {
+      let atFirst: boolean | null = null
+      answers(async () => {
+        atFirst = h.keychain.has(KEY)
+        h.keychain.set(KEY, 'tok-newer')
+        throw new TypeError('Load failed')
+      }, 200)
+      await signOutOfHost(B)
+      expect(atFirst).toBe(false)
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(h.keychain.get(KEY)).toBe('tok-newer')
+      expect(JSON.stringify([...h.mem, ...h.keychain])).not.toContain('tok-old')
+    })
   })
 
   it('postLogout keeps the caller’s options and sends no Authorization without a token', async () => {

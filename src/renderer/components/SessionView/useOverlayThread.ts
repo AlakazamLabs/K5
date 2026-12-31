@@ -143,7 +143,9 @@ import {
   kickOutbox,
   loadOutbox,
   noteThreadNewestSeq,
+  outboxAsk,
   outboxBind,
+  useIdHere,
   outboxKey,
   outboxSettle,
   reconcileOutbox,
@@ -1310,20 +1312,24 @@ export function useOverlayThread(opts: {
   const who = useWhoIsHere(scope)
   const outboxKeys = useMemo(() => outboxAddrs.map((a) => outboxKey(scope, a)), [outboxAddrs, scope])
   // Saved unsent posts (a restart) load, and this view's scope carries them.
+  const idHere = useIdHere(scope)
   useEffect(() => {
     if (!enabled || outboxAddrs.length === 0) return
     let live = true
     void askSignedInAs(scope)
-    void loadOutbox().then(() => {
+    const go = (): void => {
       if (!live) return
       outboxBind(scope, outboxAddrs)
       void kickOutbox({ hostKey: scope.hostKey, force: true })
-    })
+    }
+    void loadOutbox().then(go)
+    // Whose they are goes by the server's word.
+    void outboxAsk(scope)
     return () => {
       live = false
     }
     // `who`: what somebody wrote goes as soon as they are known to be here.
-  }, [enabled, scope, outboxAddrs, who])
+  }, [enabled, scope, outboxAddrs, who, idHere])
   // What this view holds now: a send made next is newer than this (an older
   // server's copy is matched only past it).
   useEffect(() => {

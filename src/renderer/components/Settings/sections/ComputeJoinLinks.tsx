@@ -19,6 +19,7 @@
 // state: never a store, storage, log, title attribute or URL. Closing the
 // sheet drops it, and a copied code leaves the clipboard after a minute.
 
+import { OneSignIn } from '../shared/OneSignIn'
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { SettingsGroup, SettingDropdown, SETTING_ROW_HINT, SETTING_ROW_LABEL, SETTING_SERVER_REASON } from '../controls/SettingControls'
 import { Button, Callout, Checkbox, Input, Radio, Segmented, Spinner, Surface, Tag, Toggle } from '@/components/ui'
@@ -849,15 +850,17 @@ function MadeLine({ made, onClose }: { made: JoinLinkMade; onClose: () => void }
         </div>
       </div>
       <div>
-        <CopyBox
-          text={made.code}
-          label="Join code"
-          ariaLabel="Copy the join code"
-          sticky
-          selectOnFail
-          onCopy={copiedCode}
-          testId="compute-join-code"
-        />
+        <OneSignIn>
+          <CopyBox
+            text={made.code}
+            label="Join code"
+            ariaLabel="Copy the join code"
+            sticky
+            selectOnFail
+            onCopy={copiedCode}
+            testId="compute-join-code"
+          />
+        </OneSignIn>
         <div role="status" className="type-hint mt-1.5 space-y-0.5" data-testid="compute-join-code-status">
           {codeCopy === 'copied' ? (
             <p className={OK_INK}>Copied. Paste it when the machine asks; it leaves the clipboard in a minute.</p>

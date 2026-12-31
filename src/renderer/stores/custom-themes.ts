@@ -6,6 +6,7 @@ import type { HighlightStyle } from '@codemirror/language'
 import { onDaemonConnected } from '@/lib/daemon-reconnect'
 // #625 — reload custom themes against the NEW host on a host switch.
 import { onActiveHostChange } from '@/stores/connect-host'
+import { holdSignIn } from '@/lib/hold-sign-in'
 import { primaryScope } from '@/kessel/server-scope'
 
 /** Phase 2.5 fix (finding #547) — flips to true once `loadCustomThemes`
@@ -41,8 +42,10 @@ export const useCustomThemesStore = create<CustomThemesStore>((set, get) => ({
   activeThemePath: null,
 
   loadCustomThemes: async () => {
+    const still = holdSignIn()
     try {
       const entries = await daemonCliGet<{ path: string; name: string; valid: boolean }[]>(primaryScope(), 'themes/list')
+      if (!still()) return
       const themes: CustomTheme[] = []
 
       for (const entry of entries) {
@@ -66,6 +69,7 @@ export const useCustomThemesStore = create<CustomThemesStore>((set, get) => ({
         }
       }
 
+      if (!still()) return
       set({ customThemes: themes })
       // Phase 2.5 fix (finding #547): only flip after a successful
       // top-level fetch. Per-entry parse failures stay tolerated

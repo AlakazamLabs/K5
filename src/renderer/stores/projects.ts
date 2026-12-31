@@ -35,6 +35,10 @@ import { markSwitchStage, markSwitchStart } from '@/lib/switch-timing'
 import { applyWorkspaceSwitchFocus } from '@/lib/workspace-switch-focus'
 import { takeHostSelect } from '@/lib/home-pending-select'
 import { primaryScope } from '@/kessel/server-scope'
+import { connectedLoginHeld } from '@/lib/connected-login'
+import { holdSignIn } from '@/lib/hold-sign-in'
+import { isWebClient } from '@/lib/is-web'
+import { webSessionMark } from '@/web/session-token'
 import { setAgentDisplayName } from '@/lib/workspace-agent'
 import { workingAgents, type RetiredInfo } from '@/lib/agent-retire'
 import { projectPathEntry } from './project-path-entry'
@@ -45,6 +49,7 @@ import {
   projectsListTag,
   readProjectsList,
   saveProjectsList,
+  SESSION_LOGIN,
   type StoredProjectsList,
 } from '@/lib/projects-list-cache'
 
@@ -189,12 +194,29 @@ export function _resetProjectsLoadedForTests(): void {
   showingStoredCopy = false
 }
 
-/** Where this window's server login keeps its stored list. */
-function projectsListStore(): { key: string; hostKey: string } {
-  const active = useConnectHostStore.getState().activeHost
+/** Where this window's server login keeps its stored list. No key: nobody
+ *  is signed in, or nothing tells this login from another one there. */
+function projectsListStore(): { key: string | null; hostKey: string } {
+  const conn = useConnectHostStore.getState()
+  const active = conn.activeHost
   const hostKey = activeHostKey(active)
-  const login = active === 'local' ? '' : (active.username ?? '')
-  return { key: projectsListCacheKey(hostKey, login), hostKey }
+  if (active === 'local') return { key: projectsListCacheKey(hostKey, ''), hostKey }
+  const login = !connectedLoginHeld(conn) ? null : isWebClient() ? sessionLogin(active.token) : active.username?.trim()
+  return { key: login ? projectsListCacheKey(hostKey, login) : null, hostKey }
+}
+
+/** In a browser: this page's session, by its mark. */
+function sessionLogin(token: string): string | null {
+  const mark = webSessionMark(token)
+  return mark && `${SESSION_LOGIN}${mark}`
+}
+
+/** The window's server and the sign-in there. `sessionEpoch` is a number per
+ *  sign-in: it goes up at each one and at a sign-out, not when the same
+ *  login is renewed by itself. */
+function serverAndSignIn(): string {
+  const conn = useConnectHostStore.getState()
+  return `${activeHostKey(conn.activeHost)}|${conn.sessionEpoch}`
 }
 
 /** The server answers `projects/list` with an ETag and a 304 when the tag
@@ -216,7 +238,11 @@ function isNotModified(err: unknown): boolean {
 /** Store the list just read (with the tag the daemon gives it) for the next
  *  start. Old daemons' lists without nested workspaces are not stored. */
 function rememberProjectsList(key: string, hostKey: string, rows: ProjectWithWorkspaces[]): void {
-  void projectsListTag(rows).then((tag) => saveProjectsList(key, hostKey, rows, tag))
+  const asked = serverAndSignIn()
+  void projectsListTag(rows).then((tag) => {
+    // Signed out meanwhile: what was stored is forgotten, and stays so.
+    if (serverAndSignIn() === asked) saveProjectsList(key, hostKey, rows, tag)
+  })
 }
 
 /**
@@ -459,18 +485,19 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
     // its own fresh fetch) must discard this one's results — otherwise the
     // old host's list lands late and overwrites the new host's projects
     // (and its restore branch can re-activate an old-host project against
-    // the new top-bar host).
-    const fetchHostKey = activeHostKey(useConnectHostStore.getState().activeHost)
-    const hostUnchanged = (): boolean =>
-      activeHostKey(useConnectHostStore.getState().activeHost) === fetchHostKey
+    // the new top-bar host). An answer to an earlier sign-in on the same
+    // host is dropped the same way.
+    const asked = serverAndSignIn()
+    const hostUnchanged = (): boolean => serverAndSignIn() === asked
     const listStore = projectsListStore()
     try {
       // Speed pass P4: the list this window (or, on the first load, this
       // computer) last stored for this server login. On the first load it
       // is painted at once, before the server answers; the read below then
       // replaces it. Its tag asks the server "changed?": a 304 has no body.
-      let stored: StoredProjectsList<ProjectWithWorkspaces> | null = peekProjectsList<ProjectWithWorkspaces>(listStore.key)
-      if (!stored && !hasLoadedFromDaemon) stored = await readProjectsList<ProjectWithWorkspaces>(listStore.key)
+      let stored: StoredProjectsList<ProjectWithWorkspaces> | null =
+        listStore.key === null ? null : peekProjectsList<ProjectWithWorkspaces>(listStore.key)
+      if (!stored && !hasLoadedFromDaemon && listStore.key !== null) stored = await readProjectsList<ProjectWithWorkspaces>(listStore.key)
       if (!hostUnchanged()) return
       if (stored && !hasLoadedFromDaemon && get().projects.length === 0 && stored.projects.length > 0) {
         set({ projects: stored.projects })
@@ -507,7 +534,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       let projectsWithWorkspaces: ProjectWithWorkspaces[]
       if (projectsListEmbedsWorkspaces(projectList)) {
         projectsWithWorkspaces = projectList
-        if (!unchanged && hostUnchanged()) rememberProjectsList(listStore.key, listStore.hostKey, projectList)
+        if (!unchanged && hostUnchanged() && listStore.key !== null) rememberProjectsList(listStore.key, listStore.hostKey, projectList)
       } else {
         projectsWithWorkspaces = await Promise.all(
           projectList.map(async (project) => {
@@ -636,6 +663,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
           const workspace = restoredProject.workspaces.find((w) => w.id === restoredWorkspaceId)
           const cwd = workspace?.worktreePath ?? restoredProject.path ?? '~'
           await useTabsStore.getState().loadLayoutForWorkspace(restoredProject.id, restoredWorkspaceId, cwd)
+          if (!hostUnchanged()) return
           ensurePinnedAgentTabForMode(restoredProject.agentMode, restoredProject.path)
         }
       }
@@ -658,7 +686,9 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       // GH#57 flap, 403) used to leave LOCAL agents painted under a
       // REMOTE top-bar. If this host has never landed a baseline, show
       // empty — not the previous box.
-      if (hostUnchanged() && !hasLoadedFromDaemon) {
+      // (Also when this read was refused because the login had run out.)
+      const nobodySince = !hostUnchanged() && !connectedLoginHeld(useConnectHostStore.getState())
+      if ((hostUnchanged() || nobodySince) && !hasLoadedFromDaemon) {
         set({ projects: [], activeProjectId: null, activeWorkspaceId: null })
         showingStoredCopy = false
       }
@@ -666,6 +696,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
   },
 
   addProject: async (path: string, opts?: { seedWiki?: boolean; seedAgentsMd?: boolean; fanout?: boolean }) => {
+    const still = holdSignIn()
     try {
       const seedWiki = opts?.seedWiki !== false
       const seedAgentsMd = opts?.seedAgentsMd !== false
@@ -681,6 +712,9 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       // The old Tauri `projects_add_from_path` emitted `sync:projects`. A
       // git-init-needed result short-circuits below WITHOUT a DB write, so
       // only emit on the real add path (after fetchProjects, below).
+
+      // Added, and somebody else is here by now: nothing of it is theirs.
+      if (!still()) return null
 
       // Check if the folder needs git initialization
       if (result && 'needsGitInit' in result) {
@@ -698,6 +732,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       // The result IS the Project object: show it (canonical list, or the
       // returned row if the list read fails) and make it active.
       const added = await revealAddedProject(result)
+      if (!still()) return null
 
       useToastStore.getState().addToast('Workspace added', 'success')
 
@@ -708,6 +743,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       return added
     } catch (err) {
       console.error('[projects] addProject failed:', err)
+      if (!still()) throw err
       const message =
         err instanceof Error ? err.message : typeof err === 'string' ? err : ''
       useToastStore
@@ -718,6 +754,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
   },
 
   removeProject: async (id: string) => {
+    const still = holdSignIn()
     // Speed pass P4: a row painted from the stored copy is not confirmed
     // until the server's list lands.
     if (showingStoredCopy) {
@@ -740,6 +777,8 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       await daemonCliPost(primaryScope(), 'projects/delete', { id })
       removed = true
       emitProjectsChanged()
+      // The next login's tabs, list and choice are theirs.
+      if (!still()) return
 
       const state = get()
       if (state.activeProjectId === id) {
@@ -748,6 +787,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       }
 
       await get().fetchProjects()
+      if (!still()) return
 
       // Select first remaining project if active was deleted
       const updated = get()
@@ -973,6 +1013,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
   },
 
   reorderProjects: async (ids: string[]) => {
+    const still = holdSignIn()
     // Snapshot for rollback — UI drag already knows the target order; paint
     // it immediately so remote clients don't snap back while the POST is in
     // flight (and never wait on a full N+1 fetchProjects for success).
@@ -994,15 +1035,17 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       await daemonCliPost(primaryScope(), 'projects/reorder', { ids })
       // Local multi-window: other Tauri windows re-fetch via useWindowSync.
       // Actor paint is already optimistic — do NOT fetchProjects here.
-      noteOptimisticProjectsMutationSuccess()
+      if (still()) noteOptimisticProjectsMutationSuccess()
       emitProjectsChanged()
     } catch (err) {
-      set({ projects: previous })
+      // Only in the list it was changed in.
+      if (still()) set({ projects: previous })
       console.error('[projects] reorderProjects failed:', err)
     }
   },
 
   setProjectColor: async (id: string, color: string) => {
+    const still = holdSignIn()
     const existing = get().projects.find((p) => p.id === id)
     if (!existing) return
     const previousColor = existing.color
@@ -1012,20 +1055,24 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
     }))
     try {
       await daemonCliPost(primaryScope(), 'projects/update', { id, color })
-      noteOptimisticProjectsMutationSuccess()
+      if (still()) noteOptimisticProjectsMutationSuccess()
       emitProjectsChanged()
       // Success: trust the local patch. Do not full-refetch the project graph.
     } catch (err) {
-      set((state) => ({
-        projects: state.projects.map((p) =>
-          p.id === id ? { ...p, color: previousColor } : p,
-        ),
-      }))
+      // Only in the list it was changed in.
+      if (still()) {
+        set((state) => ({
+          projects: state.projects.map((p) =>
+            p.id === id ? { ...p, color: previousColor } : p,
+          ),
+        }))
+      }
       console.error('[projects] setProjectColor failed:', err)
     }
   },
 
   renameProject: async (id: string, name: string) => {
+    const still = holdSignIn()
     const existing = get().projects.find((p) => p.id === id)
     if (!existing) return
     const previousName = existing.name
@@ -1035,20 +1082,24 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
     }))
     try {
       await daemonCliPost(primaryScope(), 'projects/update', { id, name })
-      noteOptimisticProjectsMutationSuccess()
+      if (still()) noteOptimisticProjectsMutationSuccess()
       emitProjectsChanged()
       // Success: trust the local patch. Do not full-refetch the project graph.
     } catch (err) {
-      set((state) => ({
-        projects: state.projects.map((p) =>
-          p.id === id ? { ...p, name: previousName } : p,
-        ),
-      }))
+      // Only in the list it was changed in.
+      if (still()) {
+        set((state) => ({
+          projects: state.projects.map((p) =>
+            p.id === id ? { ...p, name: previousName } : p,
+          ),
+        }))
+      }
       console.error('[projects] renameProject failed:', err)
     }
   },
 
   renameAgentDisplayName: async (id: string, name: string) => {
+    const still = holdSignIn()
     const existing = get().projects.find((p) => p.id === id)
     if (!existing) throw new Error(`unknown workspace ${id}`)
     const previousName = existing.name
@@ -1057,14 +1108,17 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
     }))
     try {
       await setAgentDisplayName(primaryScope(), existing.path, name)
-      noteOptimisticProjectsMutationSuccess()
+      if (still()) noteOptimisticProjectsMutationSuccess()
       emitProjectsChanged()
     } catch (err) {
-      set((state) => ({
-        projects: state.projects.map((p) =>
-          p.id === id ? { ...p, name: previousName } : p,
-        ),
-      }))
+      // Only in the list it was changed in.
+      if (still()) {
+        set((state) => ({
+          projects: state.projects.map((p) =>
+            p.id === id ? { ...p, name: previousName } : p,
+          ),
+        }))
+      }
       throw err
     }
   },
@@ -1090,6 +1144,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
   },
 
   setManuallyActive: async (projectId: string, active: boolean) => {
+    const still = holdSignIn()
     try {
       // #672 — pin/unpin is a canonical-Active gesture. On a daemon that
       // supports it, route through projects/pin so the daemon sets
@@ -1105,8 +1160,9 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       } else {
         await daemonCliPost(primaryScope(), 'projects/update', { id: projectId, manuallyActive: active ? 1 : 0 })
       }
-      noteOptimisticProjectsMutationSuccess()
+      if (still()) noteOptimisticProjectsMutationSuccess()
       emitProjectsChanged()
+      if (!still()) return
       set((state) => ({
         projects: state.projects.map((p) =>
           p.id === projectId
@@ -1235,9 +1291,8 @@ export async function revealAddedProject(added: unknown): Promise<ProjectWithWor
   const store = useProjectsStore
   const row = added && typeof added === 'object' ? (added as Partial<Project>) : null
   const newProjectId = typeof row?.id === 'string' && row.id !== '' ? row.id : undefined
-  const hostKeyAtStart = activeHostKey(useConnectHostStore.getState().activeHost)
-  const hostUnchanged = (): boolean =>
-    activeHostKey(useConnectHostStore.getState().activeHost) === hostKeyAtStart
+  const atStart = serverAndSignIn()
+  const hostUnchanged = (): boolean => serverAndSignIn() === atStart
 
   // Stash the workspace we're leaving BEFORE fetchProjects changes active IDs
   const preState = store.getState()
@@ -1275,6 +1330,7 @@ export async function revealAddedProject(added: unknown): Promise<ProjectWithWor
   if (targetGroupId) {
     try {
       await daemonCliPost(primaryScope(), 'focus-groups/assign', { projectId: newProject.id, focusGroupId: targetGroupId })
+      if (!hostUnchanged()) return null
       // The old Tauri `focus_groups_assign_project` emitted BOTH
       // `sync:focus-groups` and `sync:projects` (the project's
       // focusGroupId changed). Mirror both.
@@ -1290,6 +1346,7 @@ export async function revealAddedProject(added: unknown): Promise<ProjectWithWor
     } catch {
       // Non-fatal — project was still added
     }
+    if (!hostUnchanged()) return null
   }
 
   const newWorkspaceId = newProject.workspaces[0]?.id ?? null
@@ -1309,6 +1366,7 @@ export async function revealAddedProject(added: unknown): Promise<ProjectWithWor
     // creates the Chat + Inbox tabs (Chat active) deterministically,
     // so they show on first open instead of only after a switch-away.
     await tabsStore.restoreWorkspace(newKey, cwd)
+    if (!hostUnchanged()) return null
     ensurePinnedAgentTabForMode(newProject.agentMode, newProject.path)
   } else {
     tabsStore.clearAllTabs()

@@ -72,6 +72,7 @@ import {
   whoamiGet,
   type PasswordPolicy,
 } from './admin-access-api'
+import { isLoginChanged } from '@/lib/begun-by'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { useTip } from '@/lib/tip'
 
@@ -165,6 +166,9 @@ function rowFail(change: RowChange, username: string, code: string | null, detai
 
 /** A thrown error's words (a network failure, not a server answer). */
 const thrown = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+
+/** This window broke it off: nothing is claimed of what the server has now. */
+const broken = (fail: RowFail, e: unknown): RowFail => (isLoginChanged(e) ? { what: fail.what, next: e.message, detail: null } : fail)
 
 export function AdminAccessPanel(): React.JSX.Element {
   const [who, setWho] = useState<Who>({ loaded: false, role: null, ownerToken: false, username: null, error: null })
@@ -306,7 +310,7 @@ export function AdminAccessPanel(): React.JSX.Element {
       void loadUsers()
     } catch (e) {
       patch(username, undo)
-      rows.failed(username, rowFail(change, username, null, thrown(e)))
+      rows.failed(username, broken(rowFail(change, username, null, thrown(e)), e))
     }
   }
 
@@ -337,7 +341,7 @@ export function AdminAccessPanel(): React.JSX.Element {
       setNotice(`${u.username} was removed. They can’t sign in to this server any more.`)
       await loadUsers()
     } catch (e) {
-      rows.failed(u.username, rowFail('remove', u.username, null, thrown(e)))
+      rows.failed(u.username, broken(rowFail('remove', u.username, null, thrown(e)), e))
     }
   }
 
@@ -353,7 +357,7 @@ export function AdminAccessPanel(): React.JSX.Element {
         await loadUsers()
       }
     } catch (e) {
-      rows.failed(username, rowFail('sign-in on', username, null, thrown(e)))
+      rows.failed(username, broken(rowFail('sign-in on', username, null, thrown(e)), e))
     } finally {
       setEnableBusy(null)
     }

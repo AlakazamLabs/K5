@@ -36,6 +36,9 @@
 // window whose events socket is down.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { begunBy, isLoginChanged } from '@/lib/begun-by'
+import { CODE_VOID, stoppedWords, WHY_STOPPED, type Stopped } from '@/lib/sign-in-words'
+import { useSignInAt } from '@/lib/sign-in-here'
 import { renderSVG } from 'uqr'
 import type { ServerScope } from '@/kessel/server-scope'
 import { onPairCodeChanged } from '@/stores/session-events'
@@ -64,6 +67,7 @@ import {
   type PairCode,
   type PairCodeStatus,
   type PairedPhone,
+  STOPPED,
 } from './phone-pairing-api'
 import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 
@@ -154,8 +158,12 @@ function usePhonePairing(mode: PhonePairingMode, scope: ServerScope, nowMs: () =
   const [outcome, setOutcome] = useState<Outcome | null>(null)
   const [highlight, setHighlight] = useState<string | null>(null)
 
+  /** Only the last answer asked for counts. */
+  const asked = useRef(0)
   const reload = useCallback(async () => {
+    const mine = ++asked.current
     const r = await fetchPairedPhones({ mine: mode === 'mine', scope })
+    if (asked.current !== mine) return
     if (r.ok) {
       setView(r.value)
       setLoadError(null)
@@ -275,11 +283,19 @@ function usePhonePairing(mode: PhonePairingMode, scope: ServerScope, nowMs: () =
   const confirmWord = confirmMethods.includes('windows-hello') ? 'Windows Hello or your Windows password' : 'Touch ID or your Mac’s password'
   const ownerLoginName = pairAs?.confirm?.login ?? ownerLogin.trim()
 
+  /** Steps that are one person's: once somebody else is here none of them
+   *  goes on, and the answer says so. */
+  const asOne = (steps: (own: ServerScope) => Promise<DaemonError | null>, words: (s: Stopped) => string): Promise<DaemonError | null> =>
+    begunBy(scope)
+      .run(steps)
+      .catch((err: unknown) => ({ code: STOPPED, hint: isLoginChanged(err) ? words(err.stopped) : err instanceof Error ? err.message : String(err) }))
+
   const pair = async (): Promise<void> => {
     setBusy(true)
     setCodeError(null)
     setOutcome(null)
-    try {
+    // The check and the code are one person's, or there is none.
+    const failed = await asOne(async (own) => {
       const sendUser = choices && target && target !== pairAs?.user ? target : undefined
       let confirmToken: string | undefined
       if (asksOwnerPassword) {
@@ -287,26 +303,23 @@ function usePhonePairing(mode: PhonePairingMode, scope: ServerScope, nowMs: () =
           secretId: pairAs?.confirm?.secretId ?? `pair:${target}`,
           username: ownerLoginName || undefined,
           password: ownerPw,
-          scope,
+          scope: own,
         })
         setOwnerPw('')
         if (!c.ok) {
-          setCodeError(c.error)
-          return
+          return c.error
         }
         confirmToken = c.value
       }
-      const r = await makePairCode({ password: needsPassword ? password : undefined, user: sendUser, confirmToken, scope })
+      const r = await makePairCode({ password: needsPassword ? password : undefined, user: sendUser, confirmToken, scope: own })
       setPassword('')
-      if (r.ok) {
-        setNow(nowMs())
-        setCode(r.value)
-      } else {
-        setCodeError(r.error)
-      }
-    } finally {
-      setBusy(false)
-    }
+      if (!r.ok) return r.error
+      setNow(nowMs())
+      setCode(r.value)
+      return null
+    }, ({ why }) => `Pairing stopped: ${WHY_STOPPED[why]}. Start again.`)
+    if (failed) setCodeError(failed)
+    setBusy(false)
   }
 
   /** Remove a phone; the answer says whether it worked. The list is read
@@ -314,9 +327,9 @@ function usePhonePairing(mode: PhonePairingMode, scope: ServerScope, nowMs: () =
   /** 0.46.20: a token from this computer's own check for an owner step on
    *  a Linux server (an owner login's password); none needed on a Mac or a
    *  Windows PC, where the daemon asks on the request itself. */
-  const ownerToken = async (secretId: string, pw: string): Promise<{ ok: true; value?: string } | { ok: false; error: DaemonError }> => {
+  const ownerToken = async (own: ServerScope, secretId: string, pw: string): Promise<{ ok: true; value?: string } | { ok: false; error: DaemonError }> => {
     if (!asksOwnerPassword) return { ok: true }
-    return confirmOwnerLogin({ secretId, username: ownerLoginName || undefined, password: pw, scope })
+    return confirmOwnerLogin({ secretId, username: ownerLoginName || undefined, password: pw, scope: own })
   }
 
   /** Remove a phone; the answer says whether it worked. The list is read
@@ -325,24 +338,36 @@ function usePhonePairing(mode: PhonePairingMode, scope: ServerScope, nowMs: () =
   const revoke = async (id: string, pw = ''): Promise<DaemonError | null> => {
     const phone = view?.devices.find((d) => d.id === id)
     const review = mode === 'all' && pairAs?.needsConfirm === true && !!phone && (phone.pairAgain || phone.grandfathered)
-    let tok: string | undefined
-    if (review) {
-      const c = await ownerToken(`remove:${id}`, pw)
-      if (!c.ok) return c.error
-      tok = c.value
-    }
-    const r = await revokePairedPhone(id, scope, tok)
+    const failed = await asOne(async (own) => {
+      let tok: string | undefined
+      if (review) {
+        const c = await ownerToken(own, `remove:${id}`, pw)
+        if (!c.ok) return c.error
+        tok = c.value
+      }
+      const r = await revokePairedPhone(id, own, tok)
+      return r.ok ? null : r.error
+    }, (s) =>
+      s.maybeDone
+        ? `It isn’t clear whether this phone was removed: ${WHY_STOPPED[s.why]}. Look at your phones, and remove it again if it’s still there.`
+        : `Couldn’t remove this phone: ${stoppedWords(s)}`)
     await reload()
-    return r.ok ? null : r.error
+    return failed
   }
 
   /** 0.46.20: the owner keeps a phone paired from the owner token. */
   const keep = async (id: string, pw = ''): Promise<DaemonError | null> => {
-    const c = await ownerToken(`keep:${id}`, pw)
-    if (!c.ok) return c.error
-    const r = await keepPairedPhone(id, scope, c.value)
+    const failed = await asOne(async (own) => {
+      const c = await ownerToken(own, `keep:${id}`, pw)
+      if (!c.ok) return c.error
+      const r = await keepPairedPhone(id, own, c.value)
+      return r.ok ? null : r.error
+    }, (s) =>
+      s.maybeDone
+        ? `It isn’t clear whether this phone was kept: ${WHY_STOPPED[s.why]}. Look at your phones, and pair it again if it’s missing.`
+        : `Couldn’t keep this phone: ${stoppedWords(s)}`)
     await reload()
-    return r.ok ? null : r.error
+    return failed
   }
 
   const hideCode = (): void => {
@@ -411,18 +436,22 @@ function usePhonePairing(mode: PhonePairingMode, scope: ServerScope, nowMs: () =
 
 type Pairing = ReturnType<typeof usePhonePairing>
 
-export function PhonePairing({
-  mode,
-  scope,
-  nowMs = defaultNow,
-}: {
+interface PhonePairingProps {
   mode: PhonePairingMode
   /** The server to talk to (Settings: the window's primary server; the
    *  profile modal: the window's own server). */
   scope: ServerScope
   /** Test seam for the countdown. */
   nowMs?: () => number
-}): React.JSX.Element {
+}
+
+/** One sign-in's: the next one gets a panel of its own, with nothing of the
+ *  phones, codes and passwords of the one before, and reads the list anew. */
+export function PhonePairing(props: PhonePairingProps): React.JSX.Element {
+  return <PhonePairingPanel key={useSignInAt(props.scope)} {...props} />
+}
+
+function PhonePairingPanel({ mode, scope, nowMs = defaultNow }: PhonePairingProps): React.JSX.Element {
   const p = usePhonePairing(mode, scope, nowMs)
   return mode === 'all' ? <PairingCards p={p} /> : <PairingCompact p={p} />
 }
@@ -482,6 +511,9 @@ function CodePanel({ code, left, onHide }: { code: PairCode; left: number; onHid
     </div>
   )
 }
+
+/** The server's reason, or why this window broke it off. */
+const saidOr = (e: DaemonError, next = ''): string => (e.code === STOPPED ? e.hint : `The server said: ${e.hint.replace(/[.\s]+$/, '')}.${next ? ` ${next}` : ''}`)
 
 function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
   const [confirming, setConfirming] = useState<PairedPhone | null>(null)
@@ -562,7 +594,7 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
             <p className={SETTING_ROW_HINT}>
               {outcome.kind === 'expired'
                 ? 'Make a new one and scan it within 10 minutes.'
-                : 'A newer code replaced it, or the login changed. Make a new one to pair.'}
+                : `${CODE_VOID.charAt(0).toUpperCase()}${CODE_VOID.slice(1)}. Make a new one to pair.`}
             </p>
           </div>
           <div className="flex items-center gap-2 flex-shrink-0">
@@ -665,7 +697,7 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
             p.codeError ? (
               <Callout tone="error" role="alert" className="type-hint space-y-0.5" data-pair-code-error="">
                 <p className="font-medium">Couldn&apos;t make a pairing code.</p>
-                <p>The server said: {p.codeError.hint.replace(/[.\s]+$/, '')}. Try again.</p>
+                <p>{saidOr(p.codeError, 'Try again.')}</p>
               </Callout>
             ) : undefined
           }
@@ -687,6 +719,7 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
       kind="error"
       title="Couldn't load your paired phones"
       detail={p.loadError?.hint}
+      ours={p.loadError?.code === STOPPED}
       action={
         <Button onClick={() => void retryLoad()} disabled={retrying}>
           {retrying ? 'Trying…' : 'Try again'}
@@ -745,7 +778,7 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
         {view && p.loadError && (
           <div className="px-4 py-3">
             <Callout tone="error" role="alert" className="type-hint" data-pair-error="">
-              Couldn&apos;t refresh the list. The server said: {p.loadError.hint.replace(/[.\s]+$/, '')}.
+              Couldn&apos;t refresh the list. {saidOr(p.loadError)}
             </Callout>
           </div>
         )}
@@ -794,7 +827,7 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
                 )}
                 {keeping === d.id && keepError && (
                   <p className="mt-1 type-hint text-[var(--color-status-error-soft)]" role="alert" data-pair-keep-error="">
-                    Couldn&apos;t keep it: {keepError.hint.replace(/[.\s]+$/, '')}.
+                    {keepError.code === STOPPED ? keepError.hint : `Couldn't keep it: ${keepError.hint.replace(/[.\s]+$/, '')}.`}
                   </p>
                 )}
               </div>
@@ -877,7 +910,7 @@ function PairingCards({ p }: { p: Pairing }): React.JSX.Element {
             />
           )}
           {removeError && (
-            <FailedNote what={confirming.kind === 'watch' ? "Couldn't remove this watch." : "Couldn't remove this phone."} next="It's still paired. Try again." detail={removeError.hint} />
+            <FailedNote what={confirming.kind === 'watch' ? "Couldn't remove this watch." : "Couldn't remove this phone."} {...(removeError.code === STOPPED ? { next: removeError.hint, detail: null } : { next: "It's still paired. Try again.", detail: removeError.hint })} />
           )}
         </AccessSheet>
       )}
@@ -937,7 +970,7 @@ function PairingCompact({ p }: { p: Pairing }): React.JSX.Element {
           <p className="m-0 type-hint text-[var(--color-text-secondary)]">
             {outcome.kind === 'expired'
               ? 'This code expired before a phone used it.'
-              : 'This code can no longer be used: a newer code replaced it, or the login changed.'}
+              : `This code can no longer be used: ${CODE_VOID}.`}
           </p>
           <div className="flex items-center gap-2">
             <Button variant="accent" disabled={p.busy} onClick={p.again}>
@@ -1102,7 +1135,7 @@ function PairingCompact({ p }: { p: Pairing }): React.JSX.Element {
               </div>
               {asking === d.id && removeError && (
                 <p className="mt-1 type-hint text-[var(--color-status-error-soft)]" role="alert">
-                  Couldn&apos;t remove it: {removeError.hint.replace(/[.\s]+$/, '')}. It&apos;s still paired.
+                  {removeError.code === STOPPED ? removeError.hint : `Couldn't remove it: ${removeError.hint.replace(/[.\s]+$/, '')}. It's still paired.`}
                 </p>
               )}
             </li>

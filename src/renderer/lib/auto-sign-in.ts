@@ -36,7 +36,12 @@ export interface AutoSignInSkipped {
 
 export type AutoSignInResult = LoginResult | AutoSignInSkipped
 
-const inflight = new Map<string, Promise<AutoSignInResult>>()
+/** `who`: which saved entry signs in, and under which name. */
+const inflight = new Map<string, { who: string; result: Promise<AutoSignInResult> }>()
+const whoOf = (host: ConnectHost): string => `${host.id}\n${(host.username ?? '').trim().toLowerCase()}`
+/** Renewals under way that somebody's click waits for as well (`pickHost`). A
+ *  sign-in card says for itself what it waits for (`signInBy`). */
+const claimed = new Set<string>()
 
 function label(host: ConnectHost): string {
   return host.label || host.hostname
@@ -49,6 +54,8 @@ function blockAfter(key: string, result: LoginResult): void {
     return
   }
   switch (result.kind) {
+    case 'replaced':
+      return
     case 'auth':
     case 'not-found':
       loginCoordinator.setBlock(key, 'refused')
@@ -67,7 +74,7 @@ async function run(
   key: string,
   host: ConnectHost,
   password: string,
-  opts: { revival?: boolean; leased?: boolean; forOpen?: OpenSignInKind },
+  opts: { revival?: boolean; from?: string; leased?: boolean; forOpen?: OpenSignInKind },
 ): Promise<AutoSignInResult> {
   const block = opts.forOpen && loginCoordinator.blockForOpen ? loginCoordinator.blockForOpen(key, opts.forOpen) : loginCoordinator.block(key)
   if (block) {
@@ -91,7 +98,13 @@ async function run(
     // A revival is this saved login signing in again by itself: the pool
     // keeps what it knew for the same person (connect-host-hooks).
     const result = opts.revival
-      ? await asSilentLogin(key, () => loginToHost(host, password, undefined, { revival: true }))
+      ? await asSilentLogin(key, () => loginToHost(host, password, undefined, {
+          revival: true,
+          from: opts.from,
+          // Signed out here, or removed there, meanwhile: that stands.
+          unwanted: () => ['signed-out', 'kicked'].includes(loginCoordinator.block(key)?.reason ?? ''),
+          claimed: () => claimed.has(key),
+        }))
       : await loginToHost(host, password, undefined, { revival: opts.revival })
     blockAfter(key, result)
     return result
@@ -102,22 +115,38 @@ async function run(
 
 /**
  * One automatic sign-in to `host` with its saved `password`, or the reason
- * none was made. `leased`: the caller already holds the coordinator's lease
- * and spent the budget (the connection pool).
+ * none was made. `from`: the session a revival goes on from. `leased`: the
+ * caller already holds the coordinator's lease and spent the budget (the
+ * connection pool).
  */
 export function autoSignIn(
   host: ConnectHost,
   password: string,
-  opts: { revival?: boolean; leased?: boolean; forOpen?: OpenSignInKind } = {},
+  opts: { revival?: boolean; from?: string; leased?: boolean; forOpen?: OpenSignInKind } = {},
 ): Promise<AutoSignInResult> {
   const key = homeHostKey(host)
   const existing = inflight.get(key)
-  if (existing) return existing
+  if (existing) {
+    // Another login's answer is not this one's: it comes after.
+    if (existing.who !== whoOf(host)) {
+      const then = (): Promise<AutoSignInResult> => autoSignIn(host, password, opts)
+      return existing.result.then(then, then)
+    }
+    if (!opts.revival) claimed.add(key)
+    return existing.result
+  }
   const p = run(key, host, password, opts).finally(() => {
     inflight.delete(key)
+    claimed.delete(key)
   })
-  inflight.set(key, p)
+  inflight.set(key, { who: whoOf(host), result: p })
   return p
+}
+
+/** This login's automatic sign-in that is under way, or null. */
+export function autoSignInUnderWay(host: ConnectHost): Promise<AutoSignInResult> | null {
+  const existing = inflight.get(homeHostKey(host))
+  return existing?.who === whoOf(host) ? existing.result : null
 }
 
 // A sign-in that lands (by hand, or a full session after a new password)
@@ -160,4 +189,5 @@ export async function canForgetSaved(host: ConnectHost): Promise<boolean> {
 /** Test-only: forget in-flight tries. */
 export function __resetAutoSignInForTests(): void {
   inflight.clear()
+  claimed.clear()
 }

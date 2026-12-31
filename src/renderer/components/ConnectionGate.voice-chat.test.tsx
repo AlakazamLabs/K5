@@ -165,6 +165,7 @@ it('the gate says whose session it is, as the server named it, before the app is
 })
 
 describe('the gate screen on the web client', () => {
+
   it("can't carry a call: says so and offers only Sign out", async () => {
     const onSignOut = vi.fn(async () => undefined)
     const recheck = vi.fn()

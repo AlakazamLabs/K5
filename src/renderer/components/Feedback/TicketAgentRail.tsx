@@ -61,6 +61,8 @@ import { useChatSessionTurn, type ChatSessionTarget } from '@/components/Thread/
 import { ZenActivityDrawer } from '@/components/Zen/widgets/ZenActivityDrawer'
 import { hasSelectionWithin } from '@/components/FileViewerPane/FileViewerPane'
 import { clearTicketDraft, getTicketDraft, setTicketDraft } from '@/lib/composer-drafts'
+import { keyByNow } from '@/lib/unsent-words'
+import { useTypedBox } from '@/lib/use-typed-key'
 import { ThreadAttachmentSourceProvider, ticketAttachmentSource } from '@/components/Thread/ThreadImageObjects'
 import { threadAttachmentRefusalText } from '@/lib/thread-compose-attachments'
 import { TicketComposeFileChips, ticketComposeAttach, useTicketComposeFiles } from './TicketComposeFiles'
@@ -388,11 +390,11 @@ export function ThreadTab({
   // On a Home ticket, "you" is that server's names for your login there.
   const isYou = useTicketIsYou()
   // Drafts are kept per server and ticket.
-  const draftKey = useTicketDraftKey(ticketId)
+  const draftApi = useRef<ThreadChatDraftApi>(null)
+  const { key: draftKey, box: draftBox, here: boxHere } = useTypedBox(scope, useTicketDraftKey(ticketId), getTicketDraft, draftApi)
   // Drafts survive unmount (leave ticket / switch tabs or pages). The text
   // lives in the message box (a keystroke never re-renders the comments);
   // this reads and clears it through `draftApi`.
-  const draftApi = useRef<ThreadChatDraftApi>(null)
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [deliveryMiss, setDeliveryMiss] = useState<string | null>(null)
@@ -464,6 +466,7 @@ export function ThreadTab({
   const composeFiles = useTicketComposeFiles({
     // Its saved chips are kept under the draft's key (per server and ticket).
     ticketId: draftKey,
+    here: boxHere,
     scope,
     workspacePath: item?.projectPath ?? null,
     on: attach.on,
@@ -602,9 +605,9 @@ export function ThreadTab({
     })
     if (!saved) return
     // Clear only what was saved: text typed meanwhile stays.
-    if (draftApi.current?.get() === text) {
+    if (boxHere() && draftApi.current?.get() === text) {
       draftApi.current?.set('')
-      clearTicketDraft(draftKey)
+      clearTicketDraft(keyByNow(draftKey))
     }
     for (const f of held) composeFiles.remove(f.path)
   }
@@ -637,8 +640,8 @@ export function ThreadTab({
     if (!text && !(attach.on && composeFiles.files.length > 0)) return
     void submit(async () => {
       await send(text, false)
-      draftApi.current?.set('')
-      clearTicketDraft(draftKey)
+      if (boxHere()) draftApi.current?.set('')
+      clearTicketDraft(keyByNow(draftKey))
     })
   }
 
@@ -691,7 +694,7 @@ export function ThreadTab({
       </SelectableRegion>
 
       <ThreadChatDraftComposer
-        key={ticketId}
+        key={draftBox}
         apiRef={draftApi}
         initialValue={getTicketDraft(draftKey)}
         onDraftChange={persistDraft}

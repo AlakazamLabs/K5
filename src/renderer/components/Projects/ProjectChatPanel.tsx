@@ -89,6 +89,8 @@ import {
   setProjectChatDraft,
 } from '@/lib/composer-drafts'
 import { primaryScope, type ServerScope } from '@/kessel/server-scope'
+import { keyByNow } from '@/lib/unsent-words'
+import { useTypedBox } from '@/lib/use-typed-key'
 import { hostPool } from '@/lib/host-pool-instance'
 import { savedHostForKey } from '@/lib/host-key'
 import { useConnectHostStore } from '@/stores/connect-host'
@@ -222,7 +224,8 @@ export default function ProjectChatPanel({
   // never re-renders the stream; this reads and clears it via `draftApi`.
   const draftApi = useRef<ThreadChatDraftApi>(null)
   const [busy, setBusy] = useState(false)
-  const persistDraft = useCallback((text: string) => setProjectChatDraft(show.id, text), [show.id])
+  const { key: draftKey, box: draftBox, here: boxHere } = useTypedBox(scopeProp ?? primaryScope(), show.id, getProjectChatDraft, draftApi)
+  const persistDraft = useCallback((text: string) => setProjectChatDraft(draftKey, text), [draftKey])
 
   useEffect(() => {
     clearStuckBodyUserSelect()
@@ -406,8 +409,8 @@ export default function ProjectChatPanel({
     postProjectGroupMessage(scope, show.id, text, clientMsgId)
       .then((posted) => {
         retryIdRef.current = null
-        draftApi.current?.set('')
-        clearProjectChatDraft(show.id)
+        if (boxHere()) draftApi.current?.set('')
+        clearProjectChatDraft(keyByNow(draftKey))
         // The person's own message: the list lands on it when it shows.
         sentRef.current = true
         setLastPost({
@@ -434,7 +437,7 @@ export default function ProjectChatPanel({
       })
       .catch((e) => setSendError(e instanceof Error ? e.message : String(e)))
       .finally(() => setBusy(false))
-  }, [busy, show.id])
+  }, [busy, show.id, draftKey, boxHere])
 
   // §6.7.3 polish — resizable width: the persisted store value, with a
   // panel-local live value while a drag is in flight (drag live,
@@ -508,11 +511,11 @@ export default function ProjectChatPanel({
     if (!text.trim()) return
     if (!(await stash.save({ text }))) return
     // Clear only what was saved: text typed meanwhile stays.
-    if (draftApi.current?.get() === text) {
+    if (boxHere() && draftApi.current?.get() === text) {
       draftApi.current?.set('')
-      clearProjectChatDraft(show.id)
+      clearProjectChatDraft(keyByNow(draftKey))
     }
-  }, [show.id, stash])
+  }, [draftKey, boxHere, stash])
   // The PoC's working strip: posts land in the PoC workspace's agent
   // (`deliver_live`, its pinned Chat: v2 agent name = project id). From
   // the daemon's activity rows; no PoC, no strip.
@@ -710,9 +713,9 @@ export default function ProjectChatPanel({
           </div>
         ) : (
           <ThreadChatDraftComposer
-            key={show.id}
+            key={draftBox}
             apiRef={draftApi}
-            initialValue={getProjectChatDraft(show.id)}
+            initialValue={getProjectChatDraft(draftKey)}
             onDraftChange={persistDraft}
             testId="project-chat-compose"
             inputTestId="project-chat-input"

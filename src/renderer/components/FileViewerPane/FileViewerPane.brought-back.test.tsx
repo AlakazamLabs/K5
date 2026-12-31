@@ -52,7 +52,8 @@ vi.mock('@/lib/editor/save-model/drafts', async (importOriginal) => {
 
 import { renderInPrimaryRoom } from '@/test-utils/primary-room'
 import { setEditorPreview } from '@/lib/editor/preview-switch'
-import { putDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
+import { putDraft } from '@/test-utils/kept-texts'
+import { resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { FileViewerPane } from './FileViewerPane'
 
 const DISK = 'as saved\n'

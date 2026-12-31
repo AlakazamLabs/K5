@@ -267,9 +267,14 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
     // Its own agent's passport is an agent's, from inside the service too.
     let agent = passport(&ws);
     hidden(&service_says(port, &format!("/as?{}", enc(&agent))).await["body"], "a passport from inside the service");
-    // A call relayed for someone else, or with a browser's cookie.
+    // A call relayed for someone else.
     hidden(&service_says(port, "/proxied").await["body"], "with a proxy's header");
-    hidden(&service_says(port, "/cookie").await["body"], "with the token in a cookie");
+    // A token in a browser's cookie is none.
+    let nothing = |v: &Value, what: &str| {
+        assert!([401, 403].contains(&v["status"].as_i64().unwrap_or(0)), "{what}: status {}", v["status"]);
+        assert!(v["body"].get("dsn").is_none() && !v.to_string().contains(&password), "{what}: no address");
+    };
+    nothing(&service_says(port, "/cookie").await, "with the token in a cookie");
     // Another workspace's: as everyone gets it.
     let v = service_says(port, &format!("/of?{}", guest.id)).await;
     assert_eq!((&v["status"], &v["body"]["dsnHasPassword"]), (&json!(200), &json!(false)), "another workspace's address");
@@ -347,9 +352,12 @@ async fn scenario(pg: &'static dyn SystemOps, pg_port: u16, major: u32, psql: &s
     // Clean mode refuses the owner token, however it comes.
     let r = post(d.port, "/cli/app/clean-mode", OWNER, json!({"app": "dsnbff", "on": true, "restart": true})).await;
     assert_eq!(r.status, 200, "clean mode on");
-    for path in ["/first", "/ask", "/ask?reveal=1", "/header", "/proxied", "/proxied?reveal=1", "/cookie", "/cookie?reveal=1"] {
+    for path in ["/first", "/ask", "/ask?reveal=1", "/header", "/proxied", "/proxied?reveal=1"] {
         let v = service_says(port, path).await;
         assert_eq!((&v["status"], &v["body"]["error"]["code"]), (&json!(403), &json!("owner_token_from_app")), "{path}");
+    }
+    for path in ["/cookie", "/cookie?reveal=1"] {
+        nothing(&service_says(port, path).await, path);
     }
     for (name, of) in [("dsnbff", &ws), ("guestbff", &guest)] {
         assert_eq!(post(d.port, "/cli/publish/rm", OWNER, json!({"name": name, "project": of.id})).await.status, 200, "rm {name}");

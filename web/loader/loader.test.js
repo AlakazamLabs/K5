@@ -431,3 +431,63 @@ describe('a version whose web page is not here', () => {
     assert.deepEqual(went, ['/app/0.47.8/index.html']);
   });
 });
+
+describe('whose version it asks for', () => {
+  const body = { version: '9.9.9', phase: 'ready' };
+  async function asked(session, statusOf) {
+    const prev = { fetch: globalThis.fetch, storage: Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage') };
+    const named = [];
+    Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, get: session });
+    globalThis.fetch = async (url, init) => {
+      assert.equal(url, '/boot-status', 'no session in the address');
+      assert.equal(init.credentials, 'same-origin');
+      assert.equal(init.cache, 'no-store');
+      // As a browser does it: a value no header can carry throws.
+      const who = new Headers(init.headers).get('authorization') || '';
+      named.push(who);
+      const status = statusOf(who);
+      return { ok: status === 200, status, json: async () => body };
+    };
+    try {
+      return { version: await resolveVersion({}), named };
+    } finally {
+      globalThis.fetch = prev.fetch;
+      if (prev.storage) Object.defineProperty(globalThis, 'sessionStorage', prev.storage);
+      else delete globalThis.sessionStorage;
+    }
+  }
+  const holds = (token) => () => ({ getItem: (k) => (k === 'k2_web.session_token' ? token : null) });
+
+  it("names this tab's session", async () => {
+    assert.deepEqual(await asked(holds('tab-1'), () => 200), { version: '9.9.9', named: ['Bearer tab-1'] });
+  });
+
+  it('names nobody without one, or where the browser keeps none', async () => {
+    assert.deepEqual((await asked(holds(null), () => 200)).named, ['']);
+    assert.deepEqual((await asked(() => { throw new Error('blocked'); }, () => 200)).named, ['']);
+  });
+
+  it('a session the server refuses: asked once more without it', async () => {
+    for (const status of [401, 403]) {
+      assert.deepEqual(await asked(holds('tab-1'), (who) => (who ? status : 200)), { version: '9.9.9', named: ['Bearer tab-1', ''] });
+    }
+    const named = [];
+    await assert.rejects(asked(holds('tab-1'), (who) => { named.push(who); return 403; }));
+    assert.deepEqual(named, ['Bearer tab-1', ''], 'once, not for ever');
+  });
+
+  it('any other answer is the answer: not asked again', async () => {
+    for (const status of [429, 500, 502, 504]) {
+      const named = [];
+      await assert.rejects(asked(holds('tab-1'), (who) => { named.push(who); return status; }), { status });
+      assert.deepEqual(named, ['Bearer tab-1'], String(status));
+    }
+  });
+
+  it('what no header can carry is no session', async () => {
+    assert.deepEqual((await asked(holds(' tab-1\n'), () => 200)).named, ['Bearer tab-1'], 'trimmed');
+    for (const odd of ['tab 1', 'tab\n1', 'tab\u00001', 't\u00e4b', '\u6f22', '   ']) {
+      assert.deepEqual(await asked(holds(odd), () => 200), { version: '9.9.9', named: [''] }, JSON.stringify(odd));
+    }
+  });
+});

@@ -67,6 +67,8 @@ export interface EditorProps {
   renderEditor: (o: EditorMountOptions) => React.ReactNode
   /** The file's own preview (CSV, HTML, Mermaid, diagram, DXF): the code editor's Preview. */
   renderPreview?: () => React.ReactNode
+  /** Unsaved text was brought back: the text shows, not a preview that may draw the file as saved. */
+  broughtBack?: boolean
 }
 
 export const fileNameOf = (filePath: string): string => filePath.split('/').pop() || filePath

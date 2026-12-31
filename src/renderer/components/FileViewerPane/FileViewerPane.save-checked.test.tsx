@@ -21,7 +21,8 @@ vi.mock('@/lib/daemon-cli', async (importOriginal) => {
   return {
     ...actual,
     daemonCliGet: (...args: unknown[]) => daemonCliGet(...args),
-    daemonCliPost: (...args: unknown[]) => daemonCliPost(...args),
+    // As the request layer does it: right before the request leaves.
+    daemonCliPost: (...args: unknown[]) => ((args[3] as { onSent?: () => void } | undefined)?.onSent?.(), daemonCliPost(...args)),
   }
 })
 vi.mock('@tauri-apps/api/core', () => ({
@@ -59,7 +60,7 @@ import { primaryRoom } from '@/stores/room'
 import { renderInPrimaryRoom } from '@/test-utils/primary-room'
 import { useTabsStore } from '@/stores/tabs'
 import { useToastStore } from '@/stores/toast'
-import { getDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
+import { getDraft, OWN_DRAFTS, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { sha256Hex } from '@/lib/editor/save-model/write'
 import { FileViewerPane, type FileViewerHandle } from './FileViewerPane'
 import type { Item, PaneGroup, Tab } from '@/stores/tabs'
@@ -501,7 +502,7 @@ describe('a save that gets no answer', () => {
     await settle(0)
     unmount()
     await settle(120)
-    expect((await getDraft(primaryScope().hostKey, FILE))?.text).toBe(MINE)
+    expect((await getDraft(OWN_DRAFTS, FILE))?.text).toBe(MINE)
     expect(useToastStore.getState().toasts).toHaveLength(1)
   })
 })
@@ -556,7 +557,7 @@ describe('a page without a secure connection (no crypto.subtle)', () => {
 })
 
 describe('leaving the usual viewer with unsaved text', () => {
-  const draft = async (path: string): Promise<string | undefined> => (await getDraft(HOST, path))?.text
+  const draft = async (path: string): Promise<string | undefined> => (await getDraft(OWN_DRAFTS, path))?.text
   let HOST = ''
   beforeEach(() => {
     HOST = primaryScope().hostKey

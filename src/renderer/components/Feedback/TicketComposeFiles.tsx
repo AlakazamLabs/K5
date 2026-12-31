@@ -22,6 +22,7 @@ import type { ServerScope } from '@/kessel/server-scope'
 import type { ComposeInsertDetail } from '@/lib/external-drop-router'
 import { composePaste } from '@/lib/compose-paste'
 import { getTicketDraftFiles, setTicketDraftFiles } from '@/lib/composer-drafts'
+import { keyByNow } from '@/lib/unsent-words'
 import { composeAttachPlan, pickLocalComposeFiles, pickRemoteComposeFile } from '@/lib/pick-compose-files'
 import {
   THREAD_POST_TOO_MANY_FILES,
@@ -82,12 +83,16 @@ export interface TicketComposeFilesApi {
  *  (an upload failed, too many files) go to `onError`. */
 export function useTicketComposeFiles({
   ticketId,
+  here,
   scope,
   workspacePath,
   on,
   onError,
 }: {
+  /** Where its chips are kept (`useTypedBox`'s key). */
   ticketId: string
+  /** Is this ticket's box, of this sign-in, still on screen? */
+  here: () => boolean
   scope: ServerScope
   workspacePath: string | null
   on: boolean
@@ -132,13 +137,19 @@ export function useTicketComposeFiles({
       }
       if (!got || got.length === 0) return
       const more = got
+      if (!here()) {
+        // Another ticket or another login shows here by now: they wait in their own.
+        const own = keyByNow(ticketId)
+        setTicketDraftFiles(own, mergeThreadComposeFiles(getTicketDraftFiles(own), more).files)
+        return
+      }
       setFiles((cur) => {
         const merged = mergeThreadComposeFiles(cur, more)
         if (merged.dropped > 0) errRef.current(THREAD_POST_TOO_MANY_FILES)
         return merged.files
       })
     },
-    [on, scope, workspacePath],
+    [on, scope, workspacePath, ticketId, here],
   )
   const remove = useCallback((path: string) => setFiles((cur) => cur.filter((f) => f.path !== path)), [])
   const clear = useCallback(() => {

@@ -8,12 +8,16 @@
 //   file_exists   it expected none and one is there; current as above
 // An App guest gets the hash only (no content), so K2 can't merge for them.
 
+import type { Author } from '@/lib/author'
+import { knownReason } from '@/lib/known-reason'
+import { WHY_STOPPED } from '@/lib/sign-in-words'
 import { daemonCliPost } from '@/lib/daemon-cli'
 import type { ServerScope } from '@/kessel/server-scope'
-import { clearDraft, putDraft } from './drafts'
+import { clearDraft, putDraft, type DraftHome } from './drafts'
 import type { ConflictCode } from './reducer'
 import { PRODUCT_NAME } from '@/lib/brand'
 import { sha256Bytes } from '@/lib/sha256'
+import { unansweredWrites, writerOf } from './unanswered'
 
 export const EXPECT_ABSENT = 'absent'
 
@@ -56,41 +60,60 @@ export function writeTimeoutMs(text: string): number {
   return 30_000 + Math.ceil(new TextEncoder().encode(text).length / 65_536) * 1000
 }
 
-/** The write may have landed all the same: no answer came (given up, the line
- *  broke), or only a gateway's. */
-export function mayHaveLanded(err: unknown): boolean {
+/** Refusals of this window's own: nothing was sent. */
+const NEVER_SENT: ReadonlySet<string> = new Set(['HostSwitchedError', 'RecoveringError', 'NoMoreTries', 'ServerRemovedError', 'ViewOnlyWriteError', 'RoomWriteRefusedError', 'HomeWriteRefusedError', 'HomeKeyOnlyError', 'NotTheAuthorError'])
+
+/** No answer came (given up, the line broke), or only a gateway's. */
+export const noAnswer = (err: unknown): boolean => {
   const status = (err as { status?: unknown } | null)?.status
   return typeof status !== 'number' || status >= 500
 }
 
-/** By server and file: the hashes of texts sent whose writes may have landed.
- *  A file that holds one of them holds our own text, no other save. */
-const unanswered = new Map<string, Set<string>>()
+/** The write may have landed all the same. */
+export const mayHaveLanded = (err: unknown): boolean => !(err instanceof Error && NEVER_SENT.has(err.name)) && noAnswer(err)
+
+/** What is known of a write once it has left: whose, and where to. */
+export interface Sent {
+  key: string
+  by: Author
+}
+/** Did it leave, and nobody said what became of it? An earlier try can have
+ *  landed though the last one was refused here. */
+export const leftUnanswered = (sent: Sent | null, err: unknown): sent is Sent => sent !== null && noAnswer(err)
+
+/** By server and file: the hashes of texts sent whose writes may have landed. */
+const unanswered = unansweredWrites<string>()
 
 /** Write `text` to `path` only if the file is still `base` (null: still absent).
  *  Resolves to the disk check's refusal; throws any other failure. A file that
  *  holds this text already is written; one that holds what an earlier write of
  *  ours put there, unanswered, is written from that. */
 export async function writeChecked(scope: ServerScope, path: string, text: string, base: string | null): Promise<WriteResult> {
-  const key = `${scope.connectionKey}\n${path}`
+  let sent: Sent | null = null
+  // Right before it leaves: before that somebody else could still sign in, or
+  // the window go to another server.
+  const onSent = (): void => void (sent = { key: `${scope.connectionKey}\n${path}`, by: writerOf(scope) })
   let expect = await expectFor(base)
   for (let again = false; ; again = true) {
+    sent = null
     try {
-      await daemonCliPost(scope, 'fs/write-file', { path, content: text, expect }, { timeoutMs: writeTimeoutMs(text) })
+      await daemonCliPost(scope, 'fs/write-file', { path, content: text, expect }, { timeoutMs: writeTimeoutMs(text), onSent })
     } catch (err) {
       const c = conflictOf(err)
+      const it = sent as Sent | null
       if (!c) {
-        if (mayHaveLanded(err)) unanswered.set(key, (unanswered.get(key) ?? new Set()).add(await sha256Hex(text)))
+        if (leftUnanswered(it, err)) unanswered.add(it.key, await sha256Hex(text), it.by)
         throw err
       }
       const there = c.current?.sha256
       if (there === undefined || there !== (await sha256Hex(text))) {
-        if (again || there === undefined || !unanswered.get(key)?.has(there)) return { ok: false, ...c }
+        if (again || there === undefined || it === null || !unanswered.of(it.key, it.by).includes(there)) return { ok: false, ...c }
         expect = there
         continue
       }
     }
-    unanswered.delete(key)
+    const it = sent as Sent | null
+    if (it !== null) unanswered.answered(it.key, it.by)
     return { ok: true }
   }
 }
@@ -99,46 +122,44 @@ export async function writeChecked(scope: ServerScope, path: string, text: strin
  *  check refused it (`code`) or the write failed (`error`). */
 export type LeaveResult =
   | { written: true }
-  | { written: false; code: ConflictCode; error?: undefined }
-  | { written: false; code: null; error: unknown }
+  | { written: false; code: ConflictCode; error?: undefined; /** This computer has the draft. */ kept: boolean }
+  | { written: false; code: null; error: unknown; kept: boolean }
 
 /** The tab closed (or the workspace switched) with unsaved words: the same
  *  checked write. If it lands the draft goes; if not (an outside save, a
  *  missing file, any failure) nothing is overwritten and the words stay as
  *  this computer's draft, so the file's next open in the editor frame brings
  *  them back. Resolves to what happened, so the caller can say so. */
-export async function leaveWrite(scope: ServerScope, path: string, text: string, base: string | null): Promise<LeaveResult> {
-  let kept: LeaveResult
+export async function leaveWrite(scope: ServerScope, home: DraftHome, path: string, text: string, base: string | null): Promise<LeaveResult> {
+  let refused: { code: ConflictCode } | { code: null; error: unknown }
   try {
     const r = await writeChecked(scope, path, text, base)
     if (r.ok) {
-      await clearDraft(scope.hostKey, path)
+      await clearDraft(home, path)
       return { written: true }
     }
-    kept = { written: false, code: r.code }
+    refused = { code: r.code }
   } catch (error) {
-    kept = { written: false, code: null, error }
+    refused = { code: null, error }
   }
-  await putDraft(scope.hostKey, path, text, base)
-  return kept
+  return { written: false, ...refused, kept: await putDraft(home, path, text, base) }
 }
 
 /** Why a write failed, in words for the bar ("Couldn't save README.md: <reason>."). */
 export function failureReason(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err ?? '')
-  const m = raw.toLowerCase()
-  if (/no space left|enospc|disk full|quota/.test(m)) return 'the drive is full'
-  if (/read-only file system|erofs/.test(m)) return 'the drive is read-only'
-  if (/permission denied|eacces|eperm|not permitted/.test(m)) return `${PRODUCT_NAME} isn’t allowed to write it`
-  if (/timed? ?out|no answer from the server/.test(m)) return 'the server didn’t answer'
-  if (/failed to fetch|network|econnrefused|offline|load failed/.test(m)) return 'the server can’t be reached'
-  const clean = raw.trim().replace(/[.\s]+$/, '')
+  const known = knownReason(err)
+  if (known !== null) return known
+  const clean = textOf(err).trim().replace(/[.\s]+$/, '')
   if (!clean) return 'the server refused it'
   return clean.charAt(0).toLowerCase() + clean.slice(1)
 }
+const textOf = (err: unknown): string => (err instanceof Error ? err.message : String(err ?? ''))
 
 /** What to do after the second failure, for the bar's muted line. */
 export function failureHint(reason: string): string {
+  if (reason === WHY_STOPPED.nobody) return 'Sign in, then Retry. Your text stays here.'
+  if (reason === WHY_STOPPED.someone) return 'Save a copy, or sign in as yourself and Retry. Your text stays here.'
+  if (reason === WHY_STOPPED.unsure) return 'Retry, or save a copy. Your text stays here.'
   if (reason === 'the drive is full') return 'Free up some space, then try again. Your text stays here.'
   if (reason === `${PRODUCT_NAME} isn’t allowed to write it`) return 'Check who can write the file, or save a copy. Your text stays here.'
   if (reason === 'the drive is read-only') return 'Save a copy somewhere you can write. Your text stays here.'

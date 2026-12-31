@@ -1659,7 +1659,8 @@ pub fn change_password_audit_outcome(r: &CliResponse) -> &'static str {
 ///
 /// Deletes the caller's persisted session record — a per-device logout.
 /// The token is the caller's credential (passed in as `token` — from
-/// `?token=`, Bearer, or `k2_session` cookie after effective_auth_query);
+/// `?token=` or Bearer, or for a request that names none the `k2_session`
+/// cookie, `routes::session_cookie`);
 /// the OWNER token has no session record so logout is a no-op
 /// `{"success":true}` for it (idempotent). "Log out EVERYWHERE" is a
 /// different gesture (an epoch bump via change-password / disable), not
@@ -1668,7 +1669,7 @@ pub fn change_password_audit_outcome(r: &CliResponse) -> &'static str {
 /// Always returns `{"success":true}` — whether or not a record was found —
 /// so a logged-out/expired token can't be probed for existence. (K2 Connect
 /// #4.) The dispatcher additionally clears the `k2_session` cookie
-/// (`Max-Age=0`) on every logout response for the hosted web path.
+/// (`Max-Age=0`) for the hosted web path, unless it names another session.
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn handle_logout(token: &str) -> CliResponse {
     handle_logout_with_user(token).0

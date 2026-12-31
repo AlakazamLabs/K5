@@ -66,7 +66,7 @@ impl Writer {
 }
 
 /// Classify a TCP caller. `query` is the dispatcher's effective auth
-/// query (Bearer / cookie already folded into `token=`).
+/// query (Bearer / an App's cookie already folded into `token=`).
 pub fn writer_from_tcp(query: &str, bearer: Option<&str>, owner_token: &str) -> Writer {
     let presented = crate::routes::http::extract_token(query)
         .filter(|s| !s.is_empty())

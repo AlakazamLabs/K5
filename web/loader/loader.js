@@ -308,13 +308,34 @@
     }
   }
 
+  /** This tab's session, where the web client keeps it for a reload
+   *  (src/renderer/web/session-token.ts, WEB_SESSION_TOKEN_KEY). A server
+   *  tells its version to whoever is signed in. */
+  function tabSession() {
+    try {
+      var held = (sessionStorage.getItem('k2_web.session_token') || '').trim();
+      // Anything a header can't carry would stop the page here for good.
+      return /^[\x21-\x7e]+$/.test(held) ? held : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   function fetchBootStatus(timeoutMs) {
     var ms = timeoutMs == null ? BOOT_TIMEOUT_MS : timeoutMs;
-    return fetch('/boot-status', {
-      method: 'GET',
-      credentials: 'same-origin',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(ms),
+    var ask = function (token) {
+      return fetch('/boot-status', {
+        method: 'GET',
+        credentials: 'same-origin',
+        cache: 'no-store',
+        headers: token ? { Authorization: 'Bearer ' + token } : {},
+        signal: AbortSignal.timeout(ms),
+      });
+    };
+    var session = tabSession();
+    return ask(session).then(function (res) {
+      // An older server refuses a session that has to set a new password.
+      return session && (res.status === 401 || res.status === 403) ? ask('') : res;
     }).then(function (res) {
       if (!res.ok) {
         var err = new Error('boot-status HTTP ' + res.status);

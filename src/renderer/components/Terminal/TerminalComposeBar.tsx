@@ -23,7 +23,7 @@
 // box; a failed send restores the text (the box reappearing IS the feedback).
 
 import { useRoom, useRoomProjects } from '@/components/Room/RoomContext'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { leaveComposeHandoff, takeComposeHandoff } from './composeHandoff'
 import { createPortal } from 'react-dom'
 import { onSignInMark, signInMark } from '@/lib/press'
@@ -101,6 +101,9 @@ import {
 import { isThreadImageFile } from '@/lib/thread-image-thumbs'
 import type { ComposeInsertDetail } from '@/lib/external-drop-router'
 import { scopedKey } from '@/kessel/server-scope'
+import { isWebClient } from '@/lib/is-web'
+import { askWebPersonKey, useSignIn } from '@/lib/sign-in-here'
+import { keyByNow, nobodysWords, nobodysWordsRead, unsentKey, withWaiting } from '@/lib/unsent-words'
 import { useBrowserOverlay } from '@/lib/browser-overlay'
 import { COMPOSE_TOOL, ComposeAttachButton, ComposeAttachmentChip, ComposeImageThumb } from '@/components/Thread/ComposeAttach'
 import { useThreadComposeDrawer } from '@/components/SessionView/threadComposeDrawer'
@@ -132,6 +135,7 @@ import { isMacPlatform } from '@/lib/desktop-chrome'
 import { isStashChord, readComposeFiles, stashChordLabel, stashSourceFor } from '@/lib/prompt-stash/compose'
 import { insertStashBelow, stashBody, type StashRecord } from '@/lib/prompt-stash/record'
 import { saveToStash, usePromptStashStore } from '@/stores/prompt-stash'
+import { stashFailed } from '@/lib/prompt-stash/failed'
 import { planStashRestore } from '@/lib/prompt-stash/restore'
 import { stashRestoreDeps } from '@/lib/prompt-stash/sync'
 import { composeSlashMenuSpot } from './compose-slash-placement'
@@ -230,7 +234,8 @@ export const COMPOSE_DRAFT_RESTORE_EVENT = 'k2:compose-draft-restore'
 /** The send is safe (in the Thread outbox on disk, or delivered): the saved
  *  draft may go, unless the person has typed something else since. Works
  *  after the box that sent it is gone. */
-function releaseStoredDraft(key: string, raw: string): void {
+function releaseStoredDraft(sentKey: string, raw: string): void {
+  const key = keyByNow(sentKey)
   if (!key) return
   try {
     if (localStorage.getItem(key) === raw) localStorage.removeItem(key)
@@ -242,7 +247,8 @@ function releaseStoredDraft(key: string, raw: string): void {
 /** The send was refused: its words go back to the box, saved first (the
  *  box that sent it may have been remounted or closed meanwhile). Never
  *  over words typed since. */
-function restoreStoredDraft(key: string, text: string): void {
+function restoreStoredDraft(sentKey: string, text: string): void {
+  const key = keyByNow(sentKey)
   if (!key || !text) return
   try {
     if (!localStorage.getItem(key)) localStorage.setItem(key, text)
@@ -254,7 +260,13 @@ function restoreStoredDraft(key: string, text: string): void {
   }
 }
 
-export function TerminalComposeBar({
+/** The box of whoever is signed in on its server: after another sign-in it
+ *  starts anew, from the words saved for whoever is here now. */
+export function TerminalComposeBar(props: TerminalComposeBarProps): React.JSX.Element | null {
+  return <ComposeBar key={useSignIn(useRoom().scope)} {...props} />
+}
+
+function ComposeBar({
   sessionId,
   workspacePath = '',
   onInjectInput,
@@ -331,7 +343,7 @@ export function TerminalComposeBar({
   // at all: memory only.
   const draftOwner = draftId ? `agent:${draftId}` : sessionId
   const draftKey = draftOwner
-    ? scopedKey(scope, sendOnThread ? `k2:composer:draft:${draftOwner}:thread` : `k2:composer:draft:${draftOwner}`)
+    ? unsentKey(scope, sendOnThread ? `${draftOwner}:thread` : draftOwner)
     : ''
   const [draft, setDraft] = useState<string>(() => {
     if (!draftKey) return ''
@@ -414,7 +426,7 @@ export function TerminalComposeBar({
   // they survive a tab switch and a refused send. Without the feature the
   // old path text goes into the draft.
   const threadFilesOn = sendOnThread && threadComposeAttachOn(scope)
-  const threadFilesKey = draftOwner ? `${scopedKey(scope, `k2:composer:draft:${draftOwner}:thread`)}:files` : ''
+  const threadFilesKey = draftOwner ? `${unsentKey(scope, `${draftOwner}:thread`)}:files` : ''
   const [threadFiles, setThreadFiles] = useState<ThreadComposeFile[]>(() =>
     threadFilesKey ? readThreadComposeFiles(threadFilesKey) : [],
   )
@@ -450,6 +462,12 @@ export function TerminalComposeBar({
   // Text typed while the box had no owner yet (memory only) stays on screen
   // and is saved under the owner it gets.
   const draftLoadedKey = useRef(draftKey)
+  const draftNow = useRef(draft)
+  draftNow.current = draft
+  // The words on hand are the last box's until the loaded ones are drawn.
+  const draftStale = useRef(false)
+  /** What this box saved last under its key. */
+  const draftSaved = useRef(draft)
   useEffect(() => {
     const prev = draftLoadedKey.current
     if (prev === draftKey) return
@@ -463,9 +481,18 @@ export function TerminalComposeBar({
       }
     }
     if (!prev && draftKey) {
+      draftStale.current = !draftNow.current && stored !== ''
       setDraft((cur) => cur || stored)
       return
     }
+    if (prev && keyByNow(prev) === draftKey) {
+      // The server said who this is: the same box, with what waited there.
+      const all = withWaiting(stored, draftSaved.current, draftNow.current)
+      draftStale.current = all !== draftNow.current
+      setDraft(all)
+      return
+    }
+    draftStale.current = stored !== draftNow.current
     setDraft(stored)
     setHistoryIndex(-1)
     historyDraftRef.current = ''
@@ -479,15 +506,23 @@ export function TerminalComposeBar({
   // has words or files: the PTY session's (before `agent:<draftId>`), and a
   // preview build's Thread pane key (`thread:<path>|<agent>`).
   const legacyDraftKeys = (() => {
-    if (!draftId) return [] as string[]
+    if (!draftId || !draftKey) return [] as string[]
     const keys: string[] = []
-    if (sessionId) keys.push(scopedKey(scope, sendOnThread ? `k2:composer:draft:${sessionId}:thread` : `k2:composer:draft:${sessionId}`))
+    if (sessionId) keys.push(unsentKey(scope, sendOnThread ? `${sessionId}:thread` : sessionId))
     if (sendOnThread && sessionChrome?.agentName === draftId) {
-      keys.push(scopedKey(scope, `k2:composer:draft:thread:${sessionChrome.projectPath?.trim() ?? ''}|${draftId}`))
+      keys.push(unsentKey(scope, `thread:${sessionChrome.projectPath?.trim() ?? ''}|${draftId}`))
     }
     return keys
   })()
   const legacyDraftKeysId = legacyDraftKeys.join('\n')
+  // Words kept for this chat without a login: that they are there, no more.
+  const nobodysBoxes = [
+    ...[draftOwner, sessionId].filter((o): o is string => !!o).map((o) => (sendOnThread ? `${o}:thread` : o)),
+    ...(sendOnThread && draftId ? [`thread:${sessionChrome?.projectPath?.trim() ?? ''}|${draftId}`] : []),
+  ].join('\n')
+  const [nobodysOk, setNobodysOk] = useState(0)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const nobodys = useMemo(() => nobodysWords(scope, nobodysBoxes.split('\n')), [scope, nobodysBoxes, draftKey, nobodysOk])
   useEffect(() => {
     if (!draftKey || !legacyDraftKeysId) return
     for (const key of legacyDraftKeysId.split('\n')) {
@@ -519,14 +554,20 @@ export function TerminalComposeBar({
   draftKeyRef.current = draftKey
   const keepStoredDraftRef = useRef<{ key: string; raw: string } | null>(null)
   useEffect(() => {
+    if (draftStale.current) {
+      draftStale.current = false
+      return
+    }
     if (!draftKey) return
     try {
       if (draft) {
         // New words: they are what is saved now.
         keepStoredDraftRef.current = null
         localStorage.setItem(draftKey, draft)
-      } else if (keepStoredDraftRef.current?.key !== draftKey) {
+        draftSaved.current = draft
+      } else if (!keepStoredDraftRef.current || keyByNow(keepStoredDraftRef.current.key) !== draftKey) {
         localStorage.removeItem(draftKey)
+        draftSaved.current = ''
         clearComposeCaret(draftKey)
       }
     } catch {
@@ -673,7 +714,7 @@ export function TerminalComposeBar({
       el.setSelectionRange(Math.min(handoff.start, len), Math.min(handoff.end, len))
     }
     return () => {
-      if (!el.isConnected || document.activeElement !== el) return
+      if (!el.isConnected || document.activeElement !== el || keyByNow(draftKey) !== draftKey) return
       // The words as they are now are the saved draft too (this box's own
       // save can be a keystroke behind), so a box built from storage a
       // render later starts from them.
@@ -1087,10 +1128,12 @@ export function TerminalComposeBar({
     if (!text && paths.length === 0) return
     setStashing(true)
     try {
-      const files = await readComposeFiles(scope, paths)
       const agent = threadAddr || agentName || workspacePath.split('/').pop() || ''
+      // Whose it is, as it is pressed: the files can take a while.
+      const [as, source] = [askWebPersonKey(), stashSourceFor(scope, agent, sessionChrome?.displayName || agentName)]
+      const files = await readComposeFiles(scope, paths)
       const result = await saveToStash(
-        { text, source: await stashSourceFor(scope, agent, sessionChrome?.displayName || agentName) },
+        { as, text, source: await source },
         files,
       )
       if (result.status !== 'saved') return
@@ -1103,7 +1146,7 @@ export function TerminalComposeBar({
       setHistoryIndex(-1)
       historyDraftRef.current = ''
     } catch (err) {
-      useToastStore.getState().addToast(`Couldn't stash: ${err instanceof Error ? err.message : String(err)}. Your draft is still here.`, 'error')
+      useToastStore.getState().addToast(stashFailed(err), 'error')
     } finally {
       setStashing(false)
     }
@@ -1389,9 +1432,11 @@ export function TerminalComposeBar({
   // And the waiting is over as soon as that login ends; the words stay.
   useEffect(() => {
     if (!queued) return
-    return onSignInMark(() => {
+    const check = (): void => {
       if (signInMark(scope) !== queuedMarkRef.current) setQueued(false)
-    })
+    }
+    check()
+    return onSignInMark(check)
   }, [queued, scope])
 
   // Never wait forever: no address in THREAD_ADDR_WAIT_MS, the send stops
@@ -1718,6 +1763,24 @@ export function TerminalComposeBar({
       {waitingLabel}.
     </p>
   ) : null
+  const nobodysNote =
+    nobodys.length > 0 ? (
+      <div data-testid="compose-nobodys-words" className="flex items-baseline gap-2 text-[11px] text-[var(--color-text-muted)]">
+        <p role="status" className="min-w-0 flex-1">
+          {`This ${isWebClient() ? 'browser' : 'computer'} has unsent text for this chat. It isn’t known who wrote it, so it isn’t shown.`}
+        </p>
+        <button
+          type="button"
+          className="flex-shrink-0 underline text-[var(--color-text-primary)] hover:opacity-80"
+          onClick={() => {
+            nobodysWordsRead(scope, nobodys)
+            setNobodysOk((n) => n + 1)
+          }}
+        >
+          OK
+        </button>
+      </div>
+    ) : null
   // A send error, or a waiting send that gave up (with Try again).
   const addrErrorText =
     threadAddrError ??
@@ -2021,6 +2084,7 @@ export function TerminalComposeBar({
       >
         {/* The fade behind the bar reaches over it (FOOTER_FADE_TARGETS). */}
         {extras?.above ? <div data-thread-compose-above="" style={{ marginBottom: 6 }}>{extras.above}</div> : null}
+        {nobodysNote ? <div style={{ marginBottom: 6 }}>{nobodysNote}</div> : null}
         {addrError ? <div style={{ marginBottom: 6 }}>{addrError}</div> : null}
         {modelError ? <div style={{ marginBottom: 6 }}>{modelError}</div> : null}
         {waitingNote ? <div style={{ marginBottom: 6 }}>{waitingNote}</div> : null}
@@ -2153,6 +2217,7 @@ export function TerminalComposeBar({
       onDragOver={handleDragOver}
       onDrop={handleDrop}
     >
+      {nobodysNote}
       {addrError}
       {modelError}
       {waitingNote}

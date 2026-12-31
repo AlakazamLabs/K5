@@ -7,6 +7,7 @@
 import { COMPOSE_BAR_SELECTOR } from '@/lib/compose-surface-drop'
 import { buildComposeDropPayload } from '@/lib/drop-payload'
 import { dropTextOrToast } from '@/lib/drop-refusal'
+import { keyByNow } from '@/lib/unsent-words'
 import {
   THREAD_POST_TOO_MANY_FILES,
   isInsideWorkspace,
@@ -45,7 +46,9 @@ function keepFiles(owner: string, paths: string[]): boolean {
 
 /** `files`: the box takes files as they are; those outside its workspace, and all
  *  for any other box, go in as text. False: nothing was kept, say so. */
-export function toBoxOf(owner: string, detail: ComposeInsertDetail, box: { files: boolean; workspacePath?: string }): boolean {
+export function toBoxOf(ownerThen: string, detail: ComposeInsertDetail, box: { files: boolean; workspacePath?: string }): boolean {
+  // Its login may have been named since the upload began.
+  const owner = keyByNow(ownerThen)
   const live = boxOf(owner)
   if (live) return !live.dispatchEvent(new CustomEvent('k2:compose-insert', { detail, cancelable: true }))
   let text: string | null = detail.data

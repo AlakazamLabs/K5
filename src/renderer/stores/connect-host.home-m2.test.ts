@@ -168,6 +168,12 @@ describe('MS61 — an address edit re-keys', () => {
     expect(rekeyHostScopedStorage(h.storage, 'b.k2.dev', 'b2.k2.dev')).toBe(0)
   })
 
+  it('typed words that find others under the new address stay where they are, both unchanged', () => {
+    for (const [k, v] of [['b.k2.dev|k2:composer:draft:p1', 'old'], ['b2.k2.dev|k2:composer:draft:p1', 'new'], ['b.k2.dev|k2:composer:draft:p2', 'same'], ['b2.k2.dev|k2:composer:draft:p2', 'same']]) h.storage.setItem(k, v)
+    rekeyHostScopedStorage(h.storage, 'b.k2.dev', 'b2.k2.dev')
+    expect(['b.k2.dev|k2:composer:draft:p1', 'b2.k2.dev|k2:composer:draft:p1', 'b.k2.dev|k2:composer:draft:p2'].map((k) => h.storage.getItem(k))).toEqual(['old', 'new', null])
+  })
+
   it('rewrites Home rows on the old key; a row already on the new address is dropped', () => {
     const store = createHomesStore({
       local: null,

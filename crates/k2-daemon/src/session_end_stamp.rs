@@ -14,7 +14,7 @@
 //! so the stamp sits in `routes::http::send_response*` and reads the
 //! request's session-shaped token from this task-local, noted once per
 //! request right after the effective auth query is built (Bearer,
-//! `?token=` and cookie folded in). The tombstone file is read only when a
+//! `?token=` and an App's cookie folded in). The tombstone file is read only when a
 //! 401/403 answer goes out with a noted token.
 
 use std::borrow::Cow;

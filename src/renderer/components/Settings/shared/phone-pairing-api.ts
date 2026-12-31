@@ -12,6 +12,7 @@
 // whether a password is needed, and every refusal; this only carries it.
 
 import { getDaemonWs, invalidateDaemonWs, daemonHttpBase } from '@/kessel/daemon-ws'
+import { begunBy, isLoginChanged } from '@/lib/begun-by'
 import { cliSearchParams, withDaemonFetch } from '@/web/session-token'
 import type { ServerScope } from '@/kessel/server-scope'
 
@@ -43,6 +44,10 @@ export interface PairedPhone {
    *  `paired_watch`): its claim. Null for a phone or from an older server. */
   attest: string | null
 }
+
+/** `code`: this window broke it off, the server said nothing. `hint` is the
+ *  whole sentence then. */
+export const STOPPED = 'login_changed'
 
 export interface DaemonError {
   code: string
@@ -184,20 +189,25 @@ async function call(
   try {
     return await callOnce(scope, path, params, init)
   } catch (err) {
+    if (isLoginChanged(err)) return { status: 0, body: { error: { code: STOPPED, hint: err.message } } }
     // Unreachable daemon / no credentials yet: an answer, never a throw.
     const hint = err instanceof Error ? err.message : 'the server did not answer'
     return { status: 0, body: { error: { code: 'unreachable', hint: `Couldn’t reach the server: ${hint}` } } }
   }
 }
 
-async function callOnce(
-  scope: ServerScope,
+/** An answer to an earlier login (a pairing code, say) isn't shown to this one. */
+const callOnce = (scope: ServerScope, path: string, params: Record<string, string>, init: RequestInit): Promise<{ status: number; body: unknown }> =>
+  begunBy(scope).run((own) => callAs(own, path, params, init), init.method === 'GET' ? 'reads' : undefined)
+
+async function callAs(
+  own: ServerScope,
   path: string,
   params: Record<string, string>,
   init: RequestInit,
 ): Promise<{ status: number; body: unknown }> {
   const send = async (): Promise<Response> => {
-    const creds = await getDaemonWs(scope)
+    const creds = await getDaemonWs(own)
     const q = cliSearchParams(creds.token, params).toString()
     return fetch(`${daemonHttpBase(creds)}${path}${q ? `?${q}` : ''}`, withDaemonFetch(init))
   }

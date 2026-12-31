@@ -238,10 +238,10 @@ async fn web_off_lets_a_paired_phone_through_and_keeps_browsers_out() {
     let r = http(port, "POST", "/cli/auth/device/pair", Some(&format!(r#"{{"code":"{code}","device":{{"id":"x","name":"x"}}}}"#)), EDGE);
     assert_code(&r, 401, "pair_code_invalid", "a code pairs once");
 
-    // A browser session (password login → cookie) while web is ON works.
+    // A browser session (password login) while web is ON works, named.
     let browser = connect_users::create_session("phone_user");
     let cookie = format!("Cookie: k2_session={browser}");
-    let web_on = http(port, "GET", "/cli/auth/whoami", None, &refs(&with(EDGE, &[&cookie, "Origin: https://oona.app.k2.dev"])));
+    let web_on = http(port, "GET", "/cli/auth/whoami", None, &refs(&with(EDGE, &[&bearer(&browser), "Origin: https://oona.app.k2.dev"])));
     assert_eq!(web_on.status, 200, "web on: a browser session works: {}", web_on.body);
 
     // ── web OFF ────────────────────────────────────────────────────────
@@ -428,13 +428,14 @@ async fn web_off_lets_a_paired_phone_through_and_keeps_browsers_out() {
     // ── web ON again: unchanged ────────────────────────────────────────
     set_web(port, true);
     let r = http(port, "GET", "/cli/auth/whoami", None, &refs(&with(EDGE, &[&cookie, "Origin: https://oona.app.k2.dev"])));
-    assert_eq!(r.status, 200, "web on: browser session: {}", r.body);
+    assert_eq!(r.status, 403, "web on: the cookie alone is nobody: {}", r.body);
+    assert!(!r.body.contains("phone_user"), "{}", r.body);
     let r = http(port, "GET", "/cli/auth/whoami", None, &refs(&with(EDGE, &[&bearer(&browser)])));
     assert_eq!(r.status, 200, "web on: bearer session through the edge: {}", r.body);
     let r = http(port, "GET", "/cli/auth/whoami", None, &[&bearer(&device)]);
     assert_code(&r, 403, "device_session_ended", "web on: an ended phone is still told so");
     let r = http(port, "POST", "/cli/auth/device/pair-code", Some(r#"{"password":"password123"}"#), &refs(&with(EDGE, &[&cookie, "Origin: https://oona.app.k2.dev"])));
-    assert_code(&r, 403, "device_pairing_not_from_browser", "web on: a cookie session can't mint");
+    assert_code(&r, 401, "login_required", "web on: the cookie alone can't mint");
     let r = http(port, "POST", "/cli/auth/device/pair-code", Some(r#"{"password":"password123"}"#), &refs(&with(EDGE, &[&bearer(&browser)])));
     assert_code(&r, 403, "device_pairing_not_from_browser", "web on: the web app can't mint");
 }

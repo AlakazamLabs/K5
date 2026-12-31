@@ -13,10 +13,11 @@
 //     comes back after a restart with the restore bar.
 // Read-only and locked files never write.
 
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { daemonCliGet, isHostSwitchedError } from '@/lib/daemon-cli'
 import type { ServerScope } from '@/kessel/server-scope'
-import { clearDraft, getDraft, putDraft, type Draft } from './drafts'
+import { useAuthorScope } from '@/lib/author'
+import { clearDraft, DRAFT_VERSION, draftHome, dropLeftover, getDraft, putDraft, takeOver, type Draft, type DraftHome } from './drafts'
 import { merge3, type KeptPair } from './merge3'
 import { saveNoticeView, type SaveActionId, type SaveNotice, type SaveNoticeView } from './notices'
 import { canAutosave, copyStatus, INITIAL_SAVE, saveReducer, saveStatus, type SaveState, type SaveStatus } from './reducer'
@@ -30,6 +31,9 @@ export const DRAFT_IDLE_MS = 250
 
 export interface SaveModelOptions {
   scope: ServerScope
+  /** Whose the text is and where it is kept, when the view around knows: then
+   *  `scope` is that person's already (`Author.scope`). */
+  home?: DraftHome
   filePath: string
   /** The file's text as K2 last read it. */
   base: string
@@ -71,7 +75,7 @@ interface Held {
 
 /** What a restart brings back: the draft as is, or merged with a file that
  *  changed while K2 was closed. Null when there's nothing to restore. */
-export function restoreDraft(draft: Draft, disk: string, diskAbsent: boolean): { text: string; kept: KeptPair[] } | null {
+export function restoreDraft(draft: Pick<Draft, 'text' | 'base'>, disk: string, diskAbsent: boolean): { text: string; kept: KeptPair[] } | null {
   if (draft.text === disk && !(diskAbsent && draft.base === null)) return null
   // The file is gone: there is nothing to merge with, and the text is whole.
   if (diskAbsent || draft.base === disk) return { text: draft.text, kept: [] }
@@ -114,7 +118,15 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
   /** The last copy, and the text it holds. */
   const [copy, setCopy] = useState<{ path: string; text: string } | null>(null)
   const heldRef = useRef<Held | null>(null)
-  const host = o.scope.hostKey
+  const { scope: at } = o
+  // Whose the text is: who is signed in as the file opens, on the server it is
+  // opened on, wherever the window goes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const made = useMemo(() => draftHome(at), [at, o.filePath])
+  const home = o.home ?? made
+  /** For everything it writes: only while the text's author is signed in. */
+  const guarded = useAuthorScope(at, o.filePath)
+  const own = o.home ? at : guarded
 
   useEffect(() => {
     absentRef.current = o.baseAbsent
@@ -122,7 +134,7 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
 
   /** `chosen`: the person pressed the button that replaces their save. */
   const save = useCallback(async (chosen = false): Promise<void> => {
-    const { scope, filePath, locked, saveNew, setBase, setText } = live.current
+    const { filePath, locked, saveNew, setBase, setText } = live.current
     const held = heldRef.current
     if (locked || inFlight.current || (held && !chosen)) return
     const text = live.current.text
@@ -139,7 +151,7 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
         setNotice((n) => (n?.kind === 'failed' ? null : n))
         return
       }
-      const r = await writeChecked(scope, filePath, text, held ? held.disk : absentRef.current ? null : base)
+      const r = await writeChecked(own, filePath, text, held ? held.disk : absentRef.current ? null : base)
       // Undo their save was pressed while this write was out: the file moved
       // on, the held text doesn't.
       const since = heldRef.current !== held ? heldRef.current : null
@@ -151,7 +163,8 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
       }
       heldRef.current = null
       if (!mounted.current) {
-        if (r.ok) void clearDraft(host, filePath)
+        // What was typed on while it was under way is kept by the closing tab.
+        if (r.ok && live.current.text === text) void clearDraft(home, filePath)
         return
       }
       if (r.ok) {
@@ -160,7 +173,7 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
         const still = live.current.text !== text
         if (!still) {
           setText(null)
-          void clearDraft(host, filePath)
+          void clearDraft(home, filePath)
         }
         dispatch({ type: 'saved', dirty: still })
         setNotice((n) => (n && (n.kind === 'failed' || n.kind === 'missing' || n.kind === 'copy-failed' || (held && (n.kind === 'undone' || n.kind === 'copied'))) ? null : n))
@@ -190,7 +203,10 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
       setNotice({ kind: 'merged', kept: m.kept.length, comparing: false })
       dispatch(m.text === theirs ? { type: 'reset' } : { type: 'merged' })
     } catch (err) {
-      if (!mounted.current || isHostSwitchedError(err)) return
+      if (!mounted.current) return
+      // Nothing is asked: the window shows another server. It isn't saved, though,
+      // and goes on with the next letter once the window is back.
+      if (isHostSwitchedError(err)) return dispatch({ type: 'failed', reason: 'the window switched servers' })
       if (heldRef.current && heldRef.current !== held) return // held since: nothing of it was meant to be saved
       const reason = failureReason(err)
       const second = stateRef.current.failures >= 1
@@ -199,7 +215,7 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
     } finally {
       inFlight.current = false
     }
-  }, [host])
+  }, [home, own])
 
   // The buffer changed: the reducer hears it, the draft is kept, autosave waits.
   const dirtyNow = o.text !== o.base || (o.baseAbsent && o.text !== '')
@@ -216,11 +232,11 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
   useEffect(() => {
     if (o.locked || isNew) return
     const t = window.setTimeout(() => {
-      if (dirtyNow) void putDraft(host, o.filePath, o.text, o.baseAbsent ? null : o.base)
-      else void clearDraft(host, o.filePath)
+      if (dirtyNow) void putDraft(home, o.filePath, o.text, o.baseAbsent ? null : o.base)
+      else void clearDraft(home, o.filePath)
     }, DRAFT_IDLE_MS)
     return () => window.clearTimeout(t)
-  }, [o.text, o.base, o.baseAbsent, o.filePath, o.locked, isNew, dirtyNow, host])
+  }, [o.text, o.base, o.baseAbsent, o.filePath, o.locked, isNew, dirtyNow, home])
 
   useEffect(() => {
     if (!canAutosave(state, { locked: o.locked })) return
@@ -234,16 +250,19 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
     let off = false
     const { filePath, locked, saveNew } = live.current
     if (!locked && !saveNew) {
-      void getDraft(host, filePath).then((d) => {
+      void getDraft(home, filePath).then((d) => {
         if (off || !d || !mounted.current) return
+        // Another server's, with no login on it: it isn't known whose it is.
+        if (d.v !== DRAFT_VERSION && !home.own) return
         const cur = live.current
         if (cur.text !== cur.base) return // already typing: leave it
         // From the file as it is on the screen by now: it may have been read again since.
         const r = restoreDraft(d, cur.base, absentRef.current)
         if (!r) {
-          void clearDraft(host, filePath)
+          void dropLeftover(d)
           return
         }
+        void takeOver(home, d)
         restoredFrom.current = cur.base
         cur.setBase(cur.base) // A read that isn't drawn yet is no base of this text: its save is asked about.
         cur.setText(r.text)
@@ -258,21 +277,20 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
     }
     // Once per file.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [o.filePath, host])
+  }, [o.filePath, home])
 
   const saveCopy = useCallback(async (): Promise<void> => {
-    const { scope, filePath, text } = live.current
+    const { filePath, text } = live.current
     const held = heldRef.current !== null
     try {
-      const path = await saveCopyBeside(scope, filePath, text)
+      const path = await saveCopyBeside(own, filePath, text)
       setCopy(path !== null ? { path, text } : null)
       setNotice(path !== null ? { kind: 'copied', name: nameOf(path), held } : { kind: 'copy-failed', reason: EVERY_NAME_TAKEN, held })
     } catch (err) {
       if (isHostSwitchedError(err)) return
       setNotice({ kind: 'copy-failed', reason: failureReason(err), held })
     }
-  }, [])
-
+  }, [own])
   const onAction = useCallback(
     (id: SaveActionId): void => {
       const cur = live.current

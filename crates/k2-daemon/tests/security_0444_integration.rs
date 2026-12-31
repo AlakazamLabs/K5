@@ -7,19 +7,15 @@
 //!    `route_policy::FORMERLY_GET_WRITES` answers GET with 405 for the
 //!    OWNER token, and the write did not happen (DB columns / folders
 //!    checked). The POST form still works (query params or JSON body).
-//! 2. Cookie-only browser credentials (`k2_session`): every request —
-//!    GET, POST, WebSocket upgrade — must come from the server's own
-//!    origin. A foreign Origin is refused even with `X-K2-Client: web`
-//!    (the hosted edge Worker injects that header). Same-origin, the
-//!    hosted web client (`https://<sub>.app.k2.dev` for Host
-//!    `<sub>.k2.dev`) and the Tauri origin pass. Bearer / `?token=`
-//!    callers are unaffected.
+//! 2. The session cookie alone (`k2_session`) signs nobody in: every
+//!    request — GET, POST, WebSocket upgrade — gets the answer it gets
+//!    without it, from the server's own origin and from any other. Bearer /
+//!    `?token=` callers are unaffected.
 //! 3. Agent permission switches need Admin: a Member login can't flip
 //!    them through `workspace/set` or the toggle routes; an Admin can.
 //! 4. An agent passport can't self-grant database access.
 //! 5. The activity routes (prd-daemon-activity-and-thread-working-v1)
-//!    sit behind the same gates: a foreign-origin browser cookie is
-//!    refused before any handler; token callers ignore Origin.
+//!    sit behind the same rule; token callers ignore Origin.
 //!
 //! Every test here fails on the pre-0.44.4 tree.
 
@@ -338,9 +334,35 @@ fn mint_passport(workspace_uuid: &str) -> String {
     )
 }
 
-fn assert_origin_refused(r: &Resp, label: &str) {
-    assert_eq!(r.status, 403, "{label}; {}", r.body);
-    assert_eq!(json(&r.body)["error"], "origin_refused", "{label}; {}", r.body);
+/// Where a browser's request can say it comes from: this server's own page,
+/// the hosted web client, the desktop app, another site, nowhere.
+const FROM: &[&[&str]] = &[
+    &[],
+    &["Sec-Fetch-Site: same-origin"],
+    &["Sec-Fetch-Site: cross-site"],
+    &["Origin: https://oona.app.k2.dev", "X-Forwarded-Proto: https"],
+    &["Origin: tauri://localhost"],
+    &["Origin: https://mallory.app.k2.dev"],
+    &["Origin: https://evil.k2.dev"],
+];
+
+/// The session cookie changes no answer to this request, wherever it says it
+/// comes from.
+fn assert_cookie_is_nobody(port: u16, method: &str, path: &str, session: &str, body: Option<&str>) {
+    let cookie = format!("Cookie: k2_session={session}");
+    for host in ["oona.k2.dev".to_string(), format!("127.0.0.1:{port}")] {
+        let own = format!("Origin: http://{host}");
+        for from in FROM.iter().copied().chain([&[own.as_str()][..]]) {
+            for client in [&[][..], &["X-K2-Client: web"][..]] {
+                let mut headers = [from, client].concat();
+                let bare = req(port, method, path, &host, &headers, body);
+                headers.push(&cookie);
+                let r = req(port, method, path, &host, &headers, body);
+                assert_eq!((r.status, &r.body), (bare.status, &bare.body), "{method} {path} {host} {headers:?}");
+                assert!(r.status != 200, "{method} {path} answers a stranger: {}", r.body);
+            }
+        }
+    }
 }
 
 // ── 1. no state change over GET ──────────────────────────────────────
@@ -454,13 +476,13 @@ async fn get_to_every_formerly_get_write_is_405_and_changes_nothing() {
     });
 }
 
-// ── 2. cookie-only browser credentials need the server's own origin ──
+// ── 2. the session cookie alone signs nobody in ───────────────────────
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cookie_only_requests_must_come_from_the_servers_own_origin() {
+async fn the_session_cookie_alone_reads_and_writes_nothing() {
     let _g = lock();
     with_temp_home(|_| {
-        own_tunnel_label("rosita");
+        own_tunnel_label("oona");
         let d = futures_block(test_harness::start(OWNER_TOKEN));
         let member_name = format!("cm{}", &uuid::Uuid::new_v4().to_string()[..6]);
         let member = provision(d.port, &member_name, "member");
@@ -469,142 +491,52 @@ async fn cookie_only_requests_must_come_from_the_servers_own_origin() {
         // The Member's own workspace: a Member changes only its own.
         let (id, path) = seed_own_ws(&handle, &member_name);
         let pin = |v: &str| format!(r#"{{"project":"{path}","fields":{{"pinned":"{v}"}}}}"#);
-        let host = "rosita.k2.dev";
-        let xfp = "X-Forwarded-Proto: https";
-
-        // a) The pre-0.44.4 header-only gate: still refused without the header.
-        let r = req(d.port, "POST", "/cli/workspace/set", host, &[&cookie, xfp], Some(&pin("1")));
-        assert_eq!(r.status, 403, "{}", r.body);
-        assert_eq!(json(&r.body)["error"], "csrf_required", "{}", r.body);
-
-        // b) Foreign Origin + X-K2-Client: web (what the edge Worker forwards)
-        //    → refused, and nothing written.
+        let host = "oona.k2.dev";
         let evil = format!("Origin: {EVIL}");
-        let r = req(
-            d.port,
-            "POST",
-            "/cli/workspace/set",
-            host,
-            &[&cookie, xfp, "X-K2-Client: web", &evil],
-            Some(&pin("1")),
-        );
-        assert_origin_refused(&r, "foreign-origin POST with X-K2-Client");
-        assert_eq!(col_i64(&id, "pinned"), 0, "foreign-origin POST wrote");
-        // Another customer's hosted web client is foreign too.
-        let r = req(
-            d.port,
-            "POST",
-            "/cli/workspace/set",
-            host,
-            &[&cookie, xfp, "X-K2-Client: web", "Origin: https://mallory.app.k2.dev"],
-            Some(&pin("1")),
-        );
-        assert_origin_refused(&r, "other customer's app origin");
-        // No Origin, browser says same-site / cross-site → refused.
-        for sfs in ["same-site", "cross-site"] {
-            let h = format!("Sec-Fetch-Site: {sfs}");
-            let r = req(d.port, "POST", "/cli/workspace/set", host, &[&cookie, xfp, "X-K2-Client: web", &h], Some(&pin("1")));
-            assert_origin_refused(&r, sfs);
-        }
-        // 0.47.0 (E5): no Origin at all on a state-changing cookie request
-        // → refused, even when the browser says same-origin.
-        for extra in ["Sec-Fetch-Site: same-origin", "Sec-Fetch-Site: none", "X-K2-CSRF: web"] {
-            let r = req(d.port, "POST", "/cli/workspace/set", host, &[&cookie, xfp, "X-K2-Client: web", extra], Some(&pin("1")));
-            assert_origin_refused(&r, &format!("no Origin ({extra})"));
-        }
-        assert_eq!(col_i64(&id, "pinned"), 0, "refused POSTs wrote");
+        assert_cookie_is_nobody(d.port, "POST", "/cli/workspace/set", &member, Some(&pin("1")));
+        assert_eq!(col_i64(&id, "pinned"), 0, "the cookie wrote");
+        assert_cookie_is_nobody(d.port, "GET", "/cli/projects/list", &member, None);
+        assert_cookie_is_nobody(d.port, "GET", "/cli/terminal/write?id=00000000-0000-4000-8000-000000000000&message=x", &member, None);
 
-        // c) The hosted web client's own origin (through the Worker) passes.
-        let r = req(
-            d.port,
-            "POST",
-            "/cli/workspace/set",
-            host,
-            &[&cookie, xfp, "X-K2-Client: web", "Origin: https://rosita.app.k2.dev"],
-            Some(&pin("1")),
-        );
-        assert_eq!(r.status, 200, "own app origin POST: {}", r.body);
-        assert_eq!(col_i64(&id, "pinned"), 1, "own-origin POST did not write");
-        // Same origin (loopback dev) and the Tauri webview pass.
-        let lo_host = format!("127.0.0.1:{}", d.port);
-        let lo_origin = format!("Origin: http://127.0.0.1:{}", d.port);
-        let r = req(d.port, "POST", "/cli/workspace/set", &lo_host, &[&cookie, "X-K2-Client: web", &lo_origin], Some(&pin("0")));
-        assert_eq!(r.status, 200, "same-origin POST: {}", r.body);
-        assert_eq!(col_i64(&id, "pinned"), 0);
-        let r = req(d.port, "POST", "/cli/workspace/set", &lo_host, &[&cookie, "X-K2-Client: web", "Origin: tauri://localhost"], Some(&pin("1")));
-        assert_eq!(r.status, 200, "Tauri-origin POST: {}", r.body);
-        assert_eq!(col_i64(&id, "pinned"), 1);
-
-        // d) GET: foreign Origin refused, same-origin fetch (no Origin,
-        //    Sec-Fetch-Site: same-origin) and a non-browser pass.
-        let r = req(d.port, "GET", "/cli/projects/list", host, &[&cookie, &evil], None);
-        assert_origin_refused(&r, "foreign-origin cookie GET");
-        let r = req(d.port, "GET", "/cli/projects/list", host, &[&cookie, "Sec-Fetch-Site: cross-site"], None);
-        assert_origin_refused(&r, "cross-site cookie GET");
-        let r = req(d.port, "GET", "/cli/projects/list", host, &[&cookie, "Sec-Fetch-Site: same-origin"], None);
-        assert_eq!(r.status, 200, "same-origin cookie GET: {}", r.body);
-        let r = req(d.port, "GET", "/cli/projects/list", host, &[&cookie], None);
-        assert_eq!(r.status, 200, "non-browser cookie GET: {}", r.body);
-        // A side-effecting GET with a cookie + foreign Origin never runs.
-        let r = req(
-            d.port,
-            "GET",
-            "/cli/terminal/write?id=00000000-0000-4000-8000-000000000000&message=x",
-            host,
-            &[&cookie, &evil],
-            None,
-        );
-        assert!(r.status == 403 || r.status == 405, "cookie GET terminal/write: {} {}", r.status, r.body);
-
-        // e) Bearer / ?token= callers are unaffected by Origin.
+        // The same session, named: unaffected by Origin and by the cookie.
         let bearer = format!("Authorization: Bearer {member}");
-        let r = req(d.port, "POST", "/cli/workspace/set", host, &[&bearer, &evil], Some(&pin("0")));
+        let r = req(d.port, "POST", "/cli/workspace/set", host, &[&bearer, &evil], Some(&pin("1")));
         assert_eq!(r.status, 200, "Bearer + foreign Origin: {}", r.body);
-        assert_eq!(col_i64(&id, "pinned"), 0);
+        assert_eq!(col_i64(&id, "pinned"), 1);
         let r = req(
             d.port,
             "POST",
             &format!("/cli/workspace/set?token={member}"),
             host,
             &[&evil, &cookie],
-            Some(&pin("1")),
+            Some(&pin("0")),
         );
         assert_eq!(r.status, 200, "?token= + foreign Origin: {}", r.body);
-        assert_eq!(col_i64(&id, "pinned"), 1);
+        assert_eq!(col_i64(&id, "pinned"), 0);
     });
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cookie_websocket_upgrades_must_come_from_the_servers_own_origin() {
+async fn the_session_cookie_alone_opens_no_socket() {
     let _g = lock();
     with_temp_home(|_| {
-        own_tunnel_label("rosita");
+        own_tunnel_label("oona");
         let d = futures_block(test_harness::start(OWNER_TOKEN));
         let member = provision(d.port, &format!("ws{}", &uuid::Uuid::new_v4().to_string()[..6]), "member");
         let cookie = format!("Cookie: k2_session={member}");
         let evil = format!("Origin: {EVIL}");
-        let host = "rosita.k2.dev";
+        let host = "oona.k2.dev";
 
-        for path in ["/cli/sessions/events?path=", "/events", "/cli/awareness/subscribe", "/cli/ops/stream"] {
-            let (status, raw) = ws_upgrade(d.port, path, host, &[&cookie, &evil]);
-            assert_eq!(status, 403, "foreign-origin cookie WS {path}: {raw}");
-            assert!(raw.contains("origin_refused"), "{path}: {raw}");
-            assert!(!raw.contains("101 Switching"), "{path} upgraded: {raw}");
-        }
-        // The hosted web client's origin and the Tauri origin upgrade.
-        let (status, raw) = ws_upgrade(
-            d.port,
-            "/cli/sessions/events?path=",
-            host,
-            &[&cookie, "Origin: https://rosita.app.k2.dev", "X-Forwarded-Proto: https"],
-        );
-        assert_eq!(status, 101, "own app origin WS: {raw}");
         let lo_host = format!("127.0.0.1:{}", d.port);
-        let (status, raw) = ws_upgrade(d.port, "/cli/sessions/events?path=", &lo_host, &[&cookie, "Origin: tauri://localhost"]);
-        assert_eq!(status, 101, "Tauri origin WS: {raw}");
         let lo_origin = format!("Origin: http://127.0.0.1:{}", d.port);
-        let (status, raw) = ws_upgrade(d.port, "/cli/sessions/events?path=", &lo_host, &[&cookie, &lo_origin]);
-        assert_eq!(status, 101, "same-origin WS: {raw}");
+        for path in ["/cli/sessions/events?path=", "/events", "/cli/awareness/subscribe", "/cli/ops/stream"] {
+            for (host, origin) in [(host, evil.as_str()), (host, "Origin: https://oona.app.k2.dev"), (lo_host.as_str(), "Origin: tauri://localhost"), (lo_host.as_str(), lo_origin.as_str())] {
+                let bare = ws_upgrade(d.port, path, host, &[origin]);
+                let (status, raw) = ws_upgrade(d.port, path, host, &[&cookie, origin]);
+                assert_eq!((status, &raw), (bare.0, &bare.1), "{path} {origin}");
+                assert_ne!(status, 101, "{path} {origin}");
+            }
+        }
         // A token-authenticated socket ignores Origin (CLI, Companion, desktop).
         let (status, raw) = ws_upgrade(d.port, &format!("/cli/sessions/events?path=&token={member}"), host, &[&evil]);
         assert_eq!(status, 101, "token WS with foreign Origin: {raw}");
@@ -777,41 +709,31 @@ async fn agent_passport_cannot_self_grant_db_access() {
 // ── 5. the activity routes behind the same gates ────────────────────
 
 /// prd-daemon-activity-and-thread-working-v1 S1: `POST /hook/event` and
-/// `POST /cli/hooks/install`. A foreign-origin cookie never reaches either
-/// handler; the hook's own credential (owner token or scoped pass, never a
-/// cookie) ignores Origin; a same-origin Admin login may run the installer.
+/// `POST /cli/hooks/install`. The session cookie reaches neither handler;
+/// the hook's own credential (owner token or scoped pass, never a cookie)
+/// ignores Origin; an Admin login may run the installer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn activity_hook_routes_refuse_foreign_origin_cookies() {
+async fn activity_hook_routes_take_no_cookie() {
     let _g = lock();
     with_temp_home(|_| {
         let d = futures_block(test_harness::start(OWNER_TOKEN));
         let admin = provision(d.port, &format!("ha{}", &uuid::Uuid::new_v4().to_string()[..6]), "admin");
-        let cookie = format!("Cookie: k2_session={admin}");
         let evil = format!("Origin: {EVIL}");
-        let host = "rosita.k2.dev";
+        let host = "oona.k2.dev";
         let remove = r#"{"remove":true}"#;
-
         for path in ["/hook/event", "/cli/hooks/install"] {
-            for bad in [evil.as_str(), "Origin: https://mallory.app.k2.dev", "Sec-Fetch-Site: cross-site"] {
-                let r = req(d.port, "POST", path, host, &[&cookie, "X-K2-Client: web", bad], Some(remove));
-                assert_origin_refused(&r, &format!("{path} {bad}"));
-            }
+            assert_cookie_is_nobody(d.port, "POST", path, &admin, Some(remove));
         }
 
         // The hook ingest's credential is a token; Origin does not matter.
         let r = req(d.port, "POST", &format!("/hook/event?token={OWNER_TOKEN}"), host, &[&evil], Some("{}"));
         assert_eq!(r.status, 204, "owner-token hook with foreign Origin: {}", r.body);
-        // A same-origin login passes the gate but is not a hook credential.
-        let lo_host = format!("127.0.0.1:{}", d.port);
-        let lo_origin = format!("Origin: http://127.0.0.1:{}", d.port);
-        let r = req(d.port, "POST", "/hook/event", &lo_host, &[&cookie, "X-K2-Client: web", &lo_origin], Some("{}"));
+        // A login is not a hook credential.
+        let r = req(d.port, "POST", &format!("/hook/event?token={admin}"), host, &[], Some("{}"));
         assert_eq!(r.status, 403, "{}", r.body);
         assert_eq!(json(&r.body)["error"], "Invalid or missing auth token", "{}", r.body);
 
-        // The installer (remove: no `claude --version` probe; temp HOME):
-        // same-origin Admin cookie and a Bearer Admin with a foreign Origin.
-        let r = req(d.port, "POST", "/cli/hooks/install", &lo_host, &[&cookie, "X-K2-Client: web", &lo_origin], Some(remove));
-        assert_eq!(r.status, 200, "same-origin Admin cookie: {}", r.body);
+        // The installer (remove: no `claude --version` probe; temp HOME).
         let bearer = format!("Authorization: Bearer {admin}");
         let r = req(d.port, "POST", "/cli/hooks/install", host, &[&bearer, &evil], Some(remove));
         assert_eq!(r.status, 200, "Bearer Admin with foreign Origin: {}", r.body);
@@ -819,49 +741,24 @@ async fn activity_hook_routes_refuse_foreign_origin_cookies() {
 }
 
 /// prd-daemon-activity-and-thread-working-v1 S4: `GET /cli/activity/snapshot`
-/// is a read, but a cookie read from a foreign origin is refused like any
-/// other (0.44.4); same-origin, the hosted web client, the Tauri webview and
-/// token callers get the snapshot.
+/// answers a session that is named, from any origin, and never the cookie.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn activity_snapshot_get_refuses_foreign_origin_cookies() {
+async fn activity_snapshot_takes_no_cookie() {
     let _g = lock();
     with_temp_home(|_| {
-        own_tunnel_label("rosita");
+        own_tunnel_label("oona");
         let d = futures_block(test_harness::start(OWNER_TOKEN));
         let member = provision(d.port, &format!("sn{}", &uuid::Uuid::new_v4().to_string()[..6]), "member");
-        let cookie = format!("Cookie: k2_session={member}");
         let evil = format!("Origin: {EVIL}");
-        let host = "rosita.k2.dev";
+        let host = "oona.k2.dev";
         let path = "/cli/activity/snapshot";
 
-        for bad in [
-            evil.as_str(),
-            "Origin: https://mallory.app.k2.dev",
-            "Sec-Fetch-Site: cross-site",
-            "Sec-Fetch-Site: same-site",
-        ] {
-            let r = req(d.port, "GET", path, host, &[&cookie, bad], None);
-            assert_origin_refused(&r, &format!("snapshot {bad}"));
-        }
+        assert_cookie_is_nobody(d.port, "GET", path, &member, None);
 
         let is_snapshot = |r: &Resp, label: &str| {
             assert_eq!(r.status, 200, "{label}: {}", r.body);
             assert!(json(&r.body)["rows"].is_array(), "{label}: {}", r.body);
         };
-        let r = req(d.port, "GET", path, host, &[&cookie, "Sec-Fetch-Site: same-origin"], None);
-        is_snapshot(&r, "same-origin cookie");
-        let r = req(
-            d.port,
-            "GET",
-            path,
-            host,
-            &[&cookie, "Origin: https://rosita.app.k2.dev", "X-Forwarded-Proto: https"],
-            None,
-        );
-        is_snapshot(&r, "own app origin cookie");
-        let lo_host = format!("127.0.0.1:{}", d.port);
-        let r = req(d.port, "GET", path, &lo_host, &[&cookie, "Origin: tauri://localhost"], None);
-        is_snapshot(&r, "Tauri origin cookie");
         let bearer = format!("Authorization: Bearer {member}");
         let r = req(d.port, "GET", path, host, &[&bearer, &evil], None);
         is_snapshot(&r, "Bearer login with foreign Origin");
@@ -871,18 +768,16 @@ async fn activity_snapshot_get_refuses_foreign_origin_cookies() {
 }
 
 /// prd-daemon-activity-and-thread-working-v1 S6: `GET /cli/thread/activity`
-/// (the Thread strip's catch-up, which carries tool lines) under the
-/// 0.44.4 cookie Origin gate.
+/// (the Thread strip's catch-up, which carries tool lines) takes no cookie.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn thread_activity_get_refuses_foreign_origin_cookies() {
+async fn thread_activity_takes_no_cookie() {
     let _g = lock();
     with_temp_home(|home| {
-        own_tunnel_label("rosita");
+        own_tunnel_label("oona");
         let d = futures_block(test_harness::start(OWNER_TOKEN));
         let member = provision(d.port, &format!("ta{}", &uuid::Uuid::new_v4().to_string()[..6]), "member");
-        let cookie = format!("Cookie: k2_session={member}");
         let evil = format!("Origin: {EVIL}");
-        let host = "rosita.k2.dev";
+        let host = "oona.k2.dev";
 
         // A room with a pinned Chat conversation, so the read resolves.
         let handle = format!("ta{}", &uuid::Uuid::new_v4().to_string()[..8]);
@@ -912,15 +807,7 @@ async fn thread_activity_get_refuses_foreign_origin_cookies() {
         }
         let path = format!("/cli/thread/activity?addr={handle}");
 
-        for bad in [
-            evil.as_str(),
-            "Origin: https://mallory.app.k2.dev",
-            "Sec-Fetch-Site: cross-site",
-            "Sec-Fetch-Site: same-site",
-        ] {
-            let r = req(d.port, "GET", &path, host, &[&cookie, bad], None);
-            assert_origin_refused(&r, &format!("thread/activity {bad}"));
-        }
+        assert_cookie_is_nobody(d.port, "GET", &path, &member, None);
 
         let is_catch_up = |r: &Resp, label: &str| {
             assert_eq!(r.status, 200, "{label}: {}", r.body);
@@ -928,20 +815,6 @@ async fn thread_activity_get_refuses_foreign_origin_cookies() {
             assert_eq!(v["conversation_id"], conv.as_str(), "{label}: {}", r.body);
             assert!(v.get("turn").is_some(), "{label}: {}", r.body);
         };
-        let r = req(d.port, "GET", &path, host, &[&cookie, "Sec-Fetch-Site: same-origin"], None);
-        is_catch_up(&r, "same-origin cookie");
-        let r = req(
-            d.port,
-            "GET",
-            &path,
-            host,
-            &[&cookie, "Origin: https://rosita.app.k2.dev", "X-Forwarded-Proto: https"],
-            None,
-        );
-        is_catch_up(&r, "own app origin cookie");
-        let lo_host = format!("127.0.0.1:{}", d.port);
-        let r = req(d.port, "GET", &path, &lo_host, &[&cookie, "Origin: tauri://localhost"], None);
-        is_catch_up(&r, "Tauri origin cookie");
         let bearer = format!("Authorization: Bearer {member}");
         let r = req(d.port, "GET", &path, host, &[&bearer, &evil], None);
         is_catch_up(&r, "Bearer login with foreign Origin");

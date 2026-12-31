@@ -27,7 +27,7 @@
 6278 src/renderer/stores/tabs.ts
 6617 crates/k2-core/src/skin.rs
 4778 crates/k2-daemon/src/mail/jmap.rs
-5838 src/renderer/kessel-term/TerminalPane.tsx
+5843 src/renderer/kessel-term/TerminalPane.tsx
 5526 crates/k2-daemon/src/overlay_routes.rs
 5182 src/renderer/components/Settings/sections/ProjectsSection.tsx
 4593 crates/k2-sql/src/ops.rs
@@ -56,7 +56,7 @@
 1581 src/renderer/components/TabBar/TabBar.tsx keep
 1061 src/renderer/components/LiveEditor/mount.ts keep
 1151 src/renderer/components/FileViewerPane/FileViewerPane.tsx keep
-1078 src/renderer/components/FileViewerPane/CodeEditor.tsx keep
+1096 src/renderer/components/FileViewerPane/CodeEditor.tsx keep
 
 # Held: a lane is still adding to these. Both rules skip them.
 # When the lane lands: scripts/garden/ratchet.sh --release <path>
@@ -94,3 +94,5 @@ held crates/k2-core/src/db/mod.rs migrations in flight until migrations come fro
 # compute_routes.rs 4787->4790 (+3): --avoid argument parsing; back to 4787 or lower when code moves out of it.
 # workspace_msg.rs 4021->4046 (+25): whether an agent's AI program runs, asked before each way of typing; back to 4021 or lower when code moves out of it.
 # overlay_routes.rs 5722->5519, its ceiling 5722->5526 (7 lines of room): the design notes have a module of their own.
+# TerminalPane.tsx 5838->5843 (+5): a terminal starts under the login that asked for it; its words are in notStarted.ts.
+# CodeEditor.tsx 1078->1096 (+18): a place that comes into view with the text; to a file of its own with the next change there.

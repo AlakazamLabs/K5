@@ -142,13 +142,20 @@ describe('the Garden conversation widget: a handoff card decides on the agent’
       const r = render(<ZenConversation bridge={fb.bridge} row={row()} />)
       fb.push(view([HANDOFF]))
       fireEvent.click(r.getByTestId('thread-handoff-accept'))
-      await waitFor(() => expect(calls.length).toBe(1))
-      const url = new URL(calls[0].url)
+      const decided = (): typeof calls => calls.filter((c) => new URL(c.url).pathname === '/cli/vault/incoming/decide')
+      await waitFor(() => expect(decided()).toHaveLength(1))
+      // Besides that, the message box may ask B, with B's login, who that is.
+      for (const c of calls) {
+        const at = new URL(c.url)
+        expect([at.port, at.searchParams.get('token')]).toEqual([String(B.port), 'tok-b'])
+        expect(['/cli/vault/incoming/decide', '/cli/auth/whoami']).toContain(at.pathname)
+      }
+      const url = new URL(decided()[0].url)
       expect(url.port).toBe(String(B.port))
       expect(url.pathname).toBe('/cli/vault/incoming/decide')
       expect(url.searchParams.get('token')).toBe('tok-b')
       expect(url.searchParams.has('origin')).toBe(false)
-      const body = JSON.parse(calls[0].body) as Record<string, unknown>
+      const body = JSON.parse(decided()[0].body) as Record<string, unknown>
       expect(body).toEqual({ id: 'hd_b1', action: 'accept' })
       expect('origin' in body).toBe(false)
     } finally {

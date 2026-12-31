@@ -79,6 +79,8 @@ class ScriptedTransport implements LiveTransport {
 }
 
 const scope = { connectionKey: 'test', hostKey: 'h', id: 's' } as unknown as ServerScope
+/** That server's, held to whoever opened the file. */
+const byThis = expect.objectContaining({ connectionKey: 'test', hostKey: 'h', id: 's' })
 
 function member(handle: string, name: string, o: Record<string, unknown> = {}): Record<string, unknown> {
   return { handle, name, colour: '#7c3aed', kind: 'person', role: 'editor', away: false, cursor: null, rights: 'edit', ...o }
@@ -89,8 +91,8 @@ const roster = (t: ScriptedTransport, members: Record<string, unknown>[]): void 
   act(() => t.push({ type: 'roster_event', event: { kind: 'snapshot', version: 1, members, watching: 0 } }))
 const everyone = [member(SELF, 'Rosita', { self: true }), member('agent:atlas', 'Atlas', { kind: 'agent', cursor: caret('Clone it.') }), member('person:brook', 'Brook', { away: true })]
 
-async function open(t: ScriptedTransport, o: { onCoreOff?: () => void; width?: number } = {}) {
-  const r = render(<RoomProvider room={{ tabs: { getState: () => ({ openFileAsTab }) } } as never}><LiveEditorFile scope={scope} filePath="/w/README.md" kind="markdown" roomReadOnly={null} onCoreOff={o.onCoreOff ?? (() => undefined)} width={o.width ?? 1440} createTransport={() => t} /></RoomProvider>)
+async function open(t: ScriptedTransport, o: { onCoreOff?: () => void; width?: number; scope?: ServerScope } = {}) {
+  const r = render(<RoomProvider room={{ tabs: { getState: () => ({ openFileAsTab }) } } as never}><LiveEditorFile scope={o.scope ?? scope} filePath="/w/README.md" kind="markdown" roomReadOnly={null} onCoreOff={o.onCoreOff ?? (() => undefined)} width={o.width ?? 1440} createTransport={() => t} /></RoomProvider>)
   await waitFor(() => expect(screen.getByTestId('ed-live-file').dataset.liveState).toBe('live'))
   return r
 }
@@ -165,7 +167,7 @@ describe('an outside save merged in', () => {
     expect(bar.textContent).toContain('Saved outside K2. Its changes are merged in.')
     await waitFor(() => expect(status()).toContain('Merged · All changes saved'))
     fireEvent.click(within(bar).getByText('Use their version'))
-    await waitFor(() => expect(post).toHaveBeenCalledWith(scope, 'docs/use-theirs', { path: '/w/README.md', rev: 41 }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith(byThis, 'docs/use-theirs', { path: '/w/README.md', rev: 41 }))
     await waitFor(() => expect(screen.getByTestId('ed-save-notice').textContent).toContain('Using the version saved outside K2.'))
     expect(within(screen.getByTestId('ed-save-notice')).getByText('Undo')).toBeTruthy()
   })
@@ -189,7 +191,7 @@ describe('an outside save merged in', () => {
     expect(bar.textContent).toContain('README.md was deleted or moved outside K2.')
     await waitFor(() => expect(status()).toContain('Not saved: the file was deleted or moved'))
     fireEvent.click(within(bar).getByText('Save it again'))
-    await waitFor(() => expect(post).toHaveBeenCalledWith(scope, 'fs/write-file', { path: '/w/README.md', content: DOC, expect: 'absent' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith(byThis, 'fs/write-file', { path: '/w/README.md', content: DOC, expect: 'absent' }))
     await waitFor(() => expect(screen.queryByTestId('ed-save-notice')).toBeNull())
   })
 })
@@ -249,7 +251,7 @@ describe('guard: saving the live text again never replaces a file you weren’t 
     await waitFor(() => expect(kind()).toBe('declined'))
     press('Restore this version')
     await waitFor(() => expect(kind()).toBe('save-refused'))
-    expect(post).toHaveBeenLastCalledWith(scope, 'fs/write-file', { path: PATH, content: DOC, expect: await sha256Hex(DOC) })
+    expect(post).toHaveBeenLastCalledWith(byThis, 'fs/write-file', { path: PATH, content: DOC, expect: await sha256Hex(DOC) })
     expect(disk).toBe('their save')
     // Save a copy is highlighted, replacing is last and plain, and the bar takes no focus.
     const bar = screen.getByTestId('ed-save-notice')
@@ -337,7 +339,12 @@ describe('guard: saving the live text again never replaces a file you weren’t 
     const n = post.mock.calls.length
     press('Replace the file')
     await waitFor(() => expect(post.mock.calls.length).toBe(n + 1))
-    await waitFor(() => expect(kind()).toBe('save-refused'))
+    // It asked already: only the answer says that it asks again.
+    await act(async () => {
+      await Promise.resolve(post.mock.results[n].value).catch(() => undefined)
+      for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 5))
+    })
+    expect(kind()).toBe('save-refused')
     expect(disk).toBe('a later save')
     press('Replace the file')
     await waitFor(() => expect(disk).toBe(DOC))
@@ -381,7 +388,7 @@ describe('a refusal', () => {
     fireEvent.click(within(row).getByText('Ask Sam'))
     const ask = await screen.findByTestId('ed-ask')
     fireEvent.click(within(ask).getByText('Send'))
-    await waitFor(() => expect(post).toHaveBeenCalledWith(scope, 'docs/say', { path: '/w/README.md', text: 'Could you tell me when you’re done with Configuration? I’d like to edit it.', to: 'person:sam' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith(byThis, 'docs/say', { path: '/w/README.md', text: 'Could you tell me when you’re done with Configuration? I’d like to edit it.', to: 'person:sam' }))
   })
 })
 

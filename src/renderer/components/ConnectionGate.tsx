@@ -55,8 +55,8 @@ import {
 } from '@/lib/boot-status-view'
 import { noteReportedBrand, PRODUCT_NAME } from '@/lib/brand'
 import { GETTING_READY_TEXT } from '@/lib/getting-ready'
-import { useConnectHostStore, activeHostKey, hostBaseUrl, type ConnectHost } from '@/stores/connect-host'
-import { hostPool, installHostSessionSync, postLogout } from '@/lib/host-pool-instance'
+import { useConnectHostStore, activeHostKey, type ConnectHost } from '@/stores/connect-host'
+import { hostPool, installHostSessionSync } from '@/lib/host-pool-instance'
 import { hostIsVoiceChatOnly } from '@/lib/voice-chat-only'
 import { VoiceChatOnlyGate } from './VoiceChatOnlyGate'
 import { useVoiceOpenRequest } from '@/stores/voice-open-request'
@@ -102,6 +102,8 @@ import { noteServerId } from '@/lib/server-ids'
 import { noteServerCli } from '@/lib/server-cli'
 import { homeHostKey } from '@/lib/host-key'
 import { noteSignedInAs } from '@/lib/signed-in-as'
+import { holdSignIn } from '@/lib/hold-sign-in'
+import { noteLogin, sessionOf } from '@/lib/login-id'
 import { useServerSwapCurtain } from '@/hooks/useServerSwapCurtain'
 import {
   IDLE_DAEMON_UPDATE,
@@ -888,9 +890,10 @@ export function classifyWhoamiStatus(httpStatus: number | null): SessionProbe {
  */
 async function probeRemoteSession(): Promise<{ probe: SessionProbe; role: string | null }> {
   try {
+    const session = sessionOf(primaryScope())
+    const asker = primaryScope().connectHost()
     const creds = await getDaemonWs(primaryScope())
-    // Desktop: ?token=. Hosted web: cookie (credentials include) — omit query
-    // credential so it never lands in URL logs; X-K2-Client still sent.
+    // The page's own session on ?token=, never the cookie; hosted web sends X-K2-Client too.
     const url = withCliTokenQuery(
       `${daemonHttpBase(creds)}/cli/auth/whoami`,
       creds.token,
@@ -908,6 +911,7 @@ async function probeRemoteSession(): Promise<{ probe: SessionProbe; role: string
     const body: unknown = await resp.json().catch(() => null)
     // Whose session this is, known before the app is drawn.
     noteSignedInAs(creds.token, body)
+    if (asker?.token === creds.token) noteLogin(session, asker, body)
     return { probe, role: await whoamiRole({ json: async () => body }) }
   } catch {
     // Network error / timeout / abort — a blip, not an authoritative
@@ -1028,6 +1032,8 @@ export function ConnectionGate(): React.ReactElement {
     // cleanup, so `cancelled` alone can miss a switch: an answer still on
     // its way would be taken for the new server's.
     const left = (): boolean => cancelled || activeHostKey(useConnectHostStore.getState().activeHost) !== hostKey
+    /** Is the sign-in the questions are asked under still the window's? */
+    let sameSignIn = holdSignIn()
     let timeoutId: ReturnType<typeof setTimeout> | null = null
     // Closure-local poll counter. `attempts` state is frozen at effect
     // setup (deps = [hostKey]); this tracks attempts since the last
@@ -1164,6 +1170,23 @@ export function ConnectionGate(): React.ReactElement {
       ) {
         return
       }
+      if (!sameSignIn()) {
+        // The server has just answered a sign-in: what failed before it says
+        // nothing about the window now.
+        sameSignIn = holdSignIn()
+        takeRemoteFailureEvidence()
+        consecutiveFails = 0
+        failingSince = null
+        wedgeOkStreak = 0
+      }
+      /** The window has moved on; or somebody signed in meanwhile, and then
+       *  the server is asked anew right away. */
+      const outOfDate = (): boolean => {
+        if (left()) return true
+        if (sameSignIn()) return false
+        tickQueued = true
+        return true
+      }
       const policy = await ensurePolicy()
       if (left()) return
       // Remote health-polls get a looser timeout (a tunnel round-trip is
@@ -1176,7 +1199,7 @@ export function ConnectionGate(): React.ReactElement {
         isRemote && acceptedOnce
           ? await probeBootStatusWithEviction(probeOnce)
           : await probeOnce()
-      if (left()) return
+      if (outOfDate()) return
       // Evidence from failed requests / sockets since the last tick, read
       // AFTER the probe so a failure reported while it ran is weighed by it.
       // Read on every tick (first connect too) so it can't go stale.
@@ -1228,7 +1251,7 @@ export function ConnectionGate(): React.ReactElement {
         const active = useConnectHostStore.getState().activeHost
         if (active !== 'local') {
           const verdict = await arbiterBootProbe(active)
-          if (left()) return
+          if (outOfDate()) return
           if (arbiterProvesHostReady(verdict)) {
             logRemotePath('arbiter-ready-webview-fail', {
               webview: probe.kind,
@@ -1326,7 +1349,7 @@ export function ConnectionGate(): React.ReactElement {
             if (left()) return
             probe = read.probe
           }
-          if (left()) return
+          if (outOfDate()) return
           if (probe !== 'alive') {
             // 'dead' (401/403) OR persistent 'unknown' (the session could not
             // be confirmed after retries — a dead remembered token wiped by a
@@ -1739,14 +1762,9 @@ export function ConnectionGate(): React.ReactElement {
             useConnectHostStore.getState().pickHost('local')
           }}
           onSwitchToThisComputer={() => useConnectHostStore.getState().pickHost('local')}
-          onSignOut={async () => {
-            try {
-              await postLogout(hostBaseUrl(host), host.token, withDaemonFetch())
-            } catch (err) {
-              console.warn('[connection-gate] logout failed:', err)
-            }
-            useConnectHostStore.getState().expireSession(host.id)
-          }}
+          // Only the web client has the button: this ends the page's session
+          // at the server too.
+          onSignOut={() => useConnectHostStore.getState().expireSession(host.id)}
         />
         {signInOverlay}
       </>

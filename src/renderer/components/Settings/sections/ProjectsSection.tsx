@@ -74,6 +74,7 @@ import { WorkspacePhonePushToggle } from '@/components/WorkspacePanel/WorkspaceP
 import { workspaceGrantSlug } from './api-keys-api'
 import { setSqlDbAgentAccess, setWorkspaceDbUpgrade } from './data-api'
 import { primaryScope } from '@/kessel/server-scope'
+import { useOwnSave } from '@/lib/editor/use-own-save'
 import { MailAddressCapLine } from './MailAddressCapLine'
 import { EmptyRow, LoadingRow } from './settingsListRows'
 import { VIRTUAL_DESKTOP_FEATURE } from '@/components/Desktop/desktop-state'
@@ -3902,6 +3903,7 @@ function ContextLayerFileEditor({
   const watchDir = filePath.includes('/')
     ? filePath.slice(0, filePath.lastIndexOf('/'))
     : projectPath
+  const save = useOwnSave(filePath)
 
   useEffect(() => {
     daemonCliGet<{ content: string }>(primaryScope(), 'fs/read-file', { path: filePath })
@@ -4014,13 +4016,7 @@ function ContextLayerFileEditor({
               <CodeEditor
                 code={content}
                 filePath={filePath}
-                onSave={async (c) => {
-                  try {
-                    await daemonCliPost(primaryScope(), 'fs/write-file', { path: filePath, content: c })
-                  } catch {
-                    /* write failed — leave buffer for retry */
-                  }
-                }}
+                onSave={save}
                 onChange={(c) => setContent(c)}
               />
             )}
@@ -4039,6 +4035,7 @@ function ClaudeMdEditor({ projectPath, projectName, onClose }: { projectPath: st
 
   const filePath = `${projectPath}/.k2/PROJECT.md`
   const watchDir = `${projectPath}/.k2`
+  const save = useOwnSave(filePath)
 
   // Default agent resolved through the one seam (id-first, legacy-token
   // tolerant, first-enabled fallback), scoped to this project.
@@ -4171,9 +4168,7 @@ function ClaudeMdEditor({ projectPath, projectName, onClose }: { projectPath: st
               <CodeEditor
                 code={content}
                 filePath={filePath}
-                onSave={async (c) => {
-                  try { await daemonCliPost(primaryScope(), 'fs/write-file', { path: filePath, content: c }) } catch {}
-                }}
+                onSave={save}
                 onChange={(c) => setContent(c)}
               />
             </div>

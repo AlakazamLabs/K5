@@ -20,7 +20,7 @@ use super::http::{self, BodyTooLarge};
 pub const SMALL: usize = 16 * 1024;
 
 /// Public POST routes (no credential needed) that take [`SMALL`], plus the
-/// routes that make a pairing code.
+/// routes that make a pairing code and the sign-out.
 pub const SMALL_ROUTES: &[&str] = &[
     "/cli/auth/device/child/pair",
     "/cli/auth/device/child/pair-code",
@@ -29,6 +29,7 @@ pub const SMALL_ROUTES: &[&str] = &[
     "/cli/auth/device/pair/check",
     "/cli/auth/device/password-ticket",
     "/cli/auth/login",
+    "/cli/auth/logout",
     "/cli/auth/mfa/verify",
     "/cli/auth/password/link/use",
     "/cli/email/stop",
@@ -59,7 +60,7 @@ pub const CAPPED_BY_HANDLER: &[&str] = &[
 ];
 
 /// The cap for this request, when it has one. `credential`: it carries a
-/// Bearer, a `token=` or a session cookie.
+/// Bearer, a `token=` or, on an App's address, the App's session cookie.
 pub fn cap(path: &str, credential: bool) -> Option<usize> {
     if SMALL_ROUTES.contains(&path) {
         return Some(SMALL);
@@ -74,7 +75,7 @@ fn over_cap(head: &str, path_and_query: &str, bearer: Option<&str>) -> Result<Op
     let (path, query) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
     let credential = bearer.is_some()
         || http::extract_token(query).is_some_and(|t| !t.is_empty())
-        || http::all_session_cookie_values(head).into_iter().any(http::is_credential);
+        || (http::host_is_skin_cookie_class(head) && http::app_cookie_values(head).into_iter().any(http::is_credential));
     Ok(cap(path, credential).filter(|max| len > *max).map(|_| len))
 }
 
@@ -271,7 +272,7 @@ mod tests {
     fn the_cap_is_judged_from_the_head() {
         let head = |p: &str, len: usize, extra: &str| format!("POST {p} HTTP/1.1\r\nHost: x\r\n{extra}Content-Length: {len}\r\n\r\n");
         let over = |p: &str, len: usize, extra: &str, bearer: Option<&str>| over_cap(&head(p, len, extra), p, bearer).expect("one plain length");
-        for p in ["/cli/auth/login", "/cli/auth/device/pair", "/cli/auth/device/pair-code"] {
+        for p in ["/cli/auth/login", "/cli/auth/logout", "/cli/auth/device/pair", "/cli/auth/device/pair-code"] {
             assert_eq!(over(p, SMALL, "", None), None, "{p}: at the cap");
             assert_eq!(over(p, SMALL + 1, "", None), Some(SMALL + 1), "{p}");
             assert_eq!(over(p, SMALL + 1, "", Some("tok")), Some(SMALL + 1), "{p}: with a credential too");
@@ -281,7 +282,15 @@ mod tests {
         assert_eq!(over(p, 1 << 30, "", None), Some(1 << 30));
         assert_eq!(over(p, 1 << 30, "", Some("tok")), None);
         assert_eq!(over("/cli/fs/write-file?token=tok", 1 << 30, "", None), None);
-        assert_eq!(over(p, 1 << 30, "Cookie: __Host-k2_session=tok\r\n", None), None);
+        let on_app = |cookie: &str| {
+            let head = format!("POST {p} HTTP/1.1\r\nHost: skin.studio.k2.dev\r\nCookie: {cookie}=tok\r\nContent-Length: {}\r\n\r\n", 1 << 30);
+            over_cap(&head, p, None).expect("one plain length")
+        };
+        assert_eq!(on_app("__Host-k2_skin_session"), None, "an App's cookie on its address");
+        assert_eq!(on_app("__Host-k2_session"), Some(1 << 30), "our cookie is no credential");
+        for ours in ["__Host-k2_session", "k2_session", "__Host-k2_skin_session"] {
+            assert_eq!(over(p, 1 << 30, &format!("Cookie: {ours}=tok\r\n"), None), Some(1 << 30), "{ours} on this server's address");
+        }
         assert_eq!(over("/cli/federation/inbound", 1 << 20, "", None), None, "its handler caps it");
         assert_eq!(over("/v1/sandboxes", 1 << 20, "", None), None, "not a /cli route");
     }
@@ -367,21 +376,21 @@ mod tests {
     /// it is never folded into the query, and no cookie stands in for it.
     #[test]
     fn only_a_credential_is_folded_into_the_query() {
-        let head = |h: &str| format!("GET / HTTP/1.1\r\nHost: x\r\n{h}\r\n\r\n");
+        let head = |h: &str| format!("GET / HTTP/1.1\r\nHost: skin.studio.k2.dev\r\n{h}\r\n\r\n");
         let fold = |q: &str, h: &str| http::effective_auth_query(q, &head(h), true);
         let none = ("session=a".to_string(), false);
         for odd in ["tok&session=b", "tok=1", "tok%26b", "tok b", "tok#b", "tok+b"] {
             assert_eq!(fold("session=a", &format!("Authorization: Bearer {odd}")), none, "{odd}");
-            assert_eq!(fold("session=a", &format!("Cookie: __Host-k2_session={odd}; k2_session=ok")), none, "a cookie: {odd}");
+            assert_eq!(fold("session=a", &format!("Cookie: __Host-k2_skin_session={odd}; k2_skin_session=ok")), none, "a cookie: {odd}");
         }
         for odd in ["tok%26b", "t%6fk", "tok+b", "a=b"] {
             assert_eq!(fold(&format!("token={odd}&session=a"), "X-A: b"), none, "taken out of the query: {odd}");
             assert_eq!(fold(&format!("token={odd}&session=a"), "Authorization: Bearer ok").0, "token=ok&session=a");
         }
         for (q, h) in [("session=a", "Authorization: Bearer a&b\r\n"), ("token=a%26b&session=a", ""), ("token=ok&session=a", "Authorization: Bearer a&b\r\n")] {
-            assert_eq!(fold(q, &format!("{h}Cookie: __Host-k2_session=ok")), none, "no cookie stands in: {q} {h}");
+            assert_eq!(fold(q, &format!("{h}Cookie: __Host-k2_skin_session=ok")), none, "no cookie stands in: {q} {h}");
         }
-        assert_eq!(fold("", "Cookie: __Host-k2_session=ok"), ("token=ok".to_string(), true), "a cookie alone: its CSRF rules apply");
-        assert_eq!(fold("token=&session=a", "Cookie: __Host-k2_session=ok"), ("token=ok&session=a".to_string(), true), "an empty one is none");
+        assert_eq!(fold("", "Cookie: __Host-k2_skin_session=ok"), ("token=ok".to_string(), true), "a cookie alone: its CSRF rules apply");
+        assert_eq!(fold("token=&session=a", "Cookie: __Host-k2_skin_session=ok"), ("token=ok&session=a".to_string(), true), "an empty one is none");
     }
 }

@@ -17,7 +17,7 @@ vi.mock('@/lib/daemon-cli', async (orig) => ({
 }))
 
 import { DaemonHttpError } from '@/lib/daemon-http-error'
-import { getDraft, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
+import { getDraft, OWN_DRAFTS, resetDraftsForTests } from '@/lib/editor/save-model/drafts'
 import { restoreDraft } from '@/lib/editor/save-model/useSaveModel'
 import { leaveWrite, sha256Hex } from '@/lib/editor/save-model/write'
 import { RoomProvider } from '@/components/Room/RoomContext'
@@ -179,10 +179,10 @@ describe('guard: after Undo their save, their save stays in the file until you c
     await undone()
     const { text, base } = tab
     cleanup()
-    const r = await leaveWrite(scope, PATH, text, base)
+    const r = await leaveWrite(scope, OWN_DRAFTS, PATH, text, base)
     expect(r.written).toBe(false)
     expect(disk.get(PATH)).toBe(THEIRS)
-    const d = await getDraft('local', PATH)
+    const d = await getDraft(OWN_DRAFTS, PATH)
     expect(d?.text).toBe(MINE)
     expect(restoreDraft(d!, THEIRS, false)?.text).toBe(BOTH)
   })

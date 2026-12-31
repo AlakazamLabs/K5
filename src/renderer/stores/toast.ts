@@ -1,6 +1,9 @@
 import { create } from 'zustand'
 import { randomUUID } from '@/lib/random-uuid'
 
+/** As a `duration`: until the person closes it. */
+export const STAYS = 0
+
 export type ToastType = 'success' | 'error' | 'info' | 'warning'
 
 export interface ToastAction {
@@ -18,7 +21,8 @@ export interface Toast {
 
 interface ToastState {
   toasts: Toast[]
-  addToast: (message: string, type: ToastType, duration?: number, action?: ToastAction) => void
+  /** Gives its id, for `removeToast`. */
+  addToast: (message: string, type: ToastType, duration?: number, action?: ToastAction) => string
   removeToast: (id: string) => void
 }
 
@@ -32,9 +36,10 @@ export const useToastStore = create<ToastState>((set, get) => ({
     set((state) => ({ toasts: [...state.toasts, toast] }))
 
     // Auto-remove after duration
-    setTimeout(() => {
+    if (duration !== STAYS) setTimeout(() => {
       get().removeToast(id)
     }, duration)
+    return id
   },
 
   removeToast: (id: string) => {

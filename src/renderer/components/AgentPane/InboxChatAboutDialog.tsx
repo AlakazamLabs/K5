@@ -22,6 +22,7 @@ import type { ServerScope } from '@/kessel/server-scope'
 import { serverCliName } from '@/lib/server-cli'
 import { useRoom } from '@/components/Room/RoomContext'
 import { stashChordLabel, stashSourceFor } from '@/lib/prompt-stash/compose'
+import { askWebPersonKey } from '@/lib/sign-in-here'
 import { saveToStash } from '@/stores/prompt-stash'
 import { isComposeStashChord } from '@/components/PromptStash/composeStash'
 import { isMacPlatform } from '@/lib/desktop-chrome'
@@ -38,6 +39,8 @@ export async function saveInboxChatAboutForLater(args: {
 }): Promise<boolean> {
   const agent = args.projectPath.split('/').filter(Boolean).pop() || args.projectPath
   const r = await saveToStash({
+    // First: whose it is, as it is pressed.
+    as: askWebPersonKey(),
     text: args.note.trim(),
     quotes: [{ text: `${chatAboutStampLine(args.stamp)}\n${chatAboutOpenLine(args.stamp, serverCliName(args.scope))}`, from: 'Inbox' }],
     source: await stashSourceFor(args.scope, agent, agent),

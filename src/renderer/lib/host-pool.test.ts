@@ -118,10 +118,10 @@ function serve(url: string, init?: RequestInit): Response {
     if (d.whoamiFault === 'throw') throw new TypeError('Load failed')
     if (typeof d.whoamiFault === 'number') return json(d.whoamiFault, { error: 'nope' })
     if (d.whoamiFault === 'garbage') return new Response('<html>tunnel</html>', { status: 200 })
-    if (d.whoamiFault === 'no-owner') return json(200, { username: 'rosita', role: d.role, mustChangePassword: false })
+    if (d.whoamiFault === 'no-owner') return json(200, { username: 'oona', role: d.role, mustChangePassword: false })
     if (!d.tokens.has(token)) return json(403, { error: 'Invalid or missing auth token' })
     if (d.ownerKeys?.has(token)) return json(200, { owner: true, role: 'owner', mustChangePassword: false })
-    return json(200, { username: 'rosita', owner: false, role: d.role, mustChangePassword: d.mustChange })
+    return json(200, { username: 'oona', owner: false, role: d.role, mustChangePassword: d.mustChange })
   }
   if (u.pathname === '/cli/presence/summary') {
     if (!d.tokens.has(token)) return json(403, { error: 'Invalid or missing auth token' })
@@ -147,7 +147,7 @@ function hostFor(base: string, over: Partial<ConnectHost> = {}): ConnectHost {
     hostname: u.hostname,
     port: 443,
     secure: true,
-    username: 'rosita',
+    username: 'oona',
     token: 'tok-0',
     remember: true,
     lastConnectedAt: null,
@@ -901,7 +901,7 @@ describe('cross-window login broadcast (MS28, MS62)', () => {
     }
     await w1.pool.check('b.k2.dev')
     expect(B().loginPosts).toBe(1)
-    expect(seen).toEqual([{ hostKey: 'b.k2.dev', hostId: 'id-b.k2.dev', kind: 'signed-in', from: 'w1' }])
+    expect(seen).toEqual([{ hostKey: 'b.k2.dev', hostId: 'id-b.k2.dev', kind: 'signed-in', from: 'w1', username: 'oona' }])
     expect(w2.hosts[0]!.token).toBe('tok-1')
     expect((await w2.pool.check('b.k2.dev')).auth).toBe('ok')
     expect(B().loginPosts).toBe(1)
@@ -945,13 +945,13 @@ describe('same server at two addresses (MS81, answer Q2(a))', () => {
     const boot = (id: string): Pick<HostEntry, 'boot'> => ({
       boot: { phase: 'ready', ready: true, version: '0.41.6', protocol: 1, instanceId: id, features: [], at: 1 },
     })
-    const pairs = sameServerPairs(['local', 'rosita.k2.dev', 'b.k2.dev', '192.168.1.20:38471'], {
+    const pairs = sameServerPairs(['local', 'oona.k2.dev', 'b.k2.dev', '192.168.1.20:38471'], {
       local: boot('i-1'),
-      'rosita.k2.dev': boot('i-1'),
+      'oona.k2.dev': boot('i-1'),
       'b.k2.dev': boot('i-2'),
       '192.168.1.20:38471': boot('i-1'),
     })
-    expect(pairs).toEqual({ 'rosita.k2.dev': 'local', '192.168.1.20:38471': 'local' })
+    expect(pairs).toEqual({ 'oona.k2.dev': 'local', '192.168.1.20:38471': 'local' })
     expect(sameServerPairs(['a', 'b'], { a: boot('x'), b: { boot: null } })).toEqual({})
   })
 

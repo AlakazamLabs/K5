@@ -36,6 +36,7 @@
 import { create } from 'zustand'
 import { onDaemonConnected } from '@/lib/daemon-reconnect'
 import { activeHostKey, onActiveHostChange, useConnectHostStore } from '@/stores/connect-host'
+import { holdSignIn } from '@/lib/hold-sign-in'
 import { onAppHello, onProjectGroupsChanged } from '@/stores/session-events'
 import {
   fetchProjectGroups,
@@ -289,10 +290,11 @@ export const useProjectGroupsStore = create<ProjectGroupsState>((set, get) => ({
   fetchGroups: async () => {
     // Capture the host so a slow response from the PREVIOUS host can
     // never land after a switch (projects-store idiom).
-    const hostKey = activeHostKey(useConnectHostStore.getState().activeHost)
+    // The same for another sign-in there.
+    const still = holdSignIn()
     try {
       const groups = await fetchProjectGroups(primaryScope())
-      if (activeHostKey(useConnectHostStore.getState().activeHost) !== hostKey) return
+      if (!still()) return
       const before = get().groups
       set({ groups, groupsError: null })
       // A default that moved (another client, the phone, `k2 project view`)
@@ -323,14 +325,14 @@ export const useProjectGroupsStore = create<ProjectGroupsState>((set, get) => ({
           }),
         )
       }
-      if (activeHostKey(useConnectHostStore.getState().activeHost) !== hostKey) return
+      if (!still()) return
       set({ tagsByWorkspaceId: buildTagsByWorkspaceId(groups, membersByGroupId) })
       // Drop a selection whose group vanished (delete on another client).
       const sel = get().selectedGroupId
       if (sel && !groups.some((g) => g.id === sel)) set({ selectedGroupId: null })
     } catch (err) {
       console.warn('[project-groups] list fetch failed:', err)
-      if (activeHostKey(useConnectHostStore.getState().activeHost) === hostKey) {
+      if (still()) {
         set({ groupsError: err instanceof Error ? err.message : String(err) })
       }
       // Leave `groups` as-is. First load stays `null` (loading) so
@@ -443,7 +445,7 @@ function daemonSendsIconKeys(): boolean {
 }
 
 // ── Show-view cache (0.46.1) ────────────────────────────────────────────
-// The last `show` answer per (host, project), so Settings → Projects can
+// The last `show` answer per (host, sign-in, project), so Settings → Projects can
 // paint a project it has seen before at once while it revalidates
 // (stale-while-revalidate) instead of blanking to "Loading…". A
 // structural frame for a project drops its entry (the refetch it
@@ -452,7 +454,8 @@ function daemonSendsIconKeys(): boolean {
 const showCache = new Map<string, ProjectGroupShow>()
 
 function showKey(groupId: string): string {
-  return `${activeHostKey(useConnectHostStore.getState().activeHost)}:${groupId}`
+  const { activeHost, sessionEpoch } = useConnectHostStore.getState()
+  return `${activeHostKey(activeHost)}:${sessionEpoch}:${groupId}`
 }
 
 /** The agents that have their own view (0302), by workspace id. */

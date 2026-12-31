@@ -460,7 +460,7 @@ function DashboardTabs({
   // Feedback; otherwise one picker holds them all (Feedback included), so
   // nothing is ever cut or hidden.
   const fits = useTabsFit(roomRef, measureRef, [names, canEdit, compact])
-  const toast = (text: string, kind: 'success' | 'error'): void => useToastStore.getState().addToast(text, kind)
+  const toast = (text: string, kind: 'success' | 'error'): void => void useToastStore.getState().addToast(text, kind)
   const lastOne = dashboards.length <= 1
 
   const focusTab = (id: string | null): void => {

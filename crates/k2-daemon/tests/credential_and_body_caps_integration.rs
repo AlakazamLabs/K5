@@ -125,7 +125,6 @@ async fn one_spelling_is_a_credential_everywhere() {
     for (path, headers) in [
         ("/cli/auth/whoami".to_string(), vec![bearer(&tok)]),
         (format!("/cli/auth/whoami?token={tok}"), vec![]),
-        ("/cli/auth/whoami".to_string(), vec![format!("Cookie: k2_session={tok}")]),
     ] {
         let h: Vec<&str> = headers.iter().map(String::as_str).collect();
         let r = who(&path, &h);
@@ -140,7 +139,8 @@ async fn one_spelling_is_a_credential_everywhere() {
         ("/cli/auth/whoami".to_string(), vec![bearer(&format!("{tok}#x"))]),
         (format!("/cli/auth/whoami?token={tok}%26mine"), vec![]),
         (format!("/cli/auth/whoami?token={encoded}"), vec![]),
-        // No cookie stands in for one that is none.
+        // A cookie is none, and stands in for none.
+        ("/cli/auth/whoami".to_string(), vec![format!("Cookie: k2_session={tok}")]),
         ("/cli/auth/whoami".to_string(), vec![bearer(&format!("{tok}&mine=1")), format!("Cookie: k2_session={tok}")]),
         (format!("/cli/auth/whoami?token={encoded}"), vec![format!("Cookie: k2_session={tok}")]),
         ("/cli/auth/whoami".to_string(), vec![format!("Cookie: k2_session={tok}&mine=1")]),
@@ -233,8 +233,7 @@ async fn every_post_route_answers_an_unknown_credential_from_the_head() {
         }
     }
     assert!(seen > 300, "{seen} routes");
-    // Signing out a session nobody has is done already, and says so.
-    assert_eq!(not_refused, ["/cli/auth/logout"]);
+    assert!(not_refused.is_empty(), "{not_refused:?}");
     // A live sign-in's large body is read: the route's own answer, whole.
     connect_users::add_user("capsbig", "password123").expect("add_user");
     let tok = connect_users::create_session("capsbig");

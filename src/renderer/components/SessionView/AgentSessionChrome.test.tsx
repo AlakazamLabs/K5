@@ -34,7 +34,7 @@ vi.mock('@/stores/connect-host', async (importOriginal) => ({
   // `getState` backs primaryScope()'s call-time getters (Home M1).
   useConnectHostStore: Object.assign(
     (sel: (s: { activeHost: 'local' }) => unknown) => sel({ activeHost: 'local' }),
-    { getState: () => ({ activeHost: 'local' as const, hosts: [] }) },
+    { getState: () => ({ activeHost: 'local' as const, hosts: [] }), subscribe: () => () => {} },
   ),
   activeHostKey: () => 'local',
   onActiveHostChange: () => () => {},

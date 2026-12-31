@@ -122,7 +122,7 @@ describe('the 50 cap', () => {
   it('asks before removing the oldest; no means nothing changes', async () => {
     await fill()
     const ask = vi.fn(async () => false)
-    const r = await saveToStash(draft('one more'), [], ask)
+    const r = await saveToStash({ ...draft('one more'), as: Promise.resolve('') }, [], ask)
     expect(ask).toHaveBeenCalledTimes(1)
     expect(r.status).toBe('cancelled')
     expect(usePromptStashStore.getState().items.map((x) => x.text)).toContain('p0')
@@ -131,7 +131,7 @@ describe('the 50 cap', () => {
 
   it('yes tombstones the oldest and saves the new one; the cap counts live items only', async () => {
     await fill()
-    const r = await saveToStash(draft('one more'), [], async () => true)
+    const r = await saveToStash({ ...draft('one more'), as: Promise.resolve('') }, [], async () => true)
     expect(r.status).toBe('saved')
     const live = usePromptStashStore.getState().items
     expect(live).toHaveLength(STASH_CAP)

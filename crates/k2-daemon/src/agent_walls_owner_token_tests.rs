@@ -131,10 +131,11 @@ async fn held_back_without_the_switch_and_recorded_with_it() {
 }
 
 /// The record goes by the connection, not by what a request says about
-/// itself: with a proxy's header, or with the token in a cookie, an agent's
-/// call is recorded all the same.
+/// itself: with a proxy's header an agent's call is recorded all the same.
+/// The token in a cookie is no credential: that call is refused as one
+/// without any, and isn't in the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_proxys_header_or_a_cookie_is_recorded_all_the_same() {
+async fn a_proxys_header_is_recorded_all_the_same_and_a_cookie_is_no_owner_token() {
     let _home = k2_core::test_env::TempHome::new();
     k2_core::db::init_for_tests();
     let _on = k2_core::test_env::EnvVar::set(crate::agent_walls_record::ENV_RECORD, "1");
@@ -144,11 +145,10 @@ async fn a_proxys_header_or_a_cookie_is_recorded_all_the_same() {
         let proxied = format!("GET /cli/projects/list?token={OWNER} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Forwarded-For: 127.0.0.1\r\n\r\n");
         let cookie = format!("GET /cli/projects/list HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: k2_session={OWNER}\r\n\r\n");
         let (answers, lookups) = on_one_connection(port, Found::Agent("wsrelayed".into()), &[proxied, cookie]);
-        for (st, body) in &answers {
-            assert_eq!(*st, 200, "{body}");
-        }
+        assert_eq!(answers[0].0, 200, "{}", answers[0].1);
+        assert_eq!(answers[1].0, 403, "the cookie alone is nobody: {}", answers[1].1);
         assert_eq!(lookups, 1, "one lookup for the connection");
-        assert_eq!(owner_token_rows("wsrelayed"), 2, "both calls are in the walls record");
+        assert_eq!(owner_token_rows("wsrelayed"), 1, "only the call with the token is in the walls record");
     });
 }
 

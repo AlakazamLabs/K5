@@ -14,6 +14,7 @@ import { settingsGet, settingsUpdate } from '@/lib/daemon-settings'
 import { onDaemonConnected } from '@/lib/daemon-reconnect'
 // #625 — re-init focus groups against the NEW host on a host switch.
 import { onActiveHostChange } from '@/stores/connect-host'
+import { holdSignIn } from '@/lib/hold-sign-in'
 import { useToastStore } from './toast'
 import { useProjectsStore } from './projects'
 import { primaryScope } from '@/kessel/server-scope'
@@ -87,11 +88,12 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
   focusGroupsEnabled: false,
 
   fetchFocusGroups: async () => {
+    const still = holdSignIn()
     try {
       // camelCase FocusGroup response matches the Rust struct's
       // `#[serde(rename_all = "camelCase")]`; no params on this GET.
       const groups = asArray<FocusGroup>(await daemonCliGet<unknown>(primaryScope(), 'focus-groups/list'))
-      set({ focusGroups: groups })
+      if (still()) set({ focusGroups: groups })
     } catch (err) {
       console.error('[focus-groups] fetchFocusGroups failed:', err)
     }
@@ -127,9 +129,11 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
   },
 
   createFocusGroup: async (name: string, color?: string) => {
+    const still = holdSignIn()
     try {
       await daemonCliPost(primaryScope(), 'focus-groups/create', { name, color })
       emitFocusGroupsChanged()
+      if (!still()) return
       await get().fetchFocusGroups()
       useToastStore.getState().addToast('Focus group created', 'success')
     } catch (err) {
@@ -138,6 +142,7 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
   },
 
   deleteFocusGroup: async (id: string) => {
+    const still = holdSignIn()
     try {
       const state = get()
       if (state.activeFocusGroupId === id) {
@@ -151,6 +156,7 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
       }
       await daemonCliPost(primaryScope(), 'focus-groups/delete', { id })
       emitFocusGroupsChanged()
+      if (!still()) return
       await get().fetchFocusGroups()
     } catch (err) {
       console.error('[focus-groups] deleteFocusGroup failed:', err)
@@ -158,9 +164,11 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
   },
 
   renameFocusGroup: async (id: string, name: string) => {
+    const still = holdSignIn()
     try {
       await daemonCliPost(primaryScope(), 'focus-groups/update', { id, name })
       emitFocusGroupsChanged()
+      if (!still()) return
       await get().fetchFocusGroups()
     } catch (err) {
       console.error('[focus-groups] renameFocusGroup failed:', err)
@@ -168,9 +176,11 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
   },
 
   updateFocusGroupColor: async (id: string, color: string | null) => {
+    const still = holdSignIn()
     try {
       await daemonCliPost(primaryScope(), 'focus-groups/update', { id, color })
       emitFocusGroupsChanged()
+      if (!still()) return
       await get().fetchFocusGroups()
     } catch (err) {
       console.error('[focus-groups] updateFocusGroupColor failed:', err)
@@ -178,10 +188,14 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
   },
 
   reorderFocusGroups: async (ids: string[]) => {
+    const still = holdSignIn()
     try {
       for (let i = 0; i < ids.length; i++) {
+        // One order, one sign-in: the rest isn't the next one's to send.
+        if (!still()) return
         await daemonCliPost(primaryScope(), 'focus-groups/update', { id: ids[i], tabOrder: i })
       }
+      if (!still()) return
       emitFocusGroupsChanged()
       await get().fetchFocusGroups()
     } catch (err) {
@@ -190,6 +204,7 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
   },
 
   assignProjectToGroup: async (projectId: string, focusGroupId: string | null) => {
+    const still = holdSignIn()
     const previous = useProjectsStore.getState().projects
     useProjectsStore.setState({
       projects: previous.map((p) =>
@@ -204,13 +219,14 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
       // ProjectsChanged echo — do not fetchProjects (N+1 over E2E).
       // Dynamic import: projects.ts already imports this store.
       const { noteOptimisticProjectsMutationSuccess } = await import('./projects')
-      noteOptimisticProjectsMutationSuccess()
+      if (still()) noteOptimisticProjectsMutationSuccess()
       emitFocusGroupsChanged()
       void emit('sync:projects').catch((e) =>
         console.warn('[focus-groups] sync:projects emit failed:', e),
       )
     } catch (err) {
-      useProjectsStore.setState({ projects: previous })
+      // Only in the list it was changed in.
+      if (still()) useProjectsStore.setState({ projects: previous })
       console.error('[focus-groups] assignProjectToGroup failed:', err)
     }
   },
@@ -239,13 +255,16 @@ export const useFocusGroupsStore = create<FocusGroupsState>((set, get) => ({
   },
 
   initFromSettings: async () => {
+    const still = holdSignIn()
     try {
       const settings = await settingsGet()
+      if (!still()) return
       // `=== true`: a body that is not the settings object (an error
       // envelope, another route's body) must not turn focus groups on.
       const enabled = settings?.focusGroupsEnabled === true
       set({ focusGroupsEnabled: enabled })
       await get().fetchFocusGroups()
+      if (!still()) return
 
       if (enabled) {
         const groups = get().focusGroups
