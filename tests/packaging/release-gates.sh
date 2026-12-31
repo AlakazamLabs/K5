@@ -97,8 +97,18 @@ FRPC
 cat > "$co/scripts/ci/vitest.sh" <<'VT'
 #!/usr/bin/env bash
 echo "VITEST $*" >> "$STUB_CALLS"
+echo "VITESTIN $(cd "$(dirname "$0")/../.." && pwd -P) names=${STUB_NAMES:-none}" >> "$STUB_CALLS"
+[ -z "${STUB_VITEST_MAKES:-}" ] || echo x > "$STUB_VITEST_MAKES"
+exit "${STUB_VITEST_RC:-0}"
 VT
+# The names wrapper (its own test: tests/packaging/window-names.sh): says that
+# the command went through it.
+cat > "$co/scripts/lib/window-names.sh" <<'WN'
+#!/usr/bin/env bash
+STUB_NAMES="${K2_BRAND_DIR:-unset}" exec "$@"
+WN
 chmod +x "$co/scripts/fetch-frpc.sh" "$co/scripts/ci/vitest.sh"
+echo "notes" > "$co/WHATS_NEW.md"
 git -C "$co" init -q
 git -C "$co" add -A
 git -C "$co" -c user.email=t@t -c user.name=t commit -q -m gates
@@ -108,6 +118,8 @@ SHA="$(git -C "$co" rev-parse HEAD)"
 # STUB_FAIL / STUB_INFRA / STUB_NOLINE name gates that fail, lose their
 # node, or end 0 without a result line. Every call is logged.
 mkdir -p "$tmp/bin"
+# bun installs the packages of a clean checkout (k2rg_local_clean).
+printf '#!/usr/bin/env bash\necho "BUN $* in $(pwd -P)" >> "$STUB_CALLS"\n' > "$tmp/bin/bun"; chmod +x "$tmp/bin/bun"
 # The node names the scripts use as defaults, read from them (this test
 # names no node of ours): K2_COMPUTE_AVOID's default, the Mac lane's.
 STUB_ARCH_NODE="$(sed -n 's/.*\${K2_COMPUTE_AVOID-\([^}]*\)}.*/\1/p' "$ROOT/scripts/lib/compute-tier.sh" | head -n 1)"
@@ -299,7 +311,8 @@ for i in 1 2 3 4; do
     line="$(runs ok "vitest-${i}of4")"
     [[ "$line" == *"--any --os linux --arch x86_64"* && "$line" == *"--cpus 4 --mem 8G"* && "$line" == *"--needs node@22,bun"* \
         && "$line" == *"bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=3 --shard=$i/4"* && "$line" != *"compute run $STUB_MAC_NODE "* ]] \
-        && pass "vitest shard $i/4: a Linux x86 node K2 places (--cpus 4 --mem 8G, 3 workers), --shard=$i/4" || fail "vitest shard $i" "$line"
+        && [[ "$line" == *"; bash scripts/lib/window-names.sh env K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh "* ]] \
+        && pass "vitest shard $i/4: under the asked brand's names, a Linux x86 node K2 places (--cpus 4 --mem 8G, 3 workers), --shard=$i/4" || fail "vitest shard $i" "$line"
     # --avoid once per node, for every granted node of the avoid list; never
     # for one the workspace can't see (refused: node_not_found).
     [[ "$line" == *"--avoid $STUB_ARCH_NODE "* && "$line" == *"--avoid tenant-box "* && "$line" == *"--avoid build-node-1 "* \
@@ -419,7 +432,7 @@ rc="$(gates_only list2 K2_RELEASE_GATES_LIST=vitest-2of4)"
 rc="$(gates_only listv K2_RELEASE_GATES_LIST=vitest)"
 [ "$rc" = 0 ] && [ "$(grep -c '^RUN vitest-' "$tmp/calls-listv")" = 4 ] && [ "$(grep -c '^RUN' "$tmp/calls-listv")" = 4 ] \
     && pass "--gates-only K2_RELEASE_GATES_LIST=vitest: all four shards" || fail "listv rc=$rc" "$(cat "$tmp/calls-listv")"
-[[ "$(runs vpin vitest)" == *"bash scripts/ci/vitest.sh --minWorkers=1"* && "$(runs ok vitest-1of4)" == *"bash scripts/ci/vitest.sh --minWorkers=1"* \
+[[ "$(runs vpin vitest)" == *"; bash scripts/lib/window-names.sh env K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1"* && "$(runs ok vitest-1of4)" == *"bash scripts/ci/vitest.sh --minWorkers=1"* \
     && "$(runs ok vitest-1of4)$(runs vpin vitest)" != *"bunx vitest"* ]] \
     && pass "the vitest gate runs scripts/ci/vitest.sh (failing test names at the end of its log)" || fail "vitest command" "$(runs ok vitest-1of4)"
 [[ "$(runs ok cargo-linux)" == *"--os linux --arch x86_64"* && "$(runs ok cargo-linux)" == *"--needs rust@1.98.7,cmake@3,"* \
@@ -719,7 +732,6 @@ rc="$(step_run s-infra STUB_INFRA=cargo-linux)"
 # worktree: by then this checkout is bumped and branded (here: a tracked
 # file changed after the gates were sent), and Step 3.6 holds its target/.
 printf '# changed after the gates were sent (Step 1 / Step 2)\n' >> "$co/rust-toolchain.toml"
-printf '#!/usr/bin/env bash\necho "BUN $* in $(pwd -P)" >> "$STUB_CALLS"\n' > "$tmp/bin/bun"; chmod +x "$tmp/bin/bun"
 rc="$(step_run s-clean STUB_INFRA=vitest-2of4,cargo-linux K2_BRAND_DIR=brand/k5)"
 coP="$(cd "$co" && pwd -P)"
 wt_vitest="$(grep '^LOCALAT vitest-2of4 ' "$tmp/calls-s-clean" | cut -d' ' -f3 || true)"
@@ -733,7 +745,6 @@ wt_vitest="$(grep '^LOCALAT vitest-2of4 ' "$tmp/calls-s-clean" | cut -d' ' -f3 |
     && pass "the clean worktree is removed after Step 3.9; the release checkout is left as it was" \
     || fail "s-clean worktree" "$(git -C "$co" worktree list)"
 git -C "$co" checkout -q -- rust-toolchain.toml
-rm -f "$tmp/bin/bun"
 rc="$(step_run s-fail STUB_FAIL=typecheck-web)"
 [ "$rc" = 1 ] && grep -q "FATAL: a pre-flight gate failed" "$tmp/out-s-fail" && [ "$(locals s-fail)" = "cargo-macos" ] \
     && grep -q "✗ typecheck-web" "$tmp/out-s-fail" && grep -q "FAILURE-SUMMARY-FOR-typecheck-web" "$tmp/out-s-fail" \
@@ -752,6 +763,9 @@ rc="$(step_run s-infra-fail STUB_INFRA=cargo-linux STUB_LOCAL_FAIL=1)"
 rc="$(step_run s-local K2_RELEASE_GATES=local)"
 [ "$rc" = 0 ] && [ "$(locals s-local)" = "ratchet cargo-macos typecheck-web vitest vite-build-web" ] && ! grep -q '^k2 ' "$tmp/calls-s-local" \
     && pass "K2_RELEASE_GATES=local: the old path, no k2 call" || fail "s-local rc=$rc" "$(cat "$tmp/out-s-local")"
+wt_vitest="$(grep '^LOCALAT vitest ' "$tmp/calls-s-local" | cut -d' ' -f3 || true)"
+[ -n "$wt_vitest" ] && [ "$wt_vitest" != "$(cd "$co" && pwd -P)" ] && [ ! -e "$wt_vitest" ] && grep -q "^LOCALAT typecheck-web $(cd "$co" && pwd -P) " "$tmp/calls-s-local" \
+    && pass "  its vitest runs in a clean checkout of the commit, gone afterwards; the other gates in the release's own" || fail "s-local where" "$(grep '^LOCALAT' "$tmp/calls-s-local")"
 
 echo "the release's macOS check here, in the background (0.47.6):"
 coP="$(cd "$co" && pwd -P)"
@@ -852,6 +866,38 @@ grep -qx STOP "$tmp/out-stop-mac" && grep -q "The macOS check failed while Step 
 echo "k2rg_local runs one vitest shard (Step 3.9's rerun of a shard a node couldn't run):"
 rc="$(lib_run shard 'k2rg_local vitest-2of4')"
 [ "$rc" = 0 ] && grep -qx "VITEST --shard=2/4" "$tmp/calls-shard" && pass "k2rg_local vitest-2of4 runs vitest.sh --shard=2/4" || fail "shard rc=$rc" "$(cat "$tmp/calls-shard")"
+
+echo "the window's tests here: the checkout they test, and the release's own tree:"
+coP="$(cd "$co" && pwd -P)"
+vin() { grep '^VITESTIN ' "$tmp/calls-$1" | cut -d' ' -f2 || true; }
+for g in vitest vitest-2of4; do
+    rc="$(lib_run "clean-$g" "K2RG_SHA=\$(git rev-parse HEAD); k2rg_local_clean $g; k2rg_local_clean_done" K2_BRAND_DIR=brand/k5)"
+    [ "$rc" = 0 ] && [ -n "$(vin "clean-$g")" ] && [ "$(vin "clean-$g")" != "$coP" ] && grep -q '^VITESTIN .* names=brand/k5$' "$tmp/calls-clean-$g" \
+        && pass "a rerun of $g tests the clean checkout, not the release's tree, under the asked names" || fail "clean-$g rc=$rc" "$(cat "$tmp/calls-clean-$g" "$tmp/out-clean-$g")"
+done
+[ -z "$(git -C "$co" status --porcelain)" ] || fail "the release's tree before the next rows" "$(git -C "$co" status --porcelain)"
+ALL='k2rg_local() { echo "LOCAL $1" >> "$STUB_CALLS"; case "$1" in vitest*) _k2rg_window_tests ;; "${STUB_RED:-}") return 1 ;; esac; }; k2rg_local_all || exit 5'
+rc="$(lib_run all-ok "$ALL" K2_BRAND_DIR=brand/k5)"
+[ "$rc" = 0 ] && [ -n "$(vin all-ok)" ] && [ "$(vin all-ok)" != "$coP" ] && grep -q "Pre-flight gates passed" "$tmp/out-all-ok" \
+    && [ "$(locals all-ok)" = "ratchet cargo-macos typecheck-web vitest vite-build-web" ] && pass "k2rg_local_all: vitest in the clean checkout, the rest here" || fail "all-ok rc=$rc" "$(cat "$tmp/calls-all-ok" "$tmp/out-all-ok")"
+rc="$(lib_run all-red "$ALL" K2_BRAND_DIR=brand/k5 STUB_VITEST_RC=1)"
+[ "$rc" = 5 ] && [ "$(locals all-red)" = "ratchet cargo-macos typecheck-web vitest" ] && ! grep -q "gates passed" "$tmp/out-all-red" \
+    && pass "a red vitest stops it, under a caller's || too" || fail "all-red rc=$rc" "$(cat "$tmp/calls-all-red" "$tmp/out-all-red")"
+rc="$(lib_run all-red2 "$ALL" STUB_RED=typecheck-web)"
+[ "$rc" = 5 ] && [ "$(locals all-red2)" = "ratchet cargo-macos typecheck-web" ] && pass "so does any other red gate" || fail "all-red2 rc=$rc" "$(cat "$tmp/calls-all-red2" "$tmp/out-all-red2")"
+printf '# uncommitted\n' >> "$co/rust-toolchain.toml"
+rc="$(lib_run all-dirty "$ALL" K2_BRAND_DIR=brand/k5)"
+[ "$rc" = 5 ] && [ -z "$(vin all-dirty)" ] && grep -q "^ M rust-toolchain.toml" "$tmp/out-all-dirty" && grep -q "this checkout is not that commit" "$tmp/out-all-dirty" \
+    && pass "a tree that isn't the commit: refused with the file's name, nothing tested" || fail "all-dirty rc=$rc" "$(cat "$tmp/out-all-dirty")"
+git -C "$co" checkout -q -- rust-toolchain.toml
+cp "$co/WHATS_NEW.md" "$tmp/notes-before"; echo "more" >> "$co/WHATS_NEW.md"
+rc="$(lib_run all-notes "$ALL" K2_BRAND_DIR=brand/k5)"
+[ "$rc" = 0 ] && [ -n "$(vin all-notes)" ] && grep -q "WHATS_NEW.md is not committed" "$tmp/out-all-notes" && ! grep -q WHATS_NEW "$tmp/out-all-ok" \
+    && pass "release notes not committed yet: it runs, and says so" || fail "all-notes rc=$rc" "$(cat "$tmp/out-all-notes")"
+cp "$tmp/notes-before" "$co/WHATS_NEW.md"
+rc="$(lib_run all-makes "$ALL" K2_BRAND_DIR=brand/k5 STUB_VITEST_MAKES="$co/made-by-a-test.ts")"
+[ "$rc" = 5 ] && grep -q "changed the release's own checkout" "$tmp/out-all-makes" && pass "tests that write into the release's tree fail" || fail "all-makes rc=$rc" "$(cat "$tmp/out-all-makes")"
+rm -f "$co/made-by-a-test.ts"
 
 echo "release.sh wiring:"
 REL="$ROOT/scripts/release.sh"

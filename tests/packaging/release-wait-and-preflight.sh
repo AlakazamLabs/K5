@@ -194,6 +194,15 @@ mkdir -p "$proj/scripts/ci"
 printf 'exit 0\n' > "$proj/scripts/ci/k2-node-mac-tests.sh"
 printf 'exit 0\n' > "$proj/scripts/ci/k2-daemon-mac-tests.sh"
 printf 'import sys\nsys.exit(0)\n' > "$proj/scripts/garden/zone-gate.py"
+# The window's tests run in a clean checkout of the commit, so this is a
+# repo; the names wrapper is a stand-in (tests/packaging/window-names.sh).
+mkdir -p "$proj/scripts/lib"
+cp "$ROOT/scripts/ci/vitest.sh" "$proj/scripts/ci/"
+printf 'exec "$@"\n' > "$proj/scripts/lib/window-names.sh"
+printf 'target/\n' > "$proj/.gitignore"
+git -C "$proj" init -q
+git -C "$proj" add -A
+git -C "$proj" -c user.email=t@t -c user.name=t commit -q -m gates
 printf '%s\n' "$block" > "$tmp/step05.sh"
 set +e
 out="$(cd "$proj" && env -u SDKROOT -u CMAKE_POLICY_VERSION_MINIMUM PATH="$stubs:$PATH" STUB_LOG="$tmp/step05.log" \

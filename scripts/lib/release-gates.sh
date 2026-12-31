@@ -43,6 +43,9 @@
 #                   jobs couldn't always use, and which an Intel compute
 #                   build (K2_INTEL_MAC_BUILD=compute, --exclusive) needs to
 #                   itself while the gates run (0.47.5).
+#                   Every one runs under the names of the brand that is
+#                   released (K2_BRAND_DIR; scripts/lib/window-names.sh),
+#                   and fails with no brand named.
 #   typecheck-web   bun run typecheck:web (tsc-rs) on a Linux x86 node.
 #   vite-build-web  bun run vite:build:web on a Linux x86 node.
 #   isolation-kernel  (by name only, k2rg_local) Agent Isolation's
@@ -121,9 +124,6 @@
 # Sent in this order: vitest first, so on a one-slot Mac node it queues
 # ahead of the macOS check when --gates-only sends both there.
 K2RG_GATES_ALL="vitest cargo-linux cargo-macos typecheck-web vite-build-web ratchet"
-# This library's own folder (scripts/lib), for the scripts beside it: a gate
-# run here finds them from where it is, not from the git root of the caller.
-K2RG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Where K2_RELEASE_MAC_CHECK=compute (and --gates-only) sends the macOS check.
 K2RG_MAC_CHECK_NODE_DEFAULT="k2n1-m4"
 # The ratchet gate's commands, the same on compute and here. The ratchet is
@@ -561,7 +561,7 @@ k2rg_submit_all() {
                 if [ -n "${K2_RELEASE_VITEST_NODE:-}" ]; then
                     _k2rg_submit "$g" "$what" \
                         "$K2_RELEASE_VITEST_NODE" --cpus 7 --mem 8G --needs node@22,bun --timeout 45m \
-                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=6${shard:+ $shard}" || rc=1
+                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; bash scripts/lib/window-names.sh env K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=6${shard:+ $shard}" || rc=1
                 else
                     if [ "$vplace_read" = 0 ]; then
                         # Read from a file, not a pipe: a placement that
@@ -573,7 +573,7 @@ k2rg_submit_all() {
                     fi
                     _k2rg_submit "$g" "$what (Linux x86)" \
                         --any --os linux --arch x86_64 ${vplace[@]+"${vplace[@]}"} --cpus 4 --mem 8G --needs node@22,bun --timeout 45m \
-                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=3${shard:+ $shard}" || rc=1
+                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; bash scripts/lib/window-names.sh env K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=3${shard:+ $shard}" || rc=1
                 fi
                 ;;
             typecheck-web)
@@ -736,6 +736,16 @@ k2rg_summary() {
         "$n" $((wall / 60)) $((wall % 60)) $((sum / 60)) $((sum % 60))
 }
 
+# The window's tests in the checkout this runs in, under the asked brand's
+# names (scripts/lib/window-names.sh). Both scripts go to the root of the
+# checkout they are in, so they are taken from this one, never from beside
+# this library: k2rg_local_clean's rerun would test the release's own tree.
+_k2rg_window_tests() {
+    local top
+    top="$(git rev-parse --show-toplevel)" || return 1
+    bash "$top/scripts/lib/window-names.sh" bash "$top/scripts/ci/vitest.sh" "$@"
+}
+
 # One gate here, the old way (release.sh's Step 0.5 / 0.6 commands). Run
 # from the repo root, with scripts/lib/build-binaries.sh sourced.
 k2rg_local() {
@@ -751,12 +761,12 @@ k2rg_local() {
             CARGO_INCREMENTAL=0 RUSTFLAGS="-D warnings" cargo check --workspace --all-targets
             ;;
         typecheck-web) bun run typecheck:web ;;
-        vitest) bash "$K2RG_LIB_DIR/../ci/vitest.sh" ;;
+        vitest) _k2rg_window_tests ;;
         # One shard of a sharded vitest gate (Step 3.9's rerun of a shard
         # a node couldn't run): vitest-2of4 runs --shard=2/4.
         vitest-[0-9]*of[0-9]*)
             local s="${1#vitest-}"
-            bash "$K2RG_LIB_DIR/../ci/vitest.sh" "--shard=${s%of*}/${s#*of}"
+            _k2rg_window_tests "--shard=${s%of*}/${s#*of}"
             ;;
         vite-build-web) bun run vite:build:web ;;
         cargo-linux) "$(git rev-parse --show-toplevel)/scripts/linux-build-gate.sh" ;;
@@ -1074,12 +1084,43 @@ k2rg_mac_check_bg_kill() {
     K2RG_MAC_BG_PID=""
 }
 
+# The window's tests for the old Step 0.5: in a clean checkout of the commit
+# (k2rg_local_clean), so the names they write never touch the release's own
+# tree. That tree must be the commit (its release notes aside), or something
+# else would be tested than is built.
+_k2rg_window_tests_clean() {
+    local top tree before rc=0
+    local K2RG_SHA="${K2RG_SHA:-}"
+    top="$(git rev-parse --show-toplevel)" || return 1
+    [ -n "$K2RG_SHA" ] || K2RG_SHA="$(git -C "$top" rev-parse HEAD)" || return 1
+    tree="$(git -C "$top" status --porcelain --untracked-files=all)" || return 1
+    before="$tree"
+    tree="$(printf '%s\n' "$tree" | sed -E '/^$/d; /^(M | M|MM) WHATS_NEW\.md$/d')"
+    if [ -n "$tree" ] || [ "$(git -C "$top" rev-parse HEAD)" != "$K2RG_SHA" ]; then
+        printf '%s\n' "$tree" | head -n 20 >&2
+        echo "FATAL: vitest here tests the commit ${K2RG_SHA:0:12}, and this checkout is not that commit (above): commit, move or remove these files first" >&2
+        return 1
+    fi
+    [ -z "$before" ] || echo "  (WHATS_NEW.md is not committed as it stands here: vitest tests the commit's)"
+    k2rg_local_clean vitest || rc=$?
+    k2rg_local_clean_done
+    tree="$(git -C "$top" status --porcelain --untracked-files=all)" || return 1
+    if [ "$tree" != "$before" ]; then
+        printf '%s\n' "$tree" | head -n 20 >&2
+        echo "FATAL: the window's tests changed the release's own checkout (above)" >&2
+        return 1
+    fi
+    return "$rc"
+}
+
 # The old Step 0.5, serial, on this Mac (Step 0.6 then runs the Linux gate).
 k2rg_local_all() {
     local g
     # The ratchet first: it takes a second and needs no build.
+    # `|| return`: a caller's && or || switches set -e off in here
+    # (k2rg_gates_only), and a red gate would be passed over.
     for g in ratchet cargo-macos typecheck-web vitest vite-build-web; do
-        k2rg_local "$g"
+        if [ "$g" = vitest ]; then _k2rg_window_tests_clean || return 1; else k2rg_local "$g" || return 1; fi
     done
     echo "  Pre-flight gates passed."
 }

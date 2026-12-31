@@ -246,6 +246,11 @@ jobs:
       - name: release.sh waits + Step 0.5 env (stubbed)
         run: bash tests/packaging/release-wait-and-preflight.sh
 
+      # The window's tests under the asked brand's names (stubbed; mirrors
+      # scripts/ci/checks.sh web).
+      - name: The window's tests under the released brand's names (stubbed)
+        run: bash tests/packaging/window-names.sh
+
       - name: macOS sidecars build once (stubbed)
         run: bash tests/packaging/build-once.sh
 

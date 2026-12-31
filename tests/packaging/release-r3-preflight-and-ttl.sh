@@ -418,6 +418,14 @@ printf 'exit 0\n' > "$inc_proj/scripts/garden/ratchet.sh"
 printf 'exit 0\n' > "$inc_proj/scripts/ci/k2-node-mac-tests.sh"
 printf 'exit 0\n' > "$inc_proj/scripts/ci/k2-daemon-mac-tests.sh"
 printf 'import sys\nsys.exit(0)\n' > "$inc_proj/scripts/garden/zone-gate.py"
+# The window's tests run in a clean checkout of the commit: a repo, with
+# stand-ins for the two scripts they go through.
+mkdir -p "$inc_proj/scripts/lib"
+printf 'exec "$@"\n' > "$inc_proj/scripts/lib/window-names.sh"
+printf 'exit 0\n' > "$inc_proj/scripts/ci/vitest.sh"
+git -C "$inc_proj" init -q
+git -C "$inc_proj" add -A
+git -C "$inc_proj" -c user.email=t@t -c user.name=t commit -q -m gates
 
 # 3a: k2rg_local cargo-macos passes CARGO_INCREMENTAL=0 even when caller exported CARGO_INCREMENTAL=1.
 : > "$work/inc-local.log"
