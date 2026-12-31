@@ -11,7 +11,11 @@
 
 /** Why a soft-resync was requested. v1 musts: recovery edge into connected,
  *  and session-events reopen after a drop while recovery stayed connected. */
-export type SoftResyncReason = 'recovery-connected' | 'events-reopen' | (string & {})
+export type SoftResyncReason = 'recovery-connected' | 'events-reopen' | typeof NEXT_LOGIN | (string & {})
+
+/** Another login is signed in on the window's server: each pane starts over
+ *  and asks for its picture ({@link tellNextLogin}). */
+export const NEXT_LOGIN = 'next-login'
 
 const subscribers = new Set<(reason: SoftResyncReason) => void>()
 
@@ -51,20 +55,25 @@ function flushPending(): void {
   coalesceTimer = null
   const reasons = pendingReasons
   pendingReasons = new Set()
-  for (const reason of reasons) {
-    // Always-on prod breadcrumb — one warn per coalesced flush reason.
-    // eslint-disable-next-line no-console
-    console.warn('[soft-resync]', reason)
-    for (const cb of subscribers) {
-      try {
-        cb(reason)
-      } catch (err) {
-        // Fail loud in the console; keep fan-out so one pane can't block peers.
-        console.error('[soft-resync] subscriber threw:', err)
-      }
+  for (const reason of reasons) deliver(reason)
+}
+
+function deliver(reason: SoftResyncReason): void {
+  // Always-on prod breadcrumb — one warn per coalesced flush reason.
+  // eslint-disable-next-line no-console
+  console.warn('[soft-resync]', reason)
+  for (const cb of subscribers) {
+    try {
+      cb(reason)
+    } catch (err) {
+      // Fail loud in the console; keep fan-out so one pane can't block peers.
+      console.error('[soft-resync] subscriber threw:', err)
     }
   }
 }
+
+/** {@link NEXT_LOGIN}, told at once. */
+export const tellNextLogin = (): void => deliver(NEXT_LOGIN)
 
 /**
  * Fan-out a soft-resync to all subscribers. Safe with zero subscribers.

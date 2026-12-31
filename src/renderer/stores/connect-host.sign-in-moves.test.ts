@@ -16,6 +16,7 @@ import { dirname, join, relative, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { onActiveHostChange, useConnectHostStore, type ConnectHost } from './connect-host'
+import { resetSoftResyncBus, SOFT_RESYNC_COALESCE_MS, subscribeSoftResync } from '@/lib/soft-resync'
 
 const host = (id: string, token: string, username = 'alice'): ConnectHost =>
   ({ id, label: id, hostname: `${id}.example`, port: 443, secure: true, username, token, remember: false, lastConnectedAt: null }) as ConnectHost
@@ -55,6 +56,22 @@ describe('who is signed in on the window’s server', () => {
   it('a sign-out counts and reloads nothing; the sign-in after it counts and reloads', () => {
     expect(moves(() => store().expireSession('a'))).toEqual({ count: 1, reloads: 0 })
     expect(moves(() => store().setHostToken('a', 't-bob', { signIn: true }))).toEqual({ count: 1, reloads: 1 })
+  })
+
+  it('the open terminals hear of a sign-in after a sign-out: a refresh for the same login, its own word for another one', async () => {
+    const heard: string[] = []
+    subscribeSoftResync((reason) => heard.push(reason))
+    try {
+      store().expireSession('a')
+      store().setHostToken('a', 't-bob', { signIn: true, username: 'bob' })
+      expect(heard).toEqual(['next-login'])
+      store().expireSession('a')
+      store().setHostToken('a', 't-bob-2', { signIn: true, username: 'bob' })
+      await new Promise((r) => setTimeout(r, SOFT_RESYNC_COALESCE_MS + 20))
+      expect(heard).toEqual(['next-login', 'recovery-connected'])
+    } finally {
+      resetSoftResyncBus()
+    }
   })
 
   it('a temporary password counts and reloads nothing; the full session after it counts and reloads', () => {

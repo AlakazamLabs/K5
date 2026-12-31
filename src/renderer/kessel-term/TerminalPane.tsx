@@ -48,7 +48,7 @@ import {
   shouldSendClaim,
   type ClaimReason,
 } from './activeViewer'
-import { subscribeSoftResync } from '@/lib/soft-resync'
+import { NEXT_LOGIN, subscribeSoftResync } from '@/lib/soft-resync'
 import {
   keyEventToSequence,
   naturalTextEditingSequence,
@@ -201,7 +201,7 @@ import { focusTerminalShadowIfSafe } from './terminal-focus'
 import { useAskWhenEmpty, useClaimFollowsChoice, useClaimOnChoice, useEmptyOnGateChange, useInputGateRefs, wantsClaim } from './input-gate'
 import { ShutPicture } from './ShutPicture'
 import { fitShutPicture, PassivePill } from './PassivePill'
-import { bindShadowInput, KEEPS_COMPOSING, notComposing, otherSend, type SendOptions } from './shadowInput'
+import { bindShadowInput, dropComposing, KEEPS_COMPOSING, notComposing, otherSend, type SendOptions } from './shadowInput'
 import { sameBox } from '../lib/raf-coalesce'
 import {
   contentBoxSize,
@@ -2314,7 +2314,47 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     }
 
     forceGridResyncRef.current = forceGridResync
-    return subscribeSoftResync((reason) => forceGridResync(reason))
+    /** Starts the pane over: picture, line and input. It asks anew after this. */
+    const forgetLogin = () => {
+      if (reconnectTimerRef.current !== null) clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = null
+      inPlaceResyncRef.current?.cancel()
+      gridDialRef.current?.abort.abort()
+      gridDialRef.current = null
+      replaceExistingRef.current = false
+      replaceDialPendingRef.current = false
+      const ws = wsRef.current
+      wsRef.current = null
+      if (ws) {
+        // This line is done.
+        ws.onmessage = ws.onerror = ws.onclose = null
+        ws.close(1000, 'next-login')
+      }
+      earlyGridRef.current?.drop()
+      frameCoalescerRef.current?.clear()
+      pendingInputRef.current = null
+      dropComposing(composingRef.current)
+      if (shadowInputRef.current) shadowInputRef.current.value = ''
+      const was = liveGridRef.current
+      const empty = was && { ...was, grid: was.grid.map(() => []), scrollback: [], cursor: { row: 0, col: 0, visible: false }, displayOffset: 0, altScreen: false }
+      liveGridRef.current = empty
+      snapshotRef.current = empty
+      domSelectAllRef.current = false
+      const sel = window.getSelection()
+      if (sel?.anchorNode && containerRef.current?.contains(sel.anchorNode)) sel.removeAllRanges()
+      webglSelectionRef.current = null
+      setSelectionVersion((v) => v + 1)
+      commitScrollPx(0)
+      setSnapshot(empty)
+    }
+    return subscribeSoftResync((reason) => {
+      if (reason === NEXT_LOGIN) {
+        // A room on another server has its own login.
+        if (!room.scope.isWindowHost()) return
+        forgetLogin()
+      }
+      forceGridResync(reason)
+    })
   }, [terminalId])
 
   // Visible + phase ready but grid WS not OPEN → reattach. Catches the

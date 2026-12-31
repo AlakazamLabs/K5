@@ -41,7 +41,7 @@ import { isWebClient } from '@/lib/is-web'
 import { devRoomFrameHost } from '@/dev/room-frame-shim'
 import { LOGIN_404_K2DEV_MESSAGE, k2DevApexLabel, loginUrlFor } from '@/lib/login-url'
 import { CROSS_BRAND_NOT_ENABLED_MESSAGE, resolveCrossBrandLogin } from '@/lib/cross-brand-signin'
-import { emitSoftResync, shouldEmitSoftResync } from '@/lib/soft-resync'
+import { emitSoftResync, shouldEmitSoftResync, tellNextLogin } from '@/lib/soft-resync'
 import { homeHostKey } from '@/lib/host-key'
 import { VOICE_CHAT_ROLE, accessForRole, type HostAccess } from '@/lib/voice-chat-only'
 import {
@@ -1598,10 +1598,8 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
     // the write itself sets off the stores' reload, and the request layer
     // refuses every request until then.
     const was = get().recovery.kind
-    const signedInAgain =
-      was !== 'connected' &&
-      (was === 'signin-required' || opts?.signIn === true) &&
-      active2 !== 'local' && active2.id === id && token.length > 0 && !restricted
+    const here = active2 !== 'local' && active2.id === id && token.length > 0 && !restricted
+    const signedInAgain = was !== 'connected' && (was === 'signin-required' || opts?.signIn === true) && here
     const sameLogin =
       activeHost !== 'local' && active2 !== 'local' && !!active2.username && active2.username === activeHost.username
     set({
@@ -1616,9 +1614,10 @@ export const useConnectHostStore = create<ConnectHostState>((set, get) => ({
       // again now tells nothing to attach.
       void import('@/lib/remote-ws-drop').then((m) => m.resetRemoteEventsDropState())
       // As setRecovery does on this edge (its own call later finds it done).
-      // For the same login only: another one starts with panes of its own.
       if (sameLogin) emitSoftResync('recovery-connected')
     }
+    // Another login: each pane starts over.
+    if (!sameLogin && (signedInAgain || (here && opts?.signIn === true))) tellNextLogin()
     if (prev && (prev.token !== token || wasRestricted !== restricted)) {
       fireSavedHostSessionChange({
         hostKey: homeHostKey(prev),
