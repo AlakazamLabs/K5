@@ -4,7 +4,7 @@
 //   SWITCH_OUT=/tmp/switch.json npx playwright test --config tests/switch/playwright.config.ts measure
 import { test, type Page } from '@playwright/test'
 import { writeFileSync } from 'node:fs'
-import { openApp, serveApp, shownAgents, timeSwitch, type SwitchTimes } from './harness'
+import { openApp, ready, serveApp, shownAgents, timeSwitch, type SwitchTimes } from './harness'
 import { makeAgents, startStubDaemon, type StubAgent } from './stub-daemon'
 
 const SAMPLES = 20
@@ -40,7 +40,7 @@ for (const place of PLACES)
         const daemon = await startStubDaemon({ rtt: place.rtt, bytesPerMs: place.bytesPerMs, agents })
         const page: Page = await (await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2, colorScheme: 'dark' })).newPage()
         await openApp(page, app.url, daemon, { remote: place.remote })
-        await page.waitForFunction(() => document.querySelector('[data-terminal-webgl-host] canvas'), undefined, { timeout: 30_000 })
+        await ready(page, agents.slice(0, 10))
         await page.waitForTimeout(3000)
         let at = agents.find((a) => a.projectId === 'p01')!
         const go = async (to: StubAgent): Promise<SwitchTimes> => {

@@ -1,7 +1,7 @@
 // What a key in the message box and the pointer over the agents' rows cost with eight chats kept ready. Printed, not a
 // gate. A build from before 0.47.7 keeps five by itself: the agents are pinned here, which raises its cap to eight.
 import { test } from '@playwright/test'
-import { openApp, rowOf, serveApp } from './harness'
+import { openApp, ready, rowOf, serveApp } from './harness'
 import { makeAgents, startStubDaemon } from './stub-daemon'
 
 test('typing and pointing with eight chats kept', async ({ page }) => {
@@ -9,7 +9,7 @@ test('typing and pointing with eight chats kept', async ({ page }) => {
   const daemon = await startStubDaemon({ rtt: 2, agents, pinned: true })
   const app = await serveApp()
   await openApp(page, app.url, daemon, { remote: false })
-  await page.waitForFunction(() => document.querySelector('[data-terminal-webgl-host] canvas'), undefined, { timeout: 30_000 })
+  await ready(page, agents)
   await page.waitForTimeout(2500)
   for (const n of [2, 3, 4, 5, 6, 7, 8, 1]) { await page.keyboard.press(`Meta+${n}`); await page.waitForTimeout(700) }
   console.log('kept', await page.evaluate(() => document.querySelectorAll('[data-retained-chat]').length))

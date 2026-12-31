@@ -1,7 +1,7 @@
 // Where one switch's time goes. SWITCH_PROFILE=<file> keeps a Chromium CPU profile; WebKit prints its phases.
 import { test } from '@playwright/test'
 import { writeFileSync } from 'node:fs'
-import { keyOf, openApp, serveApp, timeSwitch } from './harness'
+import { keyOf, openApp, ready, serveApp, timeSwitch } from './harness'
 import { makeAgents, startStubDaemon } from './stub-daemon'
 
 test('profile', async ({ page, browserName }) => {
@@ -50,7 +50,7 @@ test('profile', async ({ page, browserName }) => {
   })
   if (process.env.SWITCH_STACKS) await page.addInitScript(() => { (window as unknown as { __stacks: boolean }).__stacks = true })
   await openApp(page, app.url, daemon, { remote: false })
-  await page.waitForFunction(() => document.querySelector('[data-terminal-webgl-host] canvas'), undefined, { timeout: 30_000 })
+  await ready(page, agents.slice(0, 6))
   await page.waitForTimeout(3000)
   for (const n of [2, 3, 4, 5, 6, 1, 2]) { await page.keyboard.press(keyOf(n)); await page.waitForTimeout(700) }
   if (process.env.SWITCH_TRACE) await page.context().browser()!.startTracing(page, { path: process.env.SWITCH_TRACE, categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.invalidationTracking', 'disabled-by-default-blink.debug.layout', 'blink'] })

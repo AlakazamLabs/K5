@@ -7,7 +7,7 @@
 // is put back in the agent's terminal, or its message box, as Settings opens, and a letter and Esc come as Settings
 // is drawn. The letter reaches no agent, and Esc closes Settings as ever.
 import { expect, test, type Page } from '@playwright/test'
-import { focusedAgent, keyOf, openApp, serveApp, shownAgents } from './harness'
+import { focusedAgent, keyOf, openApp, ready, serveApp, shownAgents } from './harness'
 import { makeAgents, startStubDaemon, type StubDaemon } from './stub-daemon'
 
 const agents = makeAgents(12, [1, 2, 5, 8], [3, 7])
@@ -32,7 +32,7 @@ for (const [field, selector] of [['terminal', '[data-k2-shadow-input]'], ['messa
   test(`guard: the cursor back in the ${field} of the agent Settings opens over, before Settings is drawn: a key typed reaches no agent, and Esc still closes Settings`, async ({ page }) => {
     daemon = await startStubDaemon({ rtt: 2, agents })
     await openApp(page, app.url, daemon, { remote: false, storage: { 'k2.workspaceSwitchFocus': field === 'terminal' ? 'terminal' : 'composer' } })
-    await page.waitForFunction(() => document.querySelector('[data-terminal-webgl-host] canvas'), undefined, { timeout: 30_000 })
+    await ready(page, agents.slice(0, 5))
     await page.waitForTimeout(1500)
     await go(page, 2)
     await go(page, 4)

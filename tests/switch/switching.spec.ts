@@ -1,7 +1,7 @@
 // What a switch between agents must never get wrong, in the built app: where a key goes, what a chat keeps, and that
 // the daemon isn't asked for more than before.
 import { expect, test, type Page } from '@playwright/test'
-import { focusedAgent, keyOf, openApp, rowOf, serveApp, shownAgents } from './harness'
+import { focusedAgent, keyOf, openApp, ready, rowOf, serveApp, shownAgents } from './harness'
 import { makeAgents, startStubDaemon, type StubDaemon } from './stub-daemon'
 
 const FOCUS = 'k2.workspaceSwitchFocus'
@@ -14,7 +14,7 @@ let daemon: StubDaemon
 async function open(page: Page, opts: { rtt?: number; remote?: boolean; focus?: 'composer' | 'terminal'; visit?: number[] } = {}): Promise<void> {
   daemon = await startStubDaemon({ rtt: opts.rtt ?? 2, agents })
   await openApp(page, app.url, daemon, { remote: opts.remote ?? false, storage: { [FOCUS]: opts.focus ?? 'composer' } })
-  await page.waitForFunction(() => document.querySelector('[data-terminal-webgl-host] canvas'), undefined, { timeout: 30_000 })
+  await ready(page, agents.slice(0, 5))
   await page.waitForTimeout(1500)
   for (const n of opts.visit ?? []) await go(page, n)
 }
@@ -188,7 +188,7 @@ for (const fading of [false, true]) test(`a chat is out of reach in the step tha
 for (const focus of ['composer', 'terminal', 'off'] as const) test(`a press on something that takes no cursor, then keys: never to an agent out of sight (auto-select: ${focus})`, async ({ page }) => {
   daemon = await startStubDaemon({ rtt: 2, agents })
   await openApp(page, app.url, daemon, { remote: false, storage: { [FOCUS]: focus } })
-  await page.waitForFunction(() => document.querySelector('[data-terminal-webgl-host] canvas'), undefined, { timeout: 30_000 })
+  await ready(page, agents.slice(0, 5))
   for (const n of [2, 4, 1, 4]) { await page.keyboard.press(keyOf(n)); await page.waitForTimeout(700) }
   expect(await shownAgents(page)).toEqual(['p04'])
   for (const press of [() => page.mouse.click(1000, 12), () => page.locator('[data-retained-chat="p04"]').getByText('agent-04 message 24').click(), () => rowOf(page, agents[3]).click()]) {

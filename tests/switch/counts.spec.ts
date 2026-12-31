@@ -2,7 +2,7 @@
 // its layout after something changed (each makes the browser lay it out on the spot), whether a chat or a style sheet
 // leaves or enters it, and how many times it goes to the daemon. The same with three chats kept as with all.
 import { expect, test, type Page } from '@playwright/test'
-import { keyOf, openApp, serveApp } from './harness'
+import { keyOf, openApp, ready, serveApp } from './harness'
 import { makeAgents, startStubDaemon, type StubDaemon } from './stub-daemon'
 
 /** What it does today. Less is welcome: lower the number then. */
@@ -57,9 +57,10 @@ test.beforeEach(async ({ page }) => {
 })
 
 async function open(page: Page, url: string, visit: number[]): Promise<StubDaemon> {
-  const daemon = await startStubDaemon({ rtt: 2, agents: makeAgents(12, [1, 2], []) })
+  const agents = makeAgents(12, [1, 2], [])
+  const daemon = await startStubDaemon({ rtt: 2, agents })
   await openApp(page, url, daemon, { remote: false })
-  await page.waitForFunction(() => document.querySelector('[data-terminal-webgl-host] canvas'), undefined, { timeout: 30_000 })
+  await ready(page, agents.slice(0, 10))
   await page.waitForTimeout(2000)
   for (const n of visit) { await page.keyboard.press(keyOf(n)); await page.waitForTimeout(900) }
   return daemon

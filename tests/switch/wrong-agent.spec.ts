@@ -11,7 +11,7 @@
 //
 // SWITCH_SEED=<n> runs one again; the seed is printed.
 import { expect, test, type Page } from '@playwright/test'
-import { keyOf, openApp, rowOf, serveApp } from './harness'
+import { keyOf, openApp, ready, rowOf, serveApp } from './harness'
 import { makeAgents, startStubDaemon } from './stub-daemon'
 
 const SWITCHES = 200
@@ -86,7 +86,7 @@ for (const [where, rtt, remote] of [['this computer', 2, false], ['a server 80 m
       const daemon = await startStubDaemon({ rtt, agents })
       const app = await serveApp()
       await openApp(page, app.url, daemon, { remote, storage: { 'k2.workspaceSwitchFocus': focus } })
-      await page.waitForFunction(() => document.querySelector('[data-terminal-webgl-host] canvas'), undefined, { timeout: 30_000 })
+      await ready(page, agents.slice(0, 5))
       await page.waitForTimeout(1500)
       // Where the browser itself sends each key and paste: to the agent on screen, or to none.
       await page.evaluate(() => {

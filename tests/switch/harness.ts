@@ -2,7 +2,7 @@
 import { createServer } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 import { extname, join, normalize, resolve } from 'node:path'
-import type { Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { installTauriShim } from '../parity/mock-daemon'
 import { STUB_VERSION, type StubAgent, type StubDaemon } from './stub-daemon'
 
@@ -153,6 +153,22 @@ export const shownAgents = (page: Page): Promise<string[]> => page.evaluate(() =
 
 /** The key that opens agent `n` (1 to 10). */
 export const keyOf = (n: number): string => { if (n > 10) throw new Error(`no key for agent ${n}`); return `Meta+${n % 10}` }
+/** The terminal on screen draws, and these agents have their rows in the Active list: before that their keys open nothing. The
+ *  two come from different requests, in either order. When each was there, counted from the page's start. */
+export async function ready(page: Page, agents: StubAgent[]): Promise<{ terminal: number; rows: number }> {
+  const at = await page.evaluateHandle((ids) => {
+    const seen = { terminal: 0, rows: 0 }
+    const look = (): void => {
+      if (!seen.terminal && document.querySelector('[data-terminal-webgl-host] canvas')) seen.terminal = Math.round(performance.now())
+      if (!seen.rows && ids.every((id) => document.querySelector(`[data-active-row="${id}"]`))) seen.rows = Math.round(performance.now())
+      if (!seen.terminal || !seen.rows) requestAnimationFrame(look)
+    }
+    look()
+    return seen
+  }, agents.map((a) => a.projectId))
+  await expect.poll(() => at.evaluate((s) => s.terminal > 0 && s.rows > 0), { timeout: 30_000 }).toBe(true)
+  return at.evaluate((s) => ({ ...s }))
+}
 /** Its row in the Active list. */
 export const rowOf = (page: Page, a: StubAgent) => page.locator(`[data-active-row="${a.projectId}"]`)
 
