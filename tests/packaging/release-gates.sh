@@ -563,6 +563,8 @@ broken = os.environ.get("STUB_BREAK", "").split(",")
 if me in broken or me + ":" + area in broken:
     sys.exit(me + " " + area + ": broken")
 PY
+# Not in the scratch commit: hidden from git, which would else call the release's checkout changed.
+printf 'scripts/ci/k2-*-mac-tests.sh\nscripts/garden/\n' >> "$co/.git/info/exclude"
 ran() { grep '^RAN ' "$tmp/calls-$1" | cut -d' ' -f2- | tr '\n' '|' || true; }
 rc="$(lib_run loc-ok 'k2rg_local ratchet')"
 [ "$rc" = 0 ] && [ "$(ran loc-ok)" = "ci/k2-node-mac-tests.sh check|ci/k2-daemon-mac-tests.sh check|garden/zone-gate.py |garden/zone-gate.py --area renderer|garden/zone-gate.py --area builders|garden/zone-gate.py --area k5|garden/ratchet.sh |" ] && grep -q '^ratchet: ok\.$' "$tmp/out-loc-ok" \
