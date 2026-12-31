@@ -8,7 +8,8 @@ import { PRODUCT_NAME } from '@/lib/brand'
 
 export type SaveNotice =
   | { kind: 'failed'; reason: string; second: boolean }
-  | { kind: 'restored' }
+  /** `still`: nothing saves it but the person. */
+  | { kind: 'restored'; still?: true }
   | { kind: 'merged'; kept: number; comparing: boolean }
   | { kind: 'undone' }
   | { kind: 'used-theirs' }
@@ -71,8 +72,8 @@ export function saveNoticeView(n: SaveNotice, fileName: string): SaveNoticeView 
         tone: 'info',
         role: 'status',
         icon: 'history',
-        title: `Restored your unsaved changes from before ${PRODUCT_NAME} quit.`,
-        line: 'They save in a moment.',
+        title: n.still ? 'Your unsaved changes are back.' : `Restored your unsaved changes from before ${PRODUCT_NAME} quit.`,
+        line: n.still ? 'They aren’t saved yet. Save, or go on typing.' : 'They save in a moment.',
         actions: [{ id: 'undo-restore', label: 'Undo', hint: 'Back to the text as saved in the file' }],
         closable: true,
       }

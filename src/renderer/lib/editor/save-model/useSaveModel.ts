@@ -118,6 +118,8 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
   /** The last copy, and the text it holds. */
   const [copy, setCopy] = useState<{ path: string; text: string } | null>(null)
   const heldRef = useRef<Held | null>(null)
+  /** Brought back to be looked at (`Draft.still`): as it is, nothing saves it but the person. */
+  const still = useRef<string | null>(null)
   const { scope: at } = o
   // Whose the text is: who is signed in as the file opens, on the server it is
   // opened on, wherever the window goes.
@@ -220,6 +222,8 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
   // The buffer changed: the reducer hears it, the draft is kept, autosave waits.
   const dirtyNow = o.text !== o.base || (o.baseAbsent && o.text !== '')
   useEffect(() => {
+    if (still.current !== null && o.text === still.current) return
+    still.current = null
     dispatch({ type: 'edit', dirty: dirtyNow })
     // Nothing of yours is left to hold (typed back, or the file was read again).
     if (dirtyNow || !heldRef.current) return
@@ -266,8 +270,9 @@ export function useSaveModel(o: SaveModelOptions): SaveModel {
         restoredFrom.current = cur.base
         cur.setBase(cur.base) // A read that isn't drawn yet is no base of this text: its save is asked about.
         cur.setText(r.text)
-        dispatch({ type: 'restored' })
-        setNotice({ kind: 'restored' })
+        still.current = d.still ? r.text : null
+        dispatch(d.still ? { type: 'failed', reason: 'it waits for the person' } : { type: 'restored' })
+        setNotice({ kind: 'restored', ...(d.still ? { still: true } : {}) })
         if (r.kept.length) setMerge({ was: d.base, before: d.text, theirs: cur.base, merged: r.text, kept: r.kept })
       })
     }

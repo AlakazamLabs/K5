@@ -65,6 +65,7 @@ import { onSavedHostRekey } from '@/lib/connect-host-hooks'
 import { randomUUID } from '@/lib/random-uuid'
 import { loadWhoami } from '@/lib/shared-whoami'
 import { isWebClient } from '@/lib/is-web'
+import { isSecretFile } from '@/lib/secret-file'
 import { webSessionMark } from '@/web/session-token'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 
@@ -108,6 +109,10 @@ export interface Draft {
   hiddenFor?: string[]
   /** Not to be touched by who doesn't know why. */
   pinned?: unknown
+  /** Brought back, it is saved when the person says so or types on, not by itself. */
+  still?: true
+  /** Only in this window's memory, not in the database. */
+  here?: true
 }
 
 export type DraftAt = Pick<Draft, 'mark' | 'date'>
@@ -376,7 +381,13 @@ export async function putWaiting(home: DraftHome, path: string, text: string, ba
   return put(home, { path, text, base, ...at, waits, pinned: true })
 }
 
-async function put(home: DraftHome, what: File & DraftAt & Pick<Draft, 'text' | 'base' | 'waits' | 'pinned'>): Promise<boolean> {
+/** Keeps the text of a tab that closed, for its writer to look at again. False:
+ *  only this window's memory has it. */
+export async function putClosed(home: DraftHome, path: string, text: string, base: string | null): Promise<boolean> {
+  return put(home, { path, text, base, still: true, ...(isSecretFile(path) ? { here: true } : {}) })
+}
+
+async function put(home: DraftHome, what: File & DraftAt & Pick<Draft, 'text' | 'base' | 'waits' | 'pinned' | 'still' | 'here'>): Promise<boolean> {
   const login = home.login()
   const row: Omit<Draft, 'key'> = {
     hostKey: home.hostKey,
@@ -405,6 +416,7 @@ const isWaiting = (d: Draft): boolean => d.pinned === true && (d.v === DRAFT_VER
 /** Stores a row; false: only this window's memory has it. */
 async function store(row: Draft): Promise<boolean> {
   memory.set(row.key, row)
+  if (row.here) return false
   try {
     await request('readwrite', (s) => {
       const there = s.get(row.key) as IDBRequest<Draft | undefined>
@@ -443,6 +455,7 @@ async function rekey(from: Draft, to: Draft): Promise<boolean> {
   const kept = meet(mine)
   memory.delete(from.key)
   for (const d of kept) memory.set(d.key, d)
+  if (to.here) return false
   try {
     await request('readwrite', (s) => {
       const was = s.get(from.key) as IDBRequest<Draft | undefined>
@@ -723,7 +736,7 @@ async function take(home: DraftHome, was: Draft): Promise<void> {
   // By the file alone: one this page put aside has its own key, and moves.
   if (ownKeys(home, { path: d.path, doc: d.doc }).includes(d.key)) return
   const { key, hostKey: _host, login: _login, session: _session, connection: _connection, page: _page, id: _id, left: _left, savedAt: _at2, hiddenFor: _hidden, ...rest } = d
-  if (await put(home, rest)) await remove([...new Set([key, was.key])])
+  if ((await put(home, rest)) || d.here) await remove([...new Set([key, was.key])])
 }
 
 /** Undo of that. False: only this window has it. */

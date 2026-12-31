@@ -7,19 +7,28 @@ import type { useRoom } from '@/components/Room/RoomContext'
 import type { Author } from '@/lib/author'
 import { WHY_STOPPED } from '@/lib/sign-in-words'
 import { isHostSwitchedError } from '@/lib/daemon-cli'
-import { putDraft, type DraftHome } from '@/lib/editor/save-model/drafts'
+import { clearDraft, putClosed, type DraftHome } from '@/lib/editor/save-model/drafts'
 import { failureReason, leaveWrite } from '@/lib/editor/save-model/write'
+import { isSecretFile } from '@/lib/secret-file'
 import { isNewUntitledFile } from '@/lib/untitled-file'
+import { useConnectHostStore } from '@/stores/connect-host'
 import { tellLeaveKept } from './leave-kept'
 import type { KeptHow } from './textLock'
 
 const SWITCHED = 'the window switched servers'
+const SIGNED_IN = 'you signed in again'
+
+/** The window's sign-in: a number that goes up with each, and not when the same
+ *  one is renewed by itself. */
+export const signInNow = (): number => useConnectHostStore.getState().sessionEpoch
 
 export interface ClosingTab {
   room: Pick<ReturnType<typeof useRoom>, 'scope' | 'tabs'>
   tabId: string
   /** The server the tab was opened on (`connectionKey`). */
   opened: string
+  /** The window's sign-in as the tab was opened (`signInNow`). */
+  signIn: number
   author: Author
   home: DraftHome
   file: { filePath: string; editedContent: string | null; content: string }
@@ -51,14 +60,17 @@ export function leaveTab(t: ClosingTab): void {
   if (discarded) return
   /** Says where the edit is. `stored`: this computer has it. */
   const tell = (path: string, reason: string | null, stored: boolean): void => {
+    // Whoever comes after its writer is told nothing: it is offered to the writer.
+    const others = (): boolean => author.here() === 'other'
+    if (others()) return
     // Nobody else who signs in there gets a button that copies the words, nor
     // one that stays once somebody does.
     const theirs = author.there()
     // Whoever typed it was never named: no later sign-in can be told to be theirs.
-    const how: KeptHow = !stored ? 'lost' : !theirs && home.login() === null ? 'nobodys' : 'kept'
-    tellLeaveKept(path, theirs ? edited : null, reason, how, author.there)
+    const how: KeptHow = !stored ? (isSecretFile(path) ? 'here' : 'lost') : !theirs && home.login() === null ? 'nobodys' : 'kept'
+    tellLeaveKept(path, theirs ? edited : null, reason, how, author.there, others)
   }
-  const keep = (path: string, reason: string | null, base: string | null): void => void putDraft(home, path, edited, base).then((stored) => tell(path, reason, stored))
+  const keep = (path: string, reason: string | null, base: string | null): void => void putClosed(home, path, edited, base).then((stored) => tell(path, reason, stored))
   // The window switched servers: never the old one's path to the new one.
   // The edit is kept for the server it belongs to. Another login on the
   // same server counts the same; the same login back saves as ever. Not
@@ -70,6 +82,13 @@ export function leaveTab(t: ClosingTab): void {
     return true
   }
   if (switched()) return
+  // A sign-in builds every tab anew: nobody has left this one. Its text is kept
+  // and offered when the file is there again; nothing is written that nobody
+  // asked for. A save that was under way may still have landed.
+  if (!saveConfirmed && room.scope.isWindowHost() && t.signIn !== signInNow()) {
+    const stored = putClosed(home, fp, edited, t.readOk() === fp ? onDisk : null)
+    return void t.settled().then(async (holds) => (holds === edited ? void (await clearDraft(home, fp)) : tell(fp, SIGNED_IN, await stored)))
+  }
   // The file was deleted or moved outside K2 after it was read: don't
   // recreate it on our own (Save in the leave guard says to). The edit
   // stays on this computer, and the person is told.

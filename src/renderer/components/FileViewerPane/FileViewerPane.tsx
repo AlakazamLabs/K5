@@ -45,7 +45,7 @@ import {
 } from './textLock'
 import { errorMessage } from '@/lib/daemon-http-error'
 import { looksLikeBinaryText } from '@/lib/load-host-binary'
-import { leaveTab } from './leave-tab'
+import { leaveTab, signInNow } from './leave-tab'
 import { useKeptText } from './kept-text'
 import { useNobodysLine } from './nobodys-line'
 import { useCheckedSave } from './useCheckedSave'
@@ -449,10 +449,11 @@ function FileViewerPaneInner({ filePath, paneId, paneGroupId, tabId, initialScro
   // refs so the unmount cleanup writes the freshest values.
   useEffect(() => {
     const { connectionKey: opened } = room.scope
+    const signIn = signInNow()
     return () => {
       const { author, home } = ownerRef.current!
       leaveTab({
-        ...{ room, tabId, opened, author, home, file: flushRef.current, locked: textLockRef.current !== null, deleted: deletedRef.current },
+        ...{ room, tabId, opened, signIn, author, home, file: flushRef.current, locked: textLockRef.current !== null, deleted: deletedRef.current },
         ...{ readOk: () => readOkPathRef.current, firstSaving: () => firstSaveRef.current, firstSave, settled },
       })
     }

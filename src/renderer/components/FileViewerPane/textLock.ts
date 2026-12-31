@@ -94,7 +94,7 @@ export const LEAVE_KEPT_COPY_LABEL = 'Copy my edit'
 
 /** Where such an edit is: on this computer, and its writer gets it back; there
  *  too, but nobody knows whose it is, so nobody does; nowhere. */
-export type KeptHow = 'kept' | 'nobodys' | 'lost'
+export type KeptHow = 'kept' | 'nobodys' | 'here' | 'lost'
 
 /** Where a text is kept, as a person reads it. */
 export const keptWhere = (): string => (isWebClient() ? 'in this browser' : 'on this computer')
@@ -110,6 +110,8 @@ export function leaveKeptMessage(fileName: string, reason: string | null, copy =
     const lost = outside ? `. It couldn't be kept ${where} either.` : `, and ${copy ? 'your' : 'the'} edit couldn't be kept ${where}.`
     return `${begin}${lost} ${copy ? "Copy it now, or it's lost." : "It's lost."}`
   }
+  // In this window's memory (Draft.here).
+  if (how === 'here') return `${begin}. Your edit stays in this window until it closes. ${copy ? 'Open the file to get it back, or copy it now.' : 'Sign in again and open the file to get it back.'}`
   if (how === 'nobodys') return `${begin}. The edit can't be shown again, because it isn't clear who wrote it.`
   if (copy) return `${begin}${outside ? '' : ` (${reason}), so your edit wasn't written`}; it's kept ${where}, and ${LEAVE_KEPT_COPY_LABEL} puts it on the clipboard.`
   return outside ? `${begin}. It's kept ${where}. Sign in again: if the file is still there, opening it brings your edit back.` : `${begin} (${reason}). Your edit is kept ${where}. Sign in again and open the file to get it back.`
