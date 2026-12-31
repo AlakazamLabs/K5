@@ -105,6 +105,7 @@ VT
 # the command went through it.
 cat > "$co/scripts/lib/window-names.sh" <<'WN'
 #!/usr/bin/env bash
+if [ "$1" = --rehearsal ]; then echo "REHEARSAL" >> "$STUB_CALLS"; shift; fi
 STUB_NAMES="${K2_BRAND_DIR:-unset}" exec "$@"
 WN
 chmod +x "$co/scripts/fetch-frpc.sh" "$co/scripts/ci/vitest.sh"
@@ -889,11 +890,19 @@ printf '# uncommitted\n' >> "$co/rust-toolchain.toml"
 rc="$(lib_run all-dirty "$ALL" K2_BRAND_DIR=brand/k5)"
 [ "$rc" = 5 ] && [ -z "$(vin all-dirty)" ] && grep -q "^ M rust-toolchain.toml" "$tmp/out-all-dirty" && grep -q "this checkout is not that commit" "$tmp/out-all-dirty" \
     && pass "a tree that isn't the commit: refused with the file's name, nothing tested" || fail "all-dirty rc=$rc" "$(cat "$tmp/out-all-dirty")"
+rc="$(lib_run all-rehearsal "$ALL" K2_BRAND_DIR=brand/k5 K2_RELEASE_DRY=1)"
+[ "$rc" = 0 ] && [ "$(vin all-rehearsal)" = "$coP" ] && grep -qx REHEARSAL "$tmp/calls-all-rehearsal" && ! grep -qx REHEARSAL "$tmp/calls-all-ok" \
+    && pass "but a rehearsal tests its scratch tree with them, and the wrapper is told" || fail "all-rehearsal rc=$rc" "$(cat "$tmp/calls-all-rehearsal" "$tmp/out-all-rehearsal")"
+rc="$(lib_run sent-rehearsal 'k2rg_begin "$(git rev-parse HEAD)" release; k2rg_submit_all' K2_BRAND_DIR=brand/k5 K2_RELEASE_DRY=1)"
+[ "$rc" = 0 ] && [[ "$(runs sent-rehearsal vitest-1of4)" == *"; bash scripts/lib/window-names.sh --rehearsal env K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh "* && "$(runs sent-rehearsal vitest-1of4)" == *--dirty* ]] \
+    && pass "a rehearsal's jobs say so too" || fail "sent-rehearsal rc=$rc" "$(runs sent-rehearsal vitest-1of4) $(cat "$tmp/out-sent-rehearsal")"
 git -C "$co" checkout -q -- rust-toolchain.toml
 cp "$co/WHATS_NEW.md" "$tmp/notes-before"; echo "more" >> "$co/WHATS_NEW.md"
 rc="$(lib_run all-notes "$ALL" K2_BRAND_DIR=brand/k5)"
 [ "$rc" = 0 ] && [ -n "$(vin all-notes)" ] && grep -q "WHATS_NEW.md is not committed" "$tmp/out-all-notes" && ! grep -q WHATS_NEW "$tmp/out-all-ok" \
     && pass "release notes not committed yet: it runs, and says so" || fail "all-notes rc=$rc" "$(cat "$tmp/out-all-notes")"
+rc="$(lib_run all-notes2 "$ALL" K2_BRAND_DIR=brand/k5 STUB_VITEST_MAKES="$co/WHATS_NEW.md")"
+[ "$rc" = 5 ] && grep -q "changed the release's own checkout" "$tmp/out-all-notes2" && pass "tests that change those notes fail" || fail "all-notes2 rc=$rc" "$(cat "$tmp/out-all-notes2")"
 cp "$tmp/notes-before" "$co/WHATS_NEW.md"
 rc="$(lib_run all-makes "$ALL" K2_BRAND_DIR=brand/k5 STUB_VITEST_MAKES="$co/made-by-a-test.ts")"
 [ "$rc" = 5 ] && grep -q "changed the release's own checkout" "$tmp/out-all-makes" && pass "tests that write into the release's tree fail" || fail "all-makes rc=$rc" "$(cat "$tmp/out-all-makes")"

@@ -116,6 +116,26 @@ run notes2 K2_BRAND_DIR=brand/k5 DO='echo z >> WHATS_NEW.md'
 [ "$RC" = 3 ] && grep -q "left WHATS_NEW.md changed" "$tmp/out-notes2" && pass "but a command that changes them fails" || fail "notes2" "$(show notes2)"
 reset
 
+echo "a rehearsal carries uncommitted files along:"
+R=(--rehearsal)
+re_run() { local name="$1"; shift; : > "$tmp/log-$name"; RC=0; (cd "$tmp" && env LOG="$tmp/log-$name" "$@" bash "$co/scripts/lib/window-names.sh" "${R[@]}" bash "$tmp/cmd.sh") > "$tmp/out-$name" 2>&1 || RC=$?; }
+re_run rclean K2_BRAND_DIR=brand/k5
+[ "$RC" = 0 ] && ! grep -q REHEARSAL "$tmp/out-rclean" && as_before && pass "a clean tree: as always" || fail "rclean" "$(show rclean)"
+echo b >> "$co/tracked.txt"; mkdir -p "$co/new"; echo x > "$co/new/file.ts"; T0="$(git -C "$co" status --porcelain -uall)"
+re_run rdirty K2_BRAND_DIR=brand/k5
+[ "$RC" = 0 ] && grep -q "^SEES k5" "$tmp/log-rdirty" && grep -q "REHEARSAL: what is tested is NOT the commit" "$tmp/out-rdirty" && grep -q "^ M tracked.txt" "$tmp/out-rdirty" && grep -q "^?? new/file.ts" "$tmp/out-rdirty" \
+    && [ "$(git -C "$co" status --porcelain -uall)" = "$T0" ] && [ "$(sum)" = "$SUM" ] && pass "changed and new files: it runs, loudly, and they stay" || fail "rdirty" "$(show rdirty)"
+for f in tracked.txt new/file.ts; do
+    re_run rmore K2_BRAND_DIR=brand/k5 DO="echo z >> $f"
+    [ "$RC" = 3 ] && grep -q "don't hold what they held" "$tmp/out-rmore" && pass "a command that changes one of them again ($f) fails" || fail "rmore $f" "$(show rmore)"
+done
+re_run rnew K2_BRAND_DIR=brand/k5 DO='echo z > another.ts'
+[ "$RC" = 3 ] && grep -q "^?? another.ts" "$tmp/out-rnew" && pass "so does one that makes a new one" || fail "rnew" "$(show rnew)"
+reset; (cd "$co" && node scripts/brand-values.mjs renderer --brand brand/k5 >/dev/null)
+re_run rnames K2_BRAND_DIR=brand/k5
+refused rnames "the names files are changed here" && pass "changed names files: refused in a rehearsal too" || fail "rnames" "$(show rnames)"
+reset
+
 echo "interrupted: everything the command started is ended, then the files go back:"
 # Its child ignores TERM, as a hanging test worker may: ended all the same.
 cat > "$tmp/hang.sh" <<'HANG'

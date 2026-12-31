@@ -45,7 +45,10 @@
 #                   itself while the gates run (0.47.5).
 #                   Every one runs under the names of the brand that is
 #                   released (K2_BRAND_DIR; scripts/lib/window-names.sh),
-#                   and fails with no brand named.
+#                   and fails with no brand named. They test the commit: an
+#                   uncommitted file (but WHATS_NEW.md) fails them, except in
+#                   a rehearsal (release.sh --dry-run), which carries such
+#                   files along and says so in the gate's log.
 #   typecheck-web   bun run typecheck:web (tsc-rs) on a Linux x86 node.
 #   vite-build-web  bun run vite:build:web on a Linux x86 node.
 #   isolation-kernel  (by name only, k2rg_local) Agent Isolation's
@@ -561,7 +564,7 @@ k2rg_submit_all() {
                 if [ -n "${K2_RELEASE_VITEST_NODE:-}" ]; then
                     _k2rg_submit "$g" "$what" \
                         "$K2_RELEASE_VITEST_NODE" --cpus 7 --mem 8G --needs node@22,bun --timeout 45m \
-                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; bash scripts/lib/window-names.sh env K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=6${shard:+ $shard}" || rc=1
+                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; bash scripts/lib/window-names.sh$(_k2rg_rehearsal) env K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=6${shard:+ $shard}" || rc=1
                 else
                     if [ "$vplace_read" = 0 ]; then
                         # Read from a file, not a pipe: a placement that
@@ -573,7 +576,7 @@ k2rg_submit_all() {
                     fi
                     _k2rg_submit "$g" "$what (Linux x86)" \
                         --any --os linux --arch x86_64 ${vplace[@]+"${vplace[@]}"} --cpus 4 --mem 8G --needs node@22,bun --timeout 45m \
-                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; bash scripts/lib/window-names.sh env K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=3${shard:+ $shard}" || rc=1
+                        -- "set -euo pipefail; bun install --frozen-lockfile >/dev/null; bash scripts/lib/window-names.sh$(_k2rg_rehearsal) env K2_VITEST_RERUN_ONE=1 bash scripts/ci/vitest.sh --minWorkers=1 --maxWorkers=3${shard:+ $shard}" || rc=1
                 fi
                 ;;
             typecheck-web)
@@ -736,6 +739,9 @@ k2rg_summary() {
         "$n" $((wall / 60)) $((wall % 60)) $((sum / 60)) $((sum % 60))
 }
 
+# " --rehearsal" in a dry run, else nothing (scripts/lib/window-names.sh).
+_k2rg_rehearsal() { [ "${K2_RELEASE_DRY:-0}" != 1 ] || printf ' --rehearsal'; }
+
 # The window's tests in the checkout this runs in, under the asked brand's
 # names (scripts/lib/window-names.sh). Both scripts go to the root of the
 # checkout they are in, so they are taken from this one, never from beside
@@ -743,7 +749,7 @@ k2rg_summary() {
 _k2rg_window_tests() {
     local top
     top="$(git rev-parse --show-toplevel)" || return 1
-    bash "$top/scripts/lib/window-names.sh" bash "$top/scripts/ci/vitest.sh" "$@"
+    bash "$top/scripts/lib/window-names.sh"$(_k2rg_rehearsal) bash "$top/scripts/ci/vitest.sh" "$@"
 }
 
 # One gate here, the old way (release.sh's Step 0.5 / 0.6 commands). Run
@@ -1089,13 +1095,17 @@ k2rg_mac_check_bg_kill() {
 # tree. That tree must be the commit (its release notes aside), or something
 # else would be tested than is built.
 _k2rg_window_tests_clean() {
-    local top tree before rc=0
+    local top tree before notes rc=0
     local K2RG_SHA="${K2RG_SHA:-}"
     top="$(git rev-parse --show-toplevel)" || return 1
     [ -n "$K2RG_SHA" ] || K2RG_SHA="$(git -C "$top" rev-parse HEAD)" || return 1
     tree="$(git -C "$top" status --porcelain --untracked-files=all)" || return 1
     before="$tree"
+    notes="$(git -C "$top" diff HEAD -- WHATS_NEW.md)" || return 1
     tree="$(printf '%s\n' "$tree" | sed -E '/^$/d; /^(M | M|MM) WHATS_NEW\.md$/d')"
+    # A rehearsal's tree is a scratch one and may carry uncommitted files: tested
+    # right there, as it is built; the wrapper says so and proves it unchanged.
+    if [ -n "$tree" ] && [ "${K2_RELEASE_DRY:-0}" = 1 ]; then _k2rg_window_tests; return; fi
     if [ -n "$tree" ] || [ "$(git -C "$top" rev-parse HEAD)" != "$K2RG_SHA" ]; then
         printf '%s\n' "$tree" | head -n 20 >&2
         echo "FATAL: vitest here tests the commit ${K2RG_SHA:0:12}, and this checkout is not that commit (above): commit, move or remove these files first" >&2
@@ -1105,7 +1115,8 @@ _k2rg_window_tests_clean() {
     k2rg_local_clean vitest || rc=$?
     k2rg_local_clean_done
     tree="$(git -C "$top" status --porcelain --untracked-files=all)" || return 1
-    if [ "$tree" != "$before" ]; then
+    # The notes by their content: git's status calls them changed before and after.
+    if [ "$tree" != "$before" ] || [ "$(git -C "$top" diff HEAD -- WHATS_NEW.md)" != "$notes" ]; then
         printf '%s\n' "$tree" | head -n 20 >&2
         echo "FATAL: the window's tests changed the release's own checkout (above)" >&2
         return 1

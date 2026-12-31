@@ -3,7 +3,7 @@
 # (K2_BRAND_DIR): writes that brand's src/renderer/lib/brand.generated.ts and
 # hosts.generated.ts, runs the command, and puts the committed files back.
 #
-#   K2_BRAND_DIR=brand/k5 bash scripts/lib/window-names.sh <command> [arguments...]
+#   K2_BRAND_DIR=brand/k5 bash scripts/lib/window-names.sh [--rehearsal] <command> [arguments...]
 #
 # Run by the release's vitest gate (scripts/lib/release-gates.sh), in the
 # checkout this script is in. The command runs from its root. It stops,
@@ -13,7 +13,9 @@
 #     commit, and the tree could not be proven unchanged afterwards. One file
 #     may differ, the release notes (WHATS_NEW.md): a release may start with
 #     them written but not committed (release.sh). They too must be the same
-#     afterwards;
+#     afterwards. --rehearsal (release.sh --dry-run, which carries a checkout's
+#     uncommitted files along) lets every change through but one to the two
+#     names files, says loudly what it tests, and compares all of it afterwards;
 #   - when the names written are not the asked brand's.
 # The files are put back however the command ends, interrupted too (its whole
 # process group is ended first, so nothing still reads or writes them). Then
@@ -31,6 +33,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 FILES="src/renderer/lib/brand.generated.ts src/renderer/lib/hosts.generated.ts"
 stop() { echo "window names: $1" >&2; exit 2; }
 
+rehearsal=0
+if [ "${1:-}" = --rehearsal ]; then rehearsal=1; shift; fi
 [ $# -gt 0 ] || stop "no command given (usage: K2_BRAND_DIR=brand/<id> window-names.sh <command> [arguments...])"
 [ -n "${K2_BRAND_DIR:-}" ] || stop "K2_BRAND_DIR is not set: say which brand's names the tests run under (K2_BRAND_DIR=brand/k5)"
 [ -f "$K2_BRAND_DIR/brand.toml" ] || stop "K2_BRAND_DIR=$K2_BRAND_DIR has no brand.toml"
@@ -44,10 +48,19 @@ changes() {
     all="$(git status --porcelain --untracked-files=all)" || return 1
     printf '%s\n' "$all" | sed -E '/^$/d; /^(M | M|MM) WHATS_NEW\.md$/d'
 }
+# What the changed and the new files hold: git's status names them the same before and after.
+content() { git diff --binary HEAD | cksum && git ls-files -z --others --exclude-standard | xargs -0 cksum /dev/null 2>&1; }
 notes() { git diff HEAD -- WHATS_NEW.md; }
 tree="$(changes)" || stop "git can't read this checkout"
 notes0="$(notes)" || stop "git can't read this checkout"
-if [ -n "$tree" ]; then
+content0="$(content)" || stop "git can't read this checkout"
+if [ "$rehearsal" = 1 ] && [ -n "$tree" ]; then
+    # shellcheck disable=SC2086
+    [ -z "$(git status --porcelain -- $FILES)" ] || stop "the names files are changed here: git checkout -- $FILES"
+    echo "window names: REHEARSAL: what is tested is NOT the commit ${head0:0:12} but these uncommitted files with it (a real release refuses them):"
+    printf '%s\n' "$tree" | head -n 20
+    [ "$(printf '%s\n' "$tree" | wc -l)" -le 20 ] || echo "  ... $(printf '%s\n' "$tree" | wc -l | tr -d ' ') in all"
+elif [ -n "$tree" ]; then
     printf '%s\n' "$tree" | head -n 20 >&2
     stop "this checkout is not clean (above), and the tests run on the commit. (Only the two *.generated.ts files? An earlier run was killed: git checkout -- $FILES)"
 fi
@@ -83,13 +96,16 @@ finish() {
     if ! now="$(changes)"; then
         echo "window names: git can't read this checkout any more, so nothing shows that it is as it was" >&2
         rc=3
-    elif [ -n "$now" ]; then
+    elif [ "$now" != "$tree" ]; then
         printf '%s\n' "$now" | head -n 20 >&2
         echo "window names: the command left this checkout changed (above)" >&2
         rc=3
     fi
     if [ "$(notes 2>/dev/null)" != "$notes0" ]; then
         echo "window names: the command left WHATS_NEW.md changed" >&2
+        rc=3
+    elif [ "$(content 2>/dev/null)" != "$content0" ]; then
+        echo "window names: the files that differ from the commit don't hold what they held before the command" >&2
         rc=3
     fi
     if [ "$(git rev-parse HEAD 2>/dev/null)" != "$head0" ]; then
