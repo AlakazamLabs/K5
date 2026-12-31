@@ -21,8 +21,8 @@ export interface KeptTree {
   expanded: Set<string>
   /** Folders opened only for the search (closed again when it clears). */
   searchAuto: Set<string>
-  env?: FileEntry[]
-  ai?: FileEntry[]
+  /** The .env files in the folders right under the root, once all of them were searched. */
+  envBelow?: FileEntry[]
 }
 
 interface Entry extends KeptTree {

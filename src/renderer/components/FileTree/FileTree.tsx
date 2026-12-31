@@ -44,6 +44,7 @@ import {
 import { flattenTree, searchMatchDirs } from './flatTree'
 import { TreeRows } from './TreeRows'
 import { FileIcon } from './treeIcons'
+import { useEnvFiles } from './envBelow'
 import { holdTree, keepTree, keptTree, releaseTree, treeMemoryKey, type KeptTree } from './treeMemory'
 import { glyphWidthFromSample, textWidthFromSample } from './panelMeasure'
 import { useTip } from '@/lib/tip'
@@ -179,6 +180,22 @@ function parentPath(p: string): string {
   if (idx <= 0) return ''
   return p.slice(0, idx)
 }
+
+/** Hidden folders and files of AI tools, in the AI Config section. */
+const AI_CONFIG_PATTERNS: { name: string; match: (e: FileEntry) => boolean }[] = [
+  { name: '.claude', match: (e) => e.isDirectory && e.name === '.claude' },
+  { name: '.cursor', match: (e) => e.isDirectory && e.name === '.cursor' },
+  { name: '.cursorrules', match: (e) => !e.isDirectory && e.name === '.cursorrules' },
+  { name: '.github/copilot', match: (e) => e.isDirectory && e.name === '.github' },
+  { name: '.aider*', match: (e) => e.name.startsWith('.aider') },
+  { name: '.continue', match: (e) => e.isDirectory && e.name === '.continue' },
+  { name: 'CLAUDE.md', match: (e) => !e.isDirectory && e.name === 'CLAUDE.md' },
+  { name: 'SKILL.md', match: (e) => !e.isDirectory && e.name === 'SKILL.md' },
+  { name: 'AGENTS.md', match: (e) => !e.isDirectory && e.name === 'AGENTS.md' },
+  { name: '.opencode', match: (e) => e.isDirectory && e.name === '.opencode' },
+  { name: '.pi', match: (e) => e.isDirectory && e.name === '.pi' },
+  { name: '.windsurfrules', match: (e) => !e.isDirectory && e.name === '.windsurfrules' },
+]
 
 // ── FileTree ─────────────────────────────────────────────────────────
 
@@ -351,87 +368,46 @@ export default function FileTree({ rootPath }: FileTreeProps): React.JSX.Element
   }
 
   // ── Env files section ──────────────────────────────────────────────
-  const [envFiles, setEnvFiles] = useState<FileEntry[]>(() => initial?.env ?? [])
   const [envCollapsed, setEnvCollapsed] = useState(true)
-
-  const loadEnvFiles = useCallback(async () => {
-    try {
-      // Search root + common subdirectories for .env* files
-      const searchPaths = [rootPath]
-      // Also check common config locations
-      const rootEntries = normalizeFsReadDir(
-        await daemonCliGet(room.scope, 'fs/read-dir', { path: rootPath, show_hidden: true }),
-      ) as FileEntry[]
-      for (const e of rootEntries) {
-        if (e.isDirectory && !e.name.startsWith('.') && !['node_modules', 'target', 'dist', 'build', '.git', 'vendor'].includes(e.name)) {
-          searchPaths.push(e.path)
-        }
-      }
-
-      const allEnvFiles: FileEntry[] = []
-      for (const dir of searchPaths) {
-        try {
-          const entries = normalizeFsReadDir(
-            await daemonCliGet(room.scope, 'fs/read-dir', { path: dir, show_hidden: true }),
-          ) as FileEntry[]
-          for (const e of entries) {
-            if (!e.isDirectory && (e.name.startsWith('.env') || e.name === 'env' || e.name.endsWith('.env'))) {
-              allEnvFiles.push(e)
-            }
-          }
-        } catch { /* skip inaccessible dirs */ }
-      }
-
-      // Deduplicate by path and sort
-      const seen = new Set<string>()
-      const unique = allEnvFiles.filter((e) => {
-        if (seen.has(e.path)) return false
-        seen.add(e.path)
-        return true
-      })
-      unique.sort((a, b) => a.path.localeCompare(b.path))
-      setEnvFiles(unique)
-      keepTree(treeMemoryKey(room.scope.hostKey, rootPath), { env: unique })
-    } catch {
-      setEnvFiles([])
-    }
-  }, [rootPath])
+  // Read from the tree's own listing of the root.
+  const rootListing = cache.get(rootPath)
+  const { files: envFiles, again: searchEnvAgain } = useEnvFiles({
+    scope: room.scope,
+    memoryKey,
+    root: rootListing,
+    open: !envCollapsed,
+    listed: (dir) => cacheRef.current.get(dir),
+  })
 
   // ── AI Config section ─────────────────────────────────────────────
   // Shows hidden config folders/files for AI tools (Claude, Cursor, Copilot, etc.)
-  const AI_CONFIG_PATTERNS: { name: string; match: (e: FileEntry) => boolean }[] = [
-    { name: '.claude', match: (e) => e.isDirectory && e.name === '.claude' },
-    { name: '.cursor', match: (e) => e.isDirectory && e.name === '.cursor' },
-    { name: '.cursorrules', match: (e) => !e.isDirectory && e.name === '.cursorrules' },
-    { name: '.github/copilot', match: (e) => e.isDirectory && e.name === '.github' },
-    { name: '.aider*', match: (e) => e.name.startsWith('.aider') },
-    { name: '.continue', match: (e) => e.isDirectory && e.name === '.continue' },
-    { name: 'CLAUDE.md', match: (e) => !e.isDirectory && e.name === 'CLAUDE.md' },
-    { name: 'SKILL.md', match: (e) => !e.isDirectory && e.name === 'SKILL.md' },
-    { name: 'AGENTS.md', match: (e) => !e.isDirectory && e.name === 'AGENTS.md' },
-    { name: '.opencode', match: (e) => e.isDirectory && e.name === '.opencode' },
-    { name: '.pi', match: (e) => e.isDirectory && e.name === '.pi' },
-    { name: '.windsurfrules', match: (e) => !e.isDirectory && e.name === '.windsurfrules' },
-  ]
 
-  const [aiConfigEntries, setAiConfigEntries] = useState<FileEntry[]>(() => initial?.ai ?? [])
+  const aiConfigEntries = useMemo(() => (rootListing ?? []).filter((e) => AI_CONFIG_PATTERNS.some((p) => p.match(e))), [rootListing])
   const [aiConfigCollapsed, setAiConfigCollapsed] = useState(true)
 
   // MS3: the room's own project (a pinned room's id is its server's).
   const activeProjectId = useRoomProjects(() => room.activeProjectId())
-  const [workspaceResources, setWorkspaceResources] = useState<WorkspaceResource[]>([])
+  // With the workspace they are of: another one's are never shown here.
+  const [resourcesOf, setResourcesOf] = useState<{ id: string | null; rows: WorkspaceResource[] }>({ id: null, rows: [] })
+  const workspaceResources = resourcesOf.id === activeProjectId ? resourcesOf.rows : []
+  const setWorkspaceResources = useCallback(
+    (next: (prev: WorkspaceResource[]) => WorkspaceResource[]) => setResourcesOf((cur) => ({ id: activeProjectId, rows: next(cur.id === activeProjectId ? cur.rows : []) })),
+    [activeProjectId],
+  )
+  const shownProject = useRef(activeProjectId)
+  shownProject.current = activeProjectId
   const [resourcesCollapsed, setResourcesCollapsed] = useState(true)
 
   const loadWorkspaceResources = useCallback(async () => {
     if (!activeProjectId) {
-      setWorkspaceResources([])
+      setResourcesOf({ id: activeProjectId, rows: [] })
       return
     }
     try {
       const rows = await fetchWorkspaceResources(room.scope, activeProjectId)
-      setWorkspaceResources(rows)
+      if (shownProject.current === activeProjectId) setResourcesOf({ id: activeProjectId, rows })
     } catch {
-      setWorkspaceResources([])
+      if (shownProject.current === activeProjectId) setResourcesOf({ id: activeProjectId, rows: [] })
     }
   }, [activeProjectId])
 
@@ -446,24 +422,6 @@ export default function FileTree({ rootPath }: FileTreeProps): React.JSX.Element
       }
     })
   }, [activeProjectId, loadWorkspaceResources])
-
-  const loadAiConfig = useCallback(async () => {
-    try {
-      const entries = normalizeFsReadDir(
-        await daemonCliGet(room.scope, 'fs/read-dir', {
-          path: rootPath,
-          show_hidden: true,
-        }),
-      ) as FileEntry[]
-      const matched = entries.filter((e) =>
-        AI_CONFIG_PATTERNS.some((p) => p.match(e))
-      )
-      setAiConfigEntries(matched)
-      keepTree(treeMemoryKey(room.scope.hostKey, rootPath), { ai: matched })
-    } catch {
-      setAiConfigEntries([])
-    }
-  }, [rootPath])
 
   // Load directory contents. We always fetch with `showHidden: true` so
   // the cache contains every entry; the render-time filter
@@ -589,25 +547,9 @@ export default function FileTree({ rootPath }: FileTreeProps): React.JSX.Element
     }
   }, [loadDir])
 
-  // Load env files and AI config entries on mount / root change (a room
-  // shown before this session shows what it found then).
-  useEffect(() => {
-    const env = keptTree(memoryKey)?.env
-    if (env) setEnvFiles(env)
-    else void loadEnvFiles()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadEnvFiles])
-  useEffect(() => {
-    const ai = keptTree(memoryKey)?.ai
-    if (ai) setAiConfigEntries(ai)
-    else void loadAiConfig()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadAiConfig])
-
   // Apply a batch of absolute changed paths (local fs://change OR daemon
   // fs_changed) — force-refresh parent dirs that are already visible in
-  // this tree, and refresh env/AI-config sections when root listings may
-  // have changed.
+  // this tree (the sections above it read the root's listing).
   //
   // Debounced (~250ms) + noisy-path filtered so agent/.k2 churn on a
   // remote host cannot force-reload the tree every few hundred ms.
@@ -628,32 +570,10 @@ export default function FileTree({ rootPath }: FileTreeProps): React.JSX.Element
       cacheRef.current.keys(),
       expandedDirsRef.current,
     )
-    let refreshEnv = false
-    let refreshAiConfig = false
-    for (const p of useful) {
-      if (!pathIsUnderRoot(p, rootPath)) continue
-      const dir = parentDir(p)
-      const changedName = p.split('/').pop() || ''
-      if (trimTrailingSlash(dir) === trimTrailingSlash(rootPath) && changedName.startsWith('.env')) {
-        refreshEnv = true
-      }
-      if (
-        trimTrailingSlash(dir) === trimTrailingSlash(rootPath) &&
-        AI_CONFIG_PATTERNS.some(
-          (pat) =>
-            pat.match({ name: changedName, path: p, isDirectory: false, size: 0, modifiedAt: 0 }) ||
-            pat.match({ name: changedName, path: p, isDirectory: true, size: 0, modifiedAt: 0 }),
-        )
-      ) {
-        refreshAiConfig = true
-      }
-    }
     for (const dir of dirs) {
       void loadDir(dir, true)
     }
-    if (refreshEnv) void loadEnvFiles()
-    if (refreshAiConfig) void loadAiConfig()
-  }, [rootPath, loadDir, loadEnvFiles, loadAiConfig])
+  }, [rootPath, loadDir])
 
   const applyFsPathBatch = useCallback((paths: string[]) => {
     if (!rootPath || paths.length === 0) return
@@ -684,8 +604,7 @@ export default function FileTree({ rootPath }: FileTreeProps): React.JSX.Element
     const { missed, overflow } = holdTree(memoryKey)
     if (overflow) {
       for (const dir of cacheRef.current.keys()) void loadDir(dir, true)
-      void loadEnvFiles()
-      void loadAiConfig()
+      searchEnvAgain()
     } else if (missed.length > 0) {
       applyFsPathBatch(missed)
     }
