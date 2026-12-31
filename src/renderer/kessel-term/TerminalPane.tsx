@@ -201,7 +201,8 @@ import { focusTerminalShadowIfSafe } from './terminal-focus'
 import { useAskWhenEmpty, useClaimFollowsChoice, useClaimOnChoice, useEmptyOnGateChange, useInputGateRefs, wantsClaim } from './input-gate'
 import { ShutPicture } from './ShutPicture'
 import { fitShutPicture, PassivePill } from './PassivePill'
-import { bindShadowInput, dropComposing, KEEPS_COMPOSING, notComposing, otherSend, type SendOptions } from './shadowInput'
+import { bindShadowInput, KEEPS_COMPOSING, notComposing, otherSend, type SendOptions } from './shadowInput'
+import { startOver } from './startOver'
 import { sameBox } from '../lib/raf-coalesce'
 import {
   contentBoxSize,
@@ -513,6 +514,8 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   const stripRef = useRef<HTMLDivElement>(null)
 
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' })
+  // The error page replaces the terminal's elements: what is bound to one of them depends on this.
+  const errorShown = phase.kind === 'error'
   const terminalLive = phase.kind === 'ready' || phase.kind === 'connecting'
   useEffect(() => {
     reportTerminalLive?.(terminalLive)
@@ -2314,44 +2317,11 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     }
 
     forceGridResyncRef.current = forceGridResync
-    /** Starts the pane over: picture, line and input. It asks anew after this. */
-    const forgetLogin = () => {
-      if (reconnectTimerRef.current !== null) clearTimeout(reconnectTimerRef.current)
-      reconnectTimerRef.current = null
-      inPlaceResyncRef.current?.cancel()
-      gridDialRef.current?.abort.abort()
-      gridDialRef.current = null
-      replaceExistingRef.current = false
-      replaceDialPendingRef.current = false
-      const ws = wsRef.current
-      wsRef.current = null
-      if (ws) {
-        // This line is done.
-        ws.onmessage = ws.onerror = ws.onclose = null
-        ws.close(1000, 'next-login')
-      }
-      earlyGridRef.current?.drop()
-      frameCoalescerRef.current?.clear()
-      pendingInputRef.current = null
-      dropComposing(composingRef.current)
-      if (shadowInputRef.current) shadowInputRef.current.value = ''
-      const was = liveGridRef.current
-      const empty = was && { ...was, grid: was.grid.map(() => []), scrollback: [], cursor: { row: 0, col: 0, visible: false }, displayOffset: 0, altScreen: false }
-      liveGridRef.current = empty
-      snapshotRef.current = empty
-      domSelectAllRef.current = false
-      const sel = window.getSelection()
-      if (sel?.anchorNode && containerRef.current?.contains(sel.anchorNode)) sel.removeAllRanges()
-      webglSelectionRef.current = null
-      setSelectionVersion((v) => v + 1)
-      commitScrollPx(0)
-      setSnapshot(empty)
-    }
     return subscribeSoftResync((reason) => {
       if (reason === NEXT_LOGIN) {
         // A room on another server has its own login.
         if (!room.scope.isWindowHost()) return
-        forgetLogin()
+        startOver({ reconnectTimerRef, inPlaceResyncRef, gridDialRef, replaceExistingRef, replaceDialPendingRef, wsRef, earlyGridRef, frameCoalescerRef, pendingInputRef, composingRef, shadowInputRef, liveGridRef, snapshotRef, domSelectAllRef, containerRef, webglSelectionRef, setSelectionVersion, commitScrollPx, setSnapshot })
       }
       forceGridResync(reason)
     })
@@ -2663,7 +2633,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       el.removeEventListener('focus', on)
       el.removeEventListener('blur', off)
     }
-  }, [])
+  }, [errorShown])
 
   // Auto-focus when tab becomes visible — focus the shadow input
   // so dictation/typed input both work without an extra click.
@@ -2676,7 +2646,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       if (terminalOnScreenRef.current && takesInputRef.current) focusTerminalShadowIfSafe(el, containerRef.current)
     })
     return () => cancelAnimationFrame(raf)
-  }, [isTabVisible, isFrontWindow])
+  }, [isTabVisible, isFrontWindow, errorShown])
 
   // Re-focus terminal when the OS window regains focus (e.g.,
   // switching back from another app). Only re-focuses if the
@@ -2707,7 +2677,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('focus', onFocus)
     }
-  }, [])
+  }, [errorShown])
 
   // ── Passive scale-to-fit state ────────────────────────────────
   // Whether THIS pane last told the daemon it is the active viewer.
@@ -2757,15 +2727,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         configLineHeightMultiplier: config.font.lineHeightMultiplier,
       }),
     )
-  }, [
-    fontSize,
-    config.font.family,
-    config.font.lineHeightMultiplier,
-    lineHeightMultiplier,
-    charTracking,
-    useWebgl,
-    dpr,
-  ])
+  }, [fontSize, config.font.family, config.font.lineHeightMultiplier, lineHeightMultiplier, charTracking, useWebgl, dpr])
 
   // ── WebGL painter lifecycle (useWebgl only) ───────────────────
   // The painter is a pure consumer downstream of the rAF coalescer:
@@ -2867,7 +2829,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
   // painter is rebuilt before the first frame of the slide.
   const terminalOnScreen = !hidePty || revealShown
   terminalOnScreenRef.current = terminalOnScreen
-  const webglSurfaceActive = useWebgl && isTabVisible && !settingsOpen && terminalOnScreen
+  const webglSurfaceActive = useWebgl && isTabVisible && !settingsOpen && terminalOnScreen && !errorShown
 
   // Switch timing (lib/switch-timing.ts, k2SwitchTiming): this pane's first
   // painted frame after a switch, and the frame once its grid socket is up.
@@ -4116,7 +4078,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       window.removeEventListener('mousemove', onDragMove)
       window.removeEventListener('mouseup', onDragUp)
     }
-  }, [sendInput, toGridXY])
+  }, [sendInput, toGridXY, errorShown])
 
   // ── Canvas selection (webgl painter only) ─────────────────────
   // Native selection cannot exist over a canvas, so a grid-coordinate
@@ -4298,7 +4260,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
       window.removeEventListener('mousemove', onDragMove)
       window.removeEventListener('mouseup', onDragUp)
     }
-  }, [useWebgl, toGridXY])
+  }, [useWebgl, toGridXY, errorShown])
 
   // ── Link detection: Cmd key tracking ──────────────────────────
   // Also tracks Shift/Option as STATE (not a ref): in mouse-report
@@ -4790,7 +4752,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
     }
     el.addEventListener('k2:terminal-write', onWrite)
     return () => el.removeEventListener('k2:terminal-write', onWrite)
-  }, [])
+  }, [errorShown])
 
   // ── ResizeObserver → send resize ──────────────────────────────
   useEffect(() => {
@@ -5050,13 +5012,7 @@ export function TerminalPane(props: TerminalPaneProps): React.JSX.Element {
         mouseWheelRafRef.current = null
       }
     }
-  }, [
-    config.scrolling.multiplier,
-    cellMetrics.height,
-    cellMetrics.width,
-    sendInput,
-    toGridXY,
-  ])
+  }, [config.scrolling.multiplier, cellMetrics.height, cellMetrics.width, sendInput, toGridXY, errorShown])
 
   // ── Re-clamp scroll position on snapshot change ───────────────
   // A smaller-scrollback resend (resize / restart / alt-screen
