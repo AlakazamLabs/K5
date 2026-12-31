@@ -70,7 +70,7 @@ const wait = (ms = 60): Promise<void> => act(() => new Promise<void>((r) => setT
 const heading = (name: string): HTMLElement | null => [...document.querySelectorAll<HTMLElement>('button')].find((b) => b.textContent?.trim() === name) ?? null
 const environment = (): HTMLElement | null => heading('Environment')
 /** The files in the open section, by their text. */
-const chips = (): string[] => [...(environment()?.parentElement?.querySelectorAll('div button') ?? [])].map((b) => b.textContent?.trim() ?? '')
+const chips = (): string[] => [...(environment()?.parentElement?.querySelectorAll(':scope > div button') ?? [])].map((b) => b.textContent?.trim() ?? '')
 const times = (dir: string): number => h.asked.filter((p) => p === dir).length
 const under = (root: string): string[] => h.asked.filter((p) => p.startsWith(`${root}/`))
 
