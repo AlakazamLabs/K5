@@ -78,7 +78,7 @@ import { fakeScope } from '@/test-utils/fake-scope'
 import type { ServerScope } from '@/kessel/server-scope'
 import { DaemonHttpError } from '@/lib/daemon-http-error'
 import { ASKED_AT_MAC } from './desktop-state'
-import { PRODUCT_NAME } from '@/lib/brand'
+import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 
 /** A usable remote room's scope on b.k2.dev (the room allowlist applies). */
 function roomScope(): ServerScope {
@@ -184,7 +184,7 @@ describe('DesktopPane states', () => {
     await act(async () => {})
     const toasts = useToastStore.getState().toasts.map((t) => t.message)
     expect(toasts).toContain(
-      'Remote desktop is turned on at that computer itself: on b.k2.dev, open Settings → Remote desktop (or run k2 desktop enable there).',
+      `Remote desktop is turned on at that computer itself: on b.k2.dev, open Settings → Remote desktop (or run ${CLI_NAME} desktop enable there).`,
     )
     expect(toasts.some((m) => m.includes('is not something a room sends'))).toBe(false)
     expect(daemon.posts.map((p) => p.route)).toEqual([])
@@ -219,7 +219,7 @@ describe('DesktopPane states', () => {
       await act(async () => {})
       const toasts = useToastStore.getState().toasts.map((t) => t.message)
       expect(toasts).toEqual([
-        'Remote desktop is off on b.k2.dev. Turn it on at that computer itself: Settings → Remote desktop (or run k2 desktop enable there).',
+        `Remote desktop is off on b.k2.dev. Turn it on at that computer itself: Settings → Remote desktop (or run ${CLI_NAME} desktop enable there).`,
       ])
     } finally {
       daemon.askError = null
@@ -238,7 +238,7 @@ describe('DesktopPane states', () => {
       await act(async () => {})
       const toasts = useToastStore.getState().toasts.map((t) => t.message)
       expect(toasts).toEqual([
-        'K2 on b.k2.dev is older and can’t ask from here. At that Mac, allow K2 Screen in System Settings → Privacy & Security (Screen & System Audio Recording, and Accessibility).',
+        `${PRODUCT_NAME} on b.k2.dev is older and can’t ask from here. At that Mac, allow ${PRODUCT_NAME} Screen in System Settings → Privacy & Security (Screen & System Audio Recording, and Accessibility).`,
       ])
     } finally {
       daemon.askError = null

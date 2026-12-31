@@ -92,6 +92,7 @@ import type { KeepAwakeStatus } from '@/lib/keep-awake'
 import { topBarTargetFor, keepAwakeMayChange, roomServerState, WINDOW_TOP_BAR_KEY } from './top-bar-scope'
 import TopBarUtilities from './TopBarUtilities'
 import ServerSwitcher from './ServerSwitcher'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const B: ConnectHost = {
   id: 'id-b',
@@ -548,7 +549,7 @@ describe('Keep awake follows the room (Z17, Z35, Q3)', () => {
       expect(screen.getByTestId('keep-awake').getAttribute('title')).toBe('Keep awake on B: B awake'),
     )
     fireEvent.click(screen.getByTestId('keep-awake'))
-    expect((await screen.findByTestId('keep-awake-read-only')).textContent).toBe('View only: B runs an older K2.')
+    expect((await screen.findByTestId('keep-awake-read-only')).textContent).toBe(`View only: B runs an older ${PRODUCT_NAME}.`)
     expect((screen.getByTestId('keep-awake-mode-off') as HTMLInputElement).disabled).toBe(true)
   })
 
@@ -569,7 +570,7 @@ describe('Keep awake follows the room (Z17, Z35, Q3)', () => {
     expect(screen.getByTestId('keep-awake').getAttribute('title')).toBe('Keep awake: not available on B')
     fireEvent.click(screen.getByTestId('keep-awake'))
     expect((await screen.findByTestId('keep-awake-unknown')).textContent).toBe(
-      'Not available on B. It runs a K2 from before Keep awake (0.43.0).',
+      `Not available on B. It runs a ${PRODUCT_NAME} from before Keep awake (0.43.0).`,
     )
     expect(h.gets.filter((c) => c.route === 'power/status').map((c) => isB(c.scope))).toEqual([true])
     expect(keepAwakeEntryFor(B_KEY).unavailable).toBe(true)

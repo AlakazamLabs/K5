@@ -419,10 +419,10 @@ describe('unattributedHint', () => {
 
   it('names the claim verb so the unused counter is a one-line hint', () => {
     expect(unattributedHint(1)).toBe(
-      '1 nested URL is not claimed to a workspace — k2 publish subdomain claim <label>',
+      `1 nested URL is not claimed to a workspace — ${CLI_NAME} publish subdomain claim <label>`,
     )
     expect(unattributedHint(3)).toBe(
-      '3 nested URLs are not claimed to a workspace — k2 publish subdomain claim <label>',
+      `3 nested URLs are not claimed to a workspace — ${CLI_NAME} publish subdomain claim <label>`,
     )
   })
 })
@@ -431,7 +431,7 @@ describe('PUBLISH_RUN_EXAMPLE (empty-state copy)', () => {
   it('is the canonical run example, not bare k2 publish', () => {
     expect(PUBLISH_RUN_EXAMPLE).toBe(`${CLI_NAME} publish run <name> --cmd "…" --port <n>`)
     expect(PUBLISH_RUN_EXAMPLE).toContain(`${CLI_NAME} publish run`)
-    expect(PUBLISH_RUN_EXAMPLE).not.toBe('k2 publish')
+    expect(PUBLISH_RUN_EXAMPLE).not.toBe(`${CLI_NAME} publish`)
   })
 })
 
@@ -588,6 +588,6 @@ describe('shouldShowPublishEmptyHint / leftovers 404', () => {
   it('leftovers error copy is loud, never the run example', () => {
     expect(publishLeftoversErrorMessage(new Error('boom'))).toBe('boom')
     expect(publishLeftoversErrorMessage({})).toBe('Failed to load leftover published URLs')
-    expect(publishLeftoversErrorMessage({})).not.toContain('k2 publish run')
+    expect(publishLeftoversErrorMessage({})).not.toContain(`${CLI_NAME} publish run`)
   })
 })

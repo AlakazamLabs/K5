@@ -26,6 +26,7 @@ import { CloneCancelledError, type CloneUnpackResult } from './clone-to'
 import { primaryScope } from '@/kessel/server-scope'
 
 import { primaryOnly } from '@/test-utils/scope'
+import { PRODUCT_NAME } from '@/lib/brand'
 const PACKED: ClonePackStatus = {
   job_id: 'job-1',
   phase: 'done',
@@ -435,7 +436,7 @@ describe('cloneWorkspaceToThisComputer — vault carry', () => {
       bundle_path: LOCAL_BUNDLE,
       dest_parent: '/Users/rosita/work',
     })
-    expect(onVaultCarry.mock.calls[0][0].note).toMatch(/older K2/)
+    expect(onVaultCarry.mock.calls[0][0].note).toContain(`older ${PRODUCT_NAME}`)
   })
 })
 

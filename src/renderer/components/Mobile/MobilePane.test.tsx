@@ -101,6 +101,7 @@ import { resetThreadViewersForTests, setThreadViewerForTests } from '@/lib/threa
 import { useSettingsStore } from '@/stores/settings'
 import { mobileSplitKey } from './mobile-split-sizes'
 import { createStubSimStream, type StubSimStream } from './sim-stream'
+import { CLI_NAME } from '@/lib/brand'
 
 const PIXEL_9 = { id: 'pixel_9', name: 'Pixel 9', widthPt: 412, heightPt: 915, scale: 2.625, os: 'android-35', default: true }
 const PIXEL_8A = { id: 'pixel_8a', name: 'Pixel 8a', widthPt: 412, heightPt: 892, scale: 2.625, os: 'android-35', default: false }
@@ -521,10 +522,10 @@ describe('no device running', () => {
     expect(document.querySelector('[data-mobile-mac-node]')?.getAttribute('data-mobile-mac-node')).toBe('add')
     const steps = Array.from(document.querySelectorAll('[data-mobile-mac-steps] li')).map((l) => l.textContent)
     expect(steps).toEqual([
-      'On this server: k2 compute node add <name>',
+      `On this server: ${CLI_NAME} compute node add <name>`,
       'On the Mac: install k2-node, Xcode and an iOS Simulator runtime (xcodebuild -downloadPlatform iOS)',
       'On the Mac: sudo k2-node setup --sim',
-      'On this server: k2 compute grant <name> --workspace <workspace>',
+      `On this server: ${CLI_NAME} compute grant <name> --workspace <workspace>`,
     ])
     expect(document.querySelector('[data-mobile-mac-ask]')).toBeNull()
     await act(async () => {

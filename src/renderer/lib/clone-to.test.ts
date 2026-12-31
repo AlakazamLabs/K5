@@ -30,6 +30,7 @@ import type { ConnectHost } from '@/stores/connect-host'
 import { primaryScope } from '@/kessel/server-scope'
 
 import { primaryOnly } from '@/test-utils/scope'
+import { PRODUCT_NAME } from '@/lib/brand'
 const DEST: ConnectHost = {
   id: 'host-1',
   label: 'Hetzner box',
@@ -657,7 +658,7 @@ describe('cloneWorkspaceTo — vault carry', () => {
     expect(onVaultCarry).toHaveBeenCalledTimes(1)
     const outcome = onVaultCarry.mock.calls[0][0]
     expect(outcome.imported).toEqual([])
-    expect(outcome.note).toMatch(/older K2/)
+    expect(outcome.note).toContain(`older ${PRODUCT_NAME}`)
     expect(outcome.note).toContain(DEST.label)
   })
 

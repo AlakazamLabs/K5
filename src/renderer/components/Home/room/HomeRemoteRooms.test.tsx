@@ -30,6 +30,7 @@ import { usePageViewStore } from '@/stores/page-view'
 import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import type { PinnedRoom } from '@/stores/room'
 import type { PresenceView } from '@/stores/server-view'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -164,7 +165,7 @@ describe('remote rooms in Home (M4)', () => {
     expect(container.querySelector('[data-room-server]')).toBe(null)
     expect(q(`[data-home-room="anna::${KEY}"] [data-room-notice]`).getAttribute('data-room-access')).toBe('view-older-server')
     expect(q('[data-room-chip]').textContent).toBe('View only')
-    expect(q('[data-room-note]').textContent).toBe('Box B runs K2 0.41.6, which can\u2019t save this room\u2019s tabs safely.')
+    expect(q('[data-room-note]').textContent).toBe(`Box B runs ${PRODUCT_NAME} 0.41.6, which can\u2019t save this room\u2019s tabs safely.`)
     const button = q('[data-room-switch]') as HTMLButtonElement
     expect(button.textContent).toBe('Switch to Box B')
     expect(pickHost).not.toHaveBeenCalled()

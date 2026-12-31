@@ -351,7 +351,7 @@ describe('RemoteDesktopSection: allowing K2 Screen on a Mac', () => {
     await answer('Turn on')
     expect(daemon.posts).toEqual([{ route: 'desktop/enable', body: {} }])
     expect(screen.getByTestId('remote-desktop-switch-note').textContent).toContain(
-      'Remote Desktop is on. Allow K2 Screen in the macOS prompts on this Mac; this page updates by itself.',
+      `Remote Desktop is on. Allow ${PRODUCT_NAME} Screen in the macOS prompts on this Mac; this page updates by itself.`,
     )
   })
 })

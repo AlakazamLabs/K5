@@ -35,7 +35,7 @@ import {
   sewFailure,
   sewStatusCached,
 } from './sew-api'
-import { PRODUCT_NAME } from '@/lib/brand'
+import { CLI_NAME, PRODUCT_NAME } from '@/lib/brand'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const sewSrc = resolve(here, '../../../../../crates/k2-daemon/src/sew')
@@ -92,7 +92,7 @@ describe('tables match the daemon', () => {
       expect(info.fix.length, name).toBeGreaterThan(3)
       expect(['error', 'warn']).toContain(info.severity)
       // Plain words first: a command is quiet secondary text, never the fix.
-      expect(info.fix, name).not.toMatch(/k2 hostchat/)
+      expect(info.fix, name).not.toContain(`${CLI_NAME} hostchat`)
     }
   })
 
@@ -108,7 +108,7 @@ describe('tables match the daemon', () => {
     const helper = alarmInfo('k2_helper_pin_mismatch')
     expect(helper.title).toContain('system helper is still being updated')
     expect(helper.fix).toBe('That usually takes a few minutes. Then update chat and calls.')
-    expect([helper.ask, helper.command]).toEqual(['Ask an admin to run this on the server if it stays.', 'k2 root-helper update'])
+    expect([helper.ask, helper.command]).toEqual(['Ask an admin to run this on the server if it stays.', `${CLI_NAME} root-helper update`])
   })
 
   it('an unknown alarm keeps its name as the title, with the status command quietly', () => {
@@ -117,8 +117,7 @@ describe('tables match the daemon', () => {
       title: 'brand_new',
       fix: `${PRODUCT_NAME} has no description for this one yet.`,
       ask: 'Ask an admin to check chat’s status on the server.',
-      // A server that hasn't said its command's name is taken for an old one, under any of our names.
-      command: 'k2 hostchat status',
+      command: `${CLI_NAME} hostchat status`,
     })
   })
 
@@ -164,7 +163,7 @@ describe('plain failures', () => {
     for (const [name, info] of Object.entries(SEW_ALARMS)) {
       if (!info.command) continue
       expect(info.ask, name).toMatch(/^(To renew it now, a|A)sk an admin/)
-      expect(info.ask, name).not.toMatch(/k2 hostchat/)
+      expect(info.ask, name).not.toContain(`${CLI_NAME} hostchat`)
     }
   })
 })

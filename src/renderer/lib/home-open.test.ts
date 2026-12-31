@@ -36,6 +36,7 @@ import { useConnectHostStore, type ConnectHost } from '@/stores/connect-host'
 import { useProjectsStore } from '@/stores/projects'
 import { usePageViewStore } from '@/stores/page-view'
 import type { HomeRow } from '@/stores/homes'
+import { PRODUCT_NAME } from '@/lib/brand'
 
 const B: ConnectHost = {
   id: 'id-b',
@@ -177,7 +178,7 @@ describe('the floor (Z5, Z42; Q5)', () => {
     expect(h.requestHostSelect).toHaveBeenCalledTimes(1)
     expect(h.requestHostSelect.mock.calls[0][0]).toBe('id-b')
     expect(h.requestHostSelect.mock.calls[0][1]).toBe(remoteRow)
-    expect(toasts()).toEqual(['B runs K2 0.40.150. It opens by switching this window. Update it to open it here.'])
+    expect(toasts()).toEqual([`B runs ${PRODUCT_NAME} 0.40.150. It opens by switching this window. Update it to open it here.`])
     // Again in the same session: switches, no second toast.
     expect(openHomeRow(remoteRow)).toBe('switching')
     expect(pickHost).toHaveBeenCalledTimes(2)
@@ -189,7 +190,7 @@ describe('the floor (Z5, Z42; Q5)', () => {
     expect(openHomeRow(remoteRow)).toBe('switching')
     expect(h.open).not.toHaveBeenCalled()
     expect(pickHost).toHaveBeenCalledTimes(1)
-    expect(toasts()).toEqual(['B runs an older K2. It opens by switching this window. Update it to open it here.'])
+    expect(toasts()).toEqual([`B runs an older ${PRODUCT_NAME}. It opens by switching this window. Update it to open it here.`])
   })
 
   it('at the floor (a view-only room) and on a usable server, the row opens a room', () => {

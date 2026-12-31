@@ -52,7 +52,7 @@ vi.mock('@/stores/session-events', async (orig) => ({
 import { SewSection, SEW_MANIFEST } from './SewSection'
 import { SEW_NO_PERMISSION } from './sew-api'
 import { useToastStore } from '@/stores/toast'
-import { PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
+import { CLI_NAME, PRODUCT_NAME, PRODUCT_NAME_PATTERN } from '@/lib/brand'
 
 const YOU_OWNER = {
   canManage: true,
@@ -680,7 +680,7 @@ describe('panels', () => {
     gets({ 'sew/status': running({ state: 'degraded', alarms: ['backup_failed', 'k2_backup_offbox_none', 'mystery_alarm'] }), 'sew/backups': { backups: [] } })
     await renderReady('Degraded')
     expect(screen.getByTestId('sew-alarm-backup_failed').textContent).toContain('The last backup failed')
-    expect(screen.getByTestId('sew-alarm-mystery_alarm').textContent).toContain('k2 hostchat status')
+    expect(screen.getByTestId('sew-alarm-mystery_alarm').textContent).toContain(`${CLI_NAME} hostchat status`)
     fireEvent.click(screen.getAllByRole('button', { name: 'Choose where copies go' })[0])
     expect(screen.getByRole('tab', { name: 'Backups and keys' }).getAttribute('aria-selected')).toBe('true')
     expect(screen.getByText('Where copies of backups go')).toBeTruthy()
