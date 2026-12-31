@@ -72,9 +72,9 @@ interface Held {
 /** What a restart brings back: the draft as is, or merged with a file that
  *  changed while K2 was closed. Null when there's nothing to restore. */
 export function restoreDraft(draft: Draft, disk: string, diskAbsent: boolean): { text: string; kept: KeptPair[] } | null {
-  if (draft.text === disk && !diskAbsent) return null
-  const sameBase = diskAbsent ? draft.base === null : draft.base === disk
-  if (sameBase) return { text: draft.text, kept: [] }
+  if (draft.text === disk && !(diskAbsent && draft.base === null)) return null
+  // The file is gone: there is nothing to merge with, and the text is whole.
+  if (diskAbsent || draft.base === disk) return { text: draft.text, kept: [] }
   const m = merge3(draft.base ?? '', disk, draft.text)
   return m.text === disk ? null : m
 }
