@@ -40,7 +40,7 @@ pub fn refuse_peer(local: SocketAddr, peer: SocketAddr) -> Option<String> {
             return None;
         }
         match linux::live_socket_owner(peer, local) {
-            Some(uid) if is_tenant_user(uid) => Some(format!("compute tenant uid {uid}")),
+            Some(uid) if is_foreign_tenant(uid, own_uid()) => Some(format!("compute tenant uid {uid}")),
             Some(_) => None,
             None => Some("no live socket for this peer (closed before the check)".into()),
         }
@@ -50,6 +50,20 @@ pub fn refuse_peer(local: SocketAddr, peer: SocketAddr) -> Option<String> {
         let _ = (local, peer);
         None
     }
+}
+
+/// A tenant's job user other than the user this server itself runs as. A
+/// server that runs inside a job (a test run on a compute node) belongs to
+/// that job, and so do its own user's clients.
+#[cfg(target_os = "linux")]
+fn is_foreign_tenant(uid: u32, own: u32) -> bool {
+    uid != own && is_tenant_user(uid)
+}
+
+#[cfg(target_os = "linux")]
+fn own_uid() -> u32 {
+    // SAFETY: geteuid takes nothing and can't fail.
+    unsafe { libc::geteuid() }
 }
 
 /// A uid in the tenant range, unless the user database names it as
@@ -257,12 +271,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// Only the job user the server itself runs as is its own; every other
+    /// tenant stays refused, whoever runs the server.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_servers_own_user_is_no_foreign_tenant() {
+        let (a, b) = (super::TENANT_UID_LAST - 1, super::TENANT_UID_LAST);
+        assert!(super::is_foreign_tenant(a, 1000), "a server of an ordinary user");
+        assert!(super::is_foreign_tenant(a, b), "a server inside another job");
+        assert!(!super::is_foreign_tenant(a, a), "a server inside this job");
+        assert!(!super::is_foreign_tenant(1000, 1000) && !super::is_foreign_tenant(1000, a));
+    }
+
     #[test]
     fn only_k2job_users_in_the_range_are_tenants() {
         assert!(!super::is_tenant_user(0));
-        // pending k2-node Windows port: no uids on Windows.
-        #[cfg(unix)]
-        assert!(!super::is_tenant_user(unsafe { libc::geteuid() }), "this test's own user never is");
+        assert!(!super::is_tenant_user(1000), "an ordinary user");
         assert!(!super::is_tenant_user(super::TENANT_UID_LAST + 1));
     }
 }
