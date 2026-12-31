@@ -778,7 +778,7 @@ async function watchFreshProviderId(opts: {
 async function ensurePinnedChat(
   scope: ServerScope,
   projectPath: string,
-  opts?: { forceRespawn?: boolean; restoredSessionId?: string; explicitSelection?: boolean; freshProvider?: string; harness?: string },
+  opts?: { forceRespawn?: boolean; restoredSessionId?: string; explicitSelection?: boolean; freshProvider?: string; harness?: string; onScreen?: () => boolean },
 ): Promise<EnsurePinnedChatResponse> {
   // host-aware POST (daemonCliPost). The daemon is authoritative;
   // restoredSessionId rides along ONLY as an offline hint (PRD §4.5 / D3).
@@ -807,7 +807,9 @@ async function ensurePinnedChat(
     ...(opts?.forceRespawn ? { forceRespawn: true } : {}),
     ...(opts?.restoredSessionId ? { restoredSessionId: opts.restoredSessionId } : {}),
     ...(opts?.explicitSelection ? { explicitSelection: true } : {}),
-  })
+    // A far server takes a few requests at a time: the chat somebody looks at goes
+    // before what the ones behind it still ask for.
+  }, { first: opts?.onScreen })
 }
 
 /**
@@ -838,6 +840,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
   const modeSession = useMemo<ModeToggleSession>(() => ({ room }), [room])
   const containerRef = useRef<HTMLDivElement>(null)
   const terminalIdRef = useRef(agentChatId(projectId, agentName))
+  const onScreenRef = useOnScreenRef()
   const displayName = useDisplayName(projectPath, agentName)
 
   // Resolve phase. `ensuring` → first ensure in flight; `ready` → the
@@ -1086,6 +1089,7 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
           explicitSelection,
           // Offline hint only (D3) — daemon wins when reachable.
           restoredSessionId,
+          onScreen: () => onScreenRef.current,
         })
         if (attemptRef.current !== mine) return
         setPhase({
@@ -1294,7 +1298,6 @@ function AgentChatTerminalDaemon({ agentName, projectId, projectPath, restoredSe
     [room.scope, projectPath, projectId],
   )
 
-  const onScreenRef = useOnScreenRef()
   // Subscribe to the daemon's session lifecycle for THIS workspace.
   //   SessionAdded(agent_name === projectId) → re-attach (daemon respawned
   //     on refresh / switch / k2 msg find-or-spawn).

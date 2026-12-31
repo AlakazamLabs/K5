@@ -189,10 +189,29 @@ export function isPriorityCliRoute(route: string): boolean {
   return PRIORITY_CLI_ROUTES.has(route)
 }
 
+/** What a person needs to go anywhere: which agents there are and which are
+ *  active, their groups, an agent's layout, and who is signed in. These rank
+ *  with the chat on screen, never behind it. */
+export const PLACES_CLI_ROUTES: ReadonlySet<string> = new Set([
+  'projects/active',
+  'projects/list',
+  'focus-groups/list',
+  'workspace-layouts/load',
+  'workspace-layouts/desktop/load',
+  'auth/whoami',
+])
+const always = (): boolean => true
+
+/** `first`: asked as a slot comes free. Then it goes before the others that wait on its lane. */
+interface Waiter {
+  go: () => void
+  first?: () => boolean
+}
+
 interface CliSlotPool {
   inflight: number
-  waiters: Array<() => void>
-  priorityWaiters: Array<() => void>
+  waiters: Waiter[]
+  priorityWaiters: Waiter[]
 }
 
 const remoteCliPools = new Map<string, CliSlotPool>()
@@ -209,7 +228,7 @@ function cliPoolFor(hostKey: string): CliSlotPool {
 /** Returns the pool the slot was taken from (release it there), or null
  *  when the scope is local (uncapped). A freed slot is handed straight to
  *  the next waiter (Thread lane first), so nothing can cut in between. */
-async function acquireRemoteCliSlot(scope: ServerScope, priority = false): Promise<CliSlotPool | null> {
+async function acquireRemoteCliSlot(scope: ServerScope, priority = false, first?: () => boolean): Promise<CliSlotPool | null> {
   if (!scope.isRemote) return null
   const pool = cliPoolFor(scope.hostKey)
   const cap = priority ? REMOTE_CLI_MAX_INFLIGHT + REMOTE_CLI_PRIORITY_EXTRA : REMOTE_CLI_MAX_INFLIGHT
@@ -217,9 +236,9 @@ async function acquireRemoteCliSlot(scope: ServerScope, priority = false): Promi
     pool.inflight += 1
     return pool
   }
-  await new Promise<void>((resolve) => {
-    if (priority) pool.priorityWaiters.push(resolve)
-    else pool.waiters.push(resolve)
+  await new Promise<void>((go) => {
+    const line = priority ? pool.priorityWaiters : pool.waiters
+    line.push({ go, first })
   })
   return pool
 }
@@ -230,13 +249,14 @@ function releaseRemoteCliSlot(pool: CliSlotPool): void {
   // release leaves room under the normal cap.
   const nextPriority = pool.priorityWaiters.shift()
   if (nextPriority) {
-    nextPriority()
+    nextPriority.go()
     return
   }
   if (pool.inflight <= REMOTE_CLI_MAX_INFLIGHT) {
-    const next = pool.waiters.shift()
+    const ahead = pool.waiters.findIndex((w) => w.first?.() === true)
+    const next = pool.waiters.splice(Math.max(0, ahead), 1)[0]
     if (next) {
-      next()
+      next.go()
       return
     }
   }
@@ -280,6 +300,9 @@ interface CliCallMeta {
   /** The body is bytes: a 2xx is read as a Blob (`text` stays empty); any
    *  other answer is read as text, as always. */
   binary?: boolean
+  /** Of the requests that wait for a slot it goes first, while this says so:
+   *  the chat on screen can't begin without it. No slot more is taken. */
+  first?: () => boolean
 }
 
 /**
@@ -447,7 +470,7 @@ async function cliFetchOnce(
   const at = Date.now()
   const priority = scope.urgent === true || isPriorityCliRoute(meta.route)
   const lane: CliLane = !scope.isRemote ? 'local' : priority ? 'priority' : 'normal'
-  const heldRemoteSlot = await acquireRemoteCliSlot(scope, priority)
+  const heldRemoteSlot = await acquireRemoteCliSlot(scope, priority, meta.first ?? (PLACES_CLI_ROUTES.has(meta.route) ? always : undefined))
   const tSlot = performance.now()
   let status: number | null = null
   let lastUrl = ''
@@ -710,7 +733,7 @@ export async function daemonCliPost<T = unknown>(
   scope: ServerScope,
   route: string,
   body?: unknown,
-  opts?: { timeoutMs?: number; signal?: AbortSignal; onSent?: () => void; mayTry?: () => boolean },
+  opts?: { timeoutMs?: number; signal?: AbortSignal; onSent?: () => void; mayTry?: () => boolean; first?: () => boolean },
 ): Promise<T> {
   try {
     return await daemonCliPostOnce<T>(scope, route, body, opts)
@@ -730,14 +753,14 @@ async function daemonCliPostOnce<T = unknown>(
   scope: ServerScope,
   route: string,
   body?: unknown,
-  opts?: { timeoutMs?: number; signal?: AbortSignal; onSent?: () => void; mayTry?: () => boolean },
+  opts?: { timeoutMs?: number; signal?: AbortSignal; onSent?: () => void; mayTry?: () => boolean; first?: () => boolean },
 ): Promise<T> {
   assertServerScope(scope, 'daemonCliPost')
   // Home M4: a view-only room never writes to its server.
   assertScopeMayPost(scope, route)
   const timeoutMs = route === 'thread/post' && hasClientMsgId(body) ? threadPostTimeoutMs : opts?.timeoutMs
   const signal = opts?.signal
-  const { res, text } = await cliFetch(scope, { route, method: 'POST', timeoutMs, signal, onSent: opts?.onSent, mayTry: opts?.mayTry }, (creds) => ({
+  const { res, text } = await cliFetch(scope, { route, method: 'POST', timeoutMs, signal, onSent: opts?.onSent, mayTry: opts?.mayTry, first: opts?.first }, (creds) => ({
     url: getUrl(creds, route),
     init: {
       method: 'POST',
