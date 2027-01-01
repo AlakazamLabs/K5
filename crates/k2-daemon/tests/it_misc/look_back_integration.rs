@@ -14,10 +14,18 @@ use serde_json::{json, Value as J};
 use crate::homes_sync_integration::{app_pass, futures_block, http, ok, passport, seed_workspace, with_temp_home, OWNER_TOKEN};
 
 const YEAR: &str = "year=2026&tz=America/Los_Angeles";
+/// Days inside that year, whenever this runs: the logins are made, and later they write.
+const MADE: &str = "2026-10-01T00:00:00Z";
+const WROTE: i64 = 1_795_176_000; // 2026-11-20T12:00:00Z
 
 fn person(name: &str, role: Role) -> String {
     connect_users::add_user(name, "password123").expect("add");
     connect_users::set_role(name, role).expect("role");
+    let path = connect_users::store_path();
+    let mut all: J = serde_json::from_slice(&std::fs::read(&path).expect("logins")).expect("json");
+    let mine = all["users"].as_array_mut().expect("users").iter_mut().find(|u| u["username"] == name).expect("the login");
+    mine["created_at"] = json!(MADE);
+    std::fs::write(&path, all.to_string()).expect("logins");
     connect_users::create_session(name)
 }
 
@@ -26,6 +34,7 @@ fn wrote(who: &str, conv: &str, first: i64, n: i64) {
         .map(|_| {
             let mut d = OverlayDoc::text(uuid::Uuid::new_v4().to_string(), who.into(), "x".into(), "private words".into(), "compose");
             d.author = Some(PostAuthor::user(who));
+            d.created_at = WROTE;
             d
         })
         .collect();
