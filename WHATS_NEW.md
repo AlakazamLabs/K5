@@ -3,9 +3,9 @@
 User-facing highlights of recent updates. Developer-facing per-version notes
 live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
-## 0.47.9-rc.1 — Test release
+## 0.47.9-rc.2 — Test release
 
-- **The first test release of 0.47.9,** for trying it before everyone else. It has everything listed under 0.47.9 below.
+- **The second test release of 0.47.9,** to try before everyone else gets it. It has everything listed under 0.47.9 below. New since the first one: Members hire agents into a folder of their own.
 
 ## 0.47.9 — Distant servers, and signing in
 
@@ -13,6 +13,8 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **Files asks a distant server for less.** Opening an agent lists its folder once, and a search you've left behind stops. When you switch quickly, the file list can show a little later than before.
 - **What you type to an agent and don't send is kept for your login.** If your sign-in ends, it's in the message box when you sign in again. In a Grok Bot chat it isn't kept yet: it's gone when you leave that chat. On Home, in Zen, in tickets and in project chat it's kept only until you close the page or quit K5. Signing out in a browser clears it, and asks first.
 - **In a browser, each tab has its own sign-in.** When it has ended, that tab asks you to sign in again, even if you're signed in in another one.
+- **When a Member hires an agent, it gets a new folder of its own.** The Member describes its role in words. Members can change the agents they hired; for any other, ask an Owner or Admin.
+- **Known issue: Codex chats in the same folder can get mixed up.** A chat can show another one's name, and a message can go to the wrong chat. Until this is fixed, run only one Codex chat in each folder. A new Codex agent's Thread can also stay on "Loading the conversation…", even if it's the only Codex chat there.
 - **Known issue, as in 0.47.8:** if you quit K5 with Cmd+Q, or close an extra window with its red button, K5 doesn't ask about text you haven't saved. Save it first. Cmd+Q doesn't save a running timer's time either: stop the timer first.
 - **Known issue, as in 0.47.8:** on a Mac, if you've turned off "Keep server running when the window is closed", the main window's red button ends all running agents without asking. Leave the setting on, or quit with Cmd+Q: your agents go on.
 
