@@ -124,9 +124,9 @@ pub(crate) static JOIN_APPROVE: ActionSpec = ActionSpec {
     machine_hints: &[],
 };
 
-/// Never under "Allow all": the create card hands its approver a secret.
+/// Never under "Allow all": each of these is read on its own card.
 pub(crate) fn never_batched(action: &str) -> bool {
-    action == JOIN_LINK_CREATE.id
+    action == JOIN_LINK_CREATE.id || action == JOIN_APPROVE.id
 }
 
 /// The card that shows its approver the line (`forYou`).

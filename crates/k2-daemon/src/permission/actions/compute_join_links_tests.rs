@@ -39,7 +39,7 @@ fn links() -> Vec<jl::LinkRow> {
 }
 
 /// One secret per answer: the create card is never under "Allow all" and
-/// no other request joins its card. The approve card may batch.
+/// no other request joins its card.
 #[test]
 fn the_create_card_is_read_alone() {
     let _db = k2_core::db::scoped_for_test();
@@ -47,7 +47,6 @@ fn the_create_card_is_read_alone() {
     assert!(!crate::permission::present::batchable(&r), "never under Allow all");
     assert!(super::super::box_login_grant::never_batched(r.spec.id), "nothing joins its card");
     assert!(never_batched(JOIN_LINK_CREATE.id));
-    assert!(!never_batched(JOIN_APPROVE.id), "approving machines may sit with other asks");
 }
 
 /// The card never makes a pre-approved link, whatever the ask says.
