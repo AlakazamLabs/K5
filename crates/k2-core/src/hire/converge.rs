@@ -191,11 +191,13 @@ pub fn check_member(
 /// the hire root. A checkout the hire root itself lies in (agents kept in git)
 /// is fine unless its trust is "always".
 fn refuse_inside_another(path: &str, auth: &ConvergeAuthority) -> Result<(), HireError> {
+    // Which folder that is stays in the log: a Member may not know its path.
     let refused = |around: &Path, what: &str| {
+        crate::log_debug!("[hire] refused: {path} lies in {}, which is {what}", around.display());
         HireError::new(
             403,
             "inside_another_folder",
-            format!("{path} lies in {}, which is {what}. A Member login hires into a folder of its own: pick one that lies directly in the hire root, or ask an Owner or Admin", around.display()),
+            format!("{path} lies in {what}. A Member login hires into a folder of its own: pick one that lies directly in the hire root, or ask an Owner or Admin"),
         )
     };
     let real = super::root::resolve_existing_prefix(Path::new(path));
@@ -206,15 +208,11 @@ fn refuse_inside_another(path: &str, auth: &ConvergeAuthority) -> Result<(), Hir
             return Err(refused(&top, "a git repository"));
         }
         if crate::cli_folder_trust::gate::always_trusted(&top) {
+            crate::log_debug!("[hire] refused: new agents' folders lie in {}, which is always trusted (`{} workspace trust {} --yes` asks again)", top.display(), crate::brand::CLI_NAME, top.display());
             return Err(HireError::new(
                 403,
                 "inside_another_folder",
-                format!(
-                    "new agents' folders lie in the git repository {}, which is set to be always trusted. An Owner or Admin can hire this agent there, or choose to be asked again: `{} workspace trust {} --yes`",
-                    top.display(),
-                    crate::brand::CLI_NAME,
-                    top.display()
-                ),
+                "new agents' folders lie in a git repository that is set to be always trusted. An Owner or Admin can hire this agent there, or choose to be asked again for that repository",
             ));
         }
     }
