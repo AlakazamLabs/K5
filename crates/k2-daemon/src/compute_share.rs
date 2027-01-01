@@ -1682,7 +1682,6 @@ pub fn share_enrolled(node_id: &str, row: &InboxRow) {
         let _ = store::set_grant(&conn, node_id, ws, &store::GrantLimits::default(), &by, t);
     }
     store::record_event(&conn, &by, "share_node_confirmed", Some(node_id), None, None, json!({"offer": row.id, "owner": row.owner_host, "grants": targets}));
-    crate::compute_allow::follow_new_node(&conn, node_id, &by);
 }
 
 // ── settings ─────────────────────────────────────────────────────────

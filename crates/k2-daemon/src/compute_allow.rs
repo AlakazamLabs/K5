@@ -33,7 +33,7 @@
 //! fixed it (`--fixed on|off`, the owner or an Admin only:
 //! `allow_nodes_fixed_needs_person` for anyone else, not requestable): a
 //! node confirmed on this server joins every following list
-//! ([`follow_new_node`], from `node confirm` and a seat node's enrolment),
+//! ([`follow_new_node`], this server's own nodes),
 //! one `allow_nodes` event per list (`follow: true`).
 
 use std::collections::HashMap;
@@ -148,11 +148,14 @@ fn not_granted(ws: &Ws, ungranted: &[String]) -> crate::caller_who::Refusal {
 /// Anyone but a person setting `--fixed` (exit 3, not requestable).
 pub const FIXED_NEEDS_PERSON: &str = "allow_nodes_fixed_needs_person";
 
-/// A node was just added to this server (`node confirm`, a seat node):
-/// it joins every node list that follows new nodes, each change one
+/// A node of this server's own was just added (`node confirm`, a join
+/// link): it joins every node list that follows new nodes, each change one
 /// `allow_nodes` event (`follow: true`). Returns the handles of the
 /// workspaces whose list it joined.
 pub(crate) fn follow_new_node(conn: &rusqlite::Connection, node_id: &str, by: &str) -> Vec<String> {
+    if !store::node_by_id(conn, node_id).is_some_and(|n| !n.is_tenant()) {
+        return Vec::new();
+    }
     let joined = match allow::follow_new_node(conn, node_id, &format!("new-node:{by}"), compute::now()) {
         Ok(j) => j,
         Err(e) => {
