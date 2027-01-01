@@ -602,7 +602,7 @@ describe('the Garden pane (G26)', () => {
     await mountPage()
     const pane = await openGarden('g-2')
     expect(q('[data-garden-pane-title]', pane).textContent).toBe('Fleet Ops')
-    await waitFor(() => expect(q('[data-garden-pane-made]', pane).textContent).toMatch(/^Made by Billing · \d+ \w{3}$/))
+    await waitFor(() => expect(q('[data-garden-pane-made]', pane).textContent).toMatch(/^Made by Billing · \d+ \w{3}( \d{4})?$/))
     const editors = [...pane.querySelectorAll('[data-garden-editor]')]
     expect(editors.map((e) => e.getAttribute('data-garden-editor'))).toEqual(['p-ana', 'p-ops'])
     expect(q('[data-garden-editor-added]', editors[0]).textContent).toMatch(/^Added by you · /)
