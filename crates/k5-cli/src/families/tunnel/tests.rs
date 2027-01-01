@@ -499,15 +499,58 @@ fn the_status_reader() {
             "  Auto-start: on",
         ]
     );
-    let r = status::status_reader(br#"{"relay_list":{"relays":["a",1]}}"#);
+    let r = status::status_reader(br#"{"running":false,"relay_list":{"relays":["a",1]}}"#);
     assert!(r
         .stderr
         .ends_with("TypeError: sequence item 1: expected str instance, int found\n"));
-    let r =
-        status::status_reader(br#"{"relay_list":{"relays":"ab","source":"x","replaced":["c"]}}"#);
+    let r = status::status_reader(
+        br#"{"running":false,"relay_list":{"relays":"ab","source":"x","replaced":["c"]}}"#,
+    );
     assert!(r
         .stdout
         .contains("  Relays:     a, b [x; replaces the old built-in c]\n"));
+}
+
+/// A refusal and an answer that does not say are never a "no".
+#[test]
+fn a_status_that_does_not_say_is_no_no() {
+    let only = format!("{}\n", status::ONLY_PEOPLE);
+    for refusal in [
+        &br#"{"error":"Invalid or missing auth token"}"#[..],
+        br#"{"error":"Invalid or missing auth token","permission":{"requestable":false}}"#,
+        br#"{"error":{"code":"owner_only"},"permission":{"requestable":true},"running":false}"#,
+    ] {
+        assert_eq!(
+            status::status_reader(refusal),
+            shown("", &only, Exit::Refused)
+        );
+    }
+    for (broken, why) in [
+        (&b"{}"[..], status::NOT_SAID),
+        (br#"{"running":null}"#, status::NOT_SAID),
+        (br#"{"enabled":false,"permission":{}}"#, status::NOT_SAID),
+        (br#"{"error":"busy"}"#, "busy"),
+        (br#"{"error":"busy","running":true}"#, "busy"),
+    ] {
+        assert_eq!(
+            status::status_reader(broken),
+            shown(
+                "",
+                &format!("Failed to read tunnel status: {why}\n"),
+                Exit::Error
+            )
+        );
+    }
+    let text = source("usage.sh");
+    for l in [
+        status::ONLY_PEOPLE,
+        status::NOT_SAID,
+        crate::transport::client::PASSPORT_REFUSAL,
+    ] {
+        assert!(text.contains(&format!("\"{l}\"")), "usage.sh has no {l:?}");
+    }
+    let r = status::status_reader(br#"{"running":false}"#);
+    assert!(r.stdout.ends_with("  Running:    no\n") && r.exit == Exit::Ok);
 }
 
 #[test]

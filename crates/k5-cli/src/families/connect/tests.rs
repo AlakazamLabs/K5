@@ -35,7 +35,11 @@ fn the_shell_s_lines() {
         r#"        _cli_use_healed_passport || true"#,
         r#"    if [ "$token_set" = "no" ] && _connect_require_daemon 2>/dev/null; then"#,
         r#"        token_set="$(cli_send cli_request "/cli/tunnel/config" | python3 -c '"#,
-        r#"' 2>/dev/null)" || token_set="no""#,
+        r#"' 2>/dev/null)" || token_set="unknown (the server did not say)""#,
+        r#"elif isinstance(d, dict) and d.get("tokenSet") is not None:"#,
+        r#"    print("unknown (the server did not say)")"#,
+        r#"if d.get("running") is None:"#,
+        r#"    print("  Tunnel status:   unknown (the server did not say)")"#,
         r#"    echo "K2 Connect account""#,
         r#"    echo "  Account session: $acc_present$([ -n "$acc_email" ] && echo "  ($acc_email)")""#,
         r#"        printf '  Paired subdomain: %s → https://%s.%s\n' "$sub" "$sub" "$_K2_ZONE""#,
@@ -195,22 +199,34 @@ fn the_daemon_s_token() {
         token_flag(br#"{"tokenSet":false,"tokenUnreadable":1}"#),
         UNREADABLE
     );
-    assert_eq!(token_flag(b"{}\n\n"), "no");
-    assert_eq!(token_flag(b"[1]"), "no");
-    assert_eq!(token_flag(b"x"), "no");
-    assert_eq!(token_flag(b""), "no");
+    assert_eq!(token_flag(br#"{"tokenSet":false}"#), "no");
+    for unsaid in [
+        &b"{}\n\n"[..],
+        b"[1]",
+        b"x",
+        b"",
+        br#"{"tokenSet":null}"#,
+        br#"{"error":"Invalid or missing auth token"}"#,
+    ] {
+        assert_eq!(token_flag(unsaid), NOT_SAID, "{unsaid:?}");
+    }
 }
 
 #[test]
 fn the_tunnel_s_status() {
-    assert_eq!(
-        status_lines(b""),
-        "  Tunnel running:  no\n  State:           stopped\n"
-    );
-    assert_eq!(
-        status_lines(" \u{a0} ".as_bytes()),
-        "  Tunnel running:  no\n  State:           stopped\n"
-    );
+    for unsaid in [
+        &b""[..],
+        " \u{a0} ".as_bytes(),
+        b"{}",
+        br#"{"enabled":false}"#,
+        br#"{"running":null,"released":true}"#,
+    ] {
+        assert_eq!(
+            status_lines(unsaid),
+            "  Tunnel status:   unknown (the server did not say)\n",
+            "{unsaid:?}"
+        );
+    }
     assert_eq!(
         status_lines(b"x"),
         "  Tunnel status:   (unparseable daemon response)\n"
@@ -232,15 +248,15 @@ fn the_tunnel_s_status() {
         "  Tunnel running:  yes\n  Public URL:      https://acme.k2.dev\n"
     );
     assert_eq!(
-        status_lines(br#"{"released":true,"enabled":false}"#),
+        status_lines(br#"{"running":false,"released":true,"enabled":false}"#),
         crate::shell_words::named("  Tunnel running:  no\n  State:           RELEASED \u{2014} re-pair with: k2 connect login\n")
     );
     assert_eq!(
-        status_lines(br#"{"enabled":false}"#),
+        status_lines(br#"{"running":false,"enabled":false}"#),
         crate::shell_words::named("  Tunnel running:  no\n  State:           DISABLED \u{2014} re-enable with: k2 tunnel enable\n")
     );
     assert_eq!(
-        status_lines(br#"{"enabled":0}"#),
+        status_lines(br#"{"running":0,"enabled":0}"#),
         "  Tunnel running:  no\n  State:           stopped\n"
     );
 }

@@ -11,6 +11,7 @@ use crate::exit::Exit;
 use crate::out::json::{Text, Value};
 use crate::out::{self, py};
 use crate::prelude::Closing;
+use crate::transport::client::PASSPORT_REFUSAL;
 use crate::transport::{Call, Channel, Client, Error};
 use k2_client::hosts::{RELAY_HOST, ZONE, ZONE_SUFFIX};
 use k2_client::{cli_name, login_name};
@@ -149,37 +150,37 @@ fn stripped(v: Value, line: u32) -> Result<String, Raise> {
 /// The lines of the status reader that can raise, as `python3 -c` numbers
 /// them (`tests` pins each).
 pub mod line {
-    pub const RUNNING: u32 = 8;
-    pub const LAST_ERROR: u32 = 15;
-    pub const CONFIG: u32 = 17;
-    pub const TOKEN: u32 = 43;
-    pub const VI_WORDS: u32 = 49;
-    pub const WORDS: u32 = 50;
-    pub const VI_RELAY: u32 = 51;
-    pub const SERVER_PORT: u32 = 60;
-    pub const PRIMARY: u32 = 62;
-    pub const FALLBACK: u32 = 64;
-    pub const DETAIL: u32 = 71;
-    pub const RELAYS: u32 = 77;
-    pub const REPLACED: u32 = 82;
-    pub const BY: u32 = 85;
-    pub const WHAT: u32 = 86;
-    pub const CONFIG_FILE: u32 = 89;
-    pub const CHECKED: u32 = 91;
-    pub const ACTIVE: u32 = 95;
-    pub const FAILED: u32 = 100;
-    pub const NOTICE: u32 = 104;
-    pub const VOICE_WHAT: u32 = 110;
-    pub const TURN: u32 = 114;
-    pub const VIA: u32 = 116;
-    pub const ADOPTED: u32 = 118;
-    pub const VOICE: u32 = 119;
-    pub const VOICE_ERROR: u32 = 121;
-    pub const MEDIA_GET: u32 = 123;
-    pub const MEDIA: u32 = 124;
-    pub const LI_SUB: u32 = 131;
-    pub const LI_PORT: u32 = 132;
-    pub const WANT: u32 = 134;
+    pub const RUNNING: u32 = 14;
+    pub const LAST_ERROR: u32 = 21;
+    pub const CONFIG: u32 = 23;
+    pub const TOKEN: u32 = 49;
+    pub const VI_WORDS: u32 = 55;
+    pub const WORDS: u32 = 56;
+    pub const VI_RELAY: u32 = 57;
+    pub const SERVER_PORT: u32 = 66;
+    pub const PRIMARY: u32 = 68;
+    pub const FALLBACK: u32 = 70;
+    pub const DETAIL: u32 = 77;
+    pub const RELAYS: u32 = 83;
+    pub const REPLACED: u32 = 88;
+    pub const BY: u32 = 91;
+    pub const WHAT: u32 = 92;
+    pub const CONFIG_FILE: u32 = 95;
+    pub const CHECKED: u32 = 97;
+    pub const ACTIVE: u32 = 101;
+    pub const FAILED: u32 = 106;
+    pub const NOTICE: u32 = 110;
+    pub const VOICE_WHAT: u32 = 116;
+    pub const TURN: u32 = 120;
+    pub const VIA: u32 = 122;
+    pub const ADOPTED: u32 = 124;
+    pub const VOICE: u32 = 125;
+    pub const VOICE_ERROR: u32 = 127;
+    pub const MEDIA_GET: u32 = 129;
+    pub const MEDIA: u32 = 130;
+    pub const LI_SUB: u32 = 137;
+    pub const LI_PORT: u32 = 138;
+    pub const WANT: u32 = 140;
 }
 
 /// The voice lane's states, as the reader words them.
@@ -203,10 +204,39 @@ pub fn status_reader(raw: &[u8]) -> Shown {
         Ok(d) => d,
         Err(e) => return unread("Failed to parse tunnel status: ", &e),
     };
+    if let Some(said) = unsaid(&d) {
+        return said;
+    }
     let mut o = Out::default();
     o.out(&format!("{} tunnel", login_name!()));
     let r = status_lines(&d, &mut o);
     o.done(r)
+}
+
+/// What an agent reads, exit 3: the state is for the server's people.
+pub const ONLY_PEOPLE: &str = "Only the people of this server can see whether the tunnel is running. Settings shows it to them.";
+/// An answer without `running`, exit 1.
+pub const NOT_SAID: &str = "the answer does not say whether the tunnel is running";
+
+/// An answer that does not say whether the tunnel runs (an `error`, or no
+/// `running`) is never a "no": its line on stderr.
+fn unsaid(d: &Value) -> Option<Shown> {
+    let Value::Object(p) = d else {
+        return None;
+    };
+    let error = truthy_v(get(p, "error"));
+    if error.is_none() && !matches!(get(p, "running"), None | Some(Value::Null)) {
+        return None;
+    }
+    let card = matches!(get(p, "permission"), Some(Value::Object(_)));
+    if error.is_some_and(|e| card || *e == s(PASSPORT_REFUSAL)) {
+        return Some(Shown::err(format!("{ONLY_PEOPLE}\n"), Exit::Refused));
+    }
+    let why = error.map_or_else(|| NOT_SAID.to_string(), py::str_of);
+    Some(Shown::err(
+        format!("Failed to read tunnel status: {why}\n"),
+        Exit::Error,
+    ))
 }
 
 fn status_lines(d: &Value, o: &mut Out) -> Result<Exit, Raise> {

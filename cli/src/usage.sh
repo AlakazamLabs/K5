@@ -1081,6 +1081,12 @@ try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
     print(f"Failed to parse tunnel status: {e}", file=sys.stderr); sys.exit(1)
+# An answer that does not say whether the tunnel runs is never a "no".
+if isinstance(d, dict) and (d.get("error") or d.get("running") is None):
+    err = d.get("error") or "the answer does not say whether the tunnel is running"
+    if err == "Invalid or missing auth token" or (d.get("error") and isinstance(d.get("permission"), dict)):
+        print("Only the people of this server can see whether the tunnel is running. Settings shows it to them.", file=sys.stderr); sys.exit(3)
+    print(f"Failed to read tunnel status: {err}", file=sys.stderr); sys.exit(1)
 print("K2 Connect tunnel")
 running = "yes" if d.get("running") else "no"
 # 0.45.6: "running" is the desired state; frpc_healthy says whether frpc

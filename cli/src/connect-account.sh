@@ -886,9 +886,11 @@ if isinstance(d, dict) and d.get("tokenSet"):
     print("yes")
 elif isinstance(d, dict) and d.get("tokenUnreadable"):
     print("unknown (the K2 vault could not be read)")
-else:
+elif isinstance(d, dict) and d.get("tokenSet") is not None:
     print("no")
-' 2>/dev/null)" || token_set="no"
+else:
+    print("unknown (the server did not say)")
+' 2>/dev/null)" || token_set="unknown (the server did not say)"
         # That call ran in a subshell: a passport it healed is lost there.
         # Take it up here so the status call below sends it.
         _cli_use_healed_passport || true
@@ -917,6 +919,9 @@ except Exception:
 if not isinstance(d, dict) or d.get("error"):
     err = d.get("error") if isinstance(d, dict) else None
     print("  Tunnel status:   (error: %s)" % (err or "unknown"))
+    raise SystemExit(0)
+if d.get("running") is None:
+    print("  Tunnel status:   unknown (the server did not say)")
     raise SystemExit(0)
 running = "yes" if d.get("running") else "no"
 print("  Tunnel running:  %s" % running)

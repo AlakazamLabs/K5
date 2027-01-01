@@ -131,7 +131,7 @@ fn connect_status_answers_as_the_shell_does() {
             1,
         ),
         case(
-            "a refusal to both: no, then the error",
+            "a refusal to both: unknown, then the error",
             &["status"],
             &[],
             vec![
@@ -197,6 +197,18 @@ fn connect_status_answers_as_the_shell_does() {
             2,
         ),
         case(
+            "answers that do not say: unknown, never no",
+            &["status"],
+            &[],
+            vec![ok("{}"), ok(r#"{"enabled":false}"#)],
+            |r| {
+                files(r, None, None);
+                owner_and_port(r)
+            },
+            0,
+            2,
+        ),
+        case(
             "the bulletin line",
             &["status"],
             &[],
@@ -225,7 +237,7 @@ fn connect_status_answers_as_the_shell_does() {
             3,
         ),
         case(
-            "a reset on the token question: no",
+            "a reset on the token question: unknown",
             &["status"],
             &[],
             vec![Reply::Reset, ok(STOPPED)],

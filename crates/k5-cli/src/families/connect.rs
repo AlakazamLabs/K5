@@ -24,8 +24,9 @@
 //!    `tunnel.json` holds no token, `cli_send cli_request
 //!    /cli/tunnel/config` (TCP: the cell socket doesn't serve it) says
 //!    whether the daemon holds one (a desktop keeps it in the vault);
-//!    any failure is `no`, and no answer is the transport's line and
-//!    death by SIGPIPE (the call is on the left of a pipe inside `$(…)`).
+//!    an answer that does not say is [`NOT_SAID`], and no answer is the
+//!    transport's line and death by SIGPIPE (the call is on the left of a
+//!    pipe inside `$(…)`).
 //! 7. Four lines, then, with a daemon, `cli_send cli_request
 //!    /cli/tunnel/status` and what the shell's Python prints of it
 //!    ([`status_lines`]); no answer is the transport's line and exit 1;
@@ -89,6 +90,9 @@ pub const UNREADABLE: &str = concat!(
     k2_client::product_name!(),
     " vault could not be read)"
 );
+/// The token or the tunnel when the daemon's answer does not say: never
+/// a "no".
+pub const NOT_SAID: &str = "unknown (the server did not say)";
 /// The last line with no daemon.
 pub const NO_DAEMON: &str = concat!(
     "  Tunnel status:   (daemon not running \u{2014} start with: ",
@@ -356,20 +360,19 @@ pub fn tunnel(loaded: &Option<Value>) -> (String, bool) {
 }
 
 /// The answer to `/cli/tunnel/config` as the shell's Python reads it:
-/// `yes`, the vault line, or `no`.
+/// `yes`, the vault line, `no`, or [`NOT_SAID`].
 pub fn token_flag(body: &[u8]) -> &'static str {
     let text = String::from_utf8_lossy(body);
-    let Ok(d @ Value::Object(_)) = json::parse(&text) else {
-        return "no";
+    let Ok(Value::Object(pairs)) = json::parse(&text) else {
+        return NOT_SAID;
     };
-    let truthy = |key: &str| match &d {
-        Value::Object(pairs) => get(pairs, key).is_some_and(py::truthy),
-        _ => false,
-    };
+    let truthy = |key: &str| get(&pairs, key).is_some_and(py::truthy);
     if truthy("tokenSet") {
         "yes"
     } else if truthy("tokenUnreadable") {
         UNREADABLE
+    } else if matches!(get(&pairs, "tokenSet"), None | Some(Value::Null)) {
+        NOT_SAID
     } else {
         "no"
     }
@@ -394,6 +397,9 @@ pub fn status_lines(raw: &[u8]) -> String {
     let truthy = |key: &str| at(key).is_some_and(py::truthy);
     if let Some(err) = at("error").filter(|e| py::truthy(e)) {
         return format!("  Tunnel status:   (error: {})\n", py::str_of(err));
+    }
+    if matches!(at("running"), None | Some(Value::Null)) {
+        return format!("  Tunnel status:   {NOT_SAID}\n");
     }
     let running = truthy("running");
     let mut out = format!(
@@ -533,7 +539,7 @@ fn run_with(
                 out::stderr_line(&n.to_string());
                 super::end_in_pipe()
             }
-            Err(_) => "no",
+            Err(_) => NOT_SAID,
         };
     }
     if let Err(e) = out::stdout(&account_lines(&facts, token_set)) {
