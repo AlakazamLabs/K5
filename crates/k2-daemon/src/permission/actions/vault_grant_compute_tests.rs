@@ -613,3 +613,33 @@ async fn deny_and_stale_cards_change_nothing() {
     assert_eq!(compute_grants(&f.v, &f.ws, &f.node_id, &f.secret).len(), 1, "no second grant");
     assert!(audit_lines(&id_of(&asked)).is_empty());
 }
+
+/// The ask keeps the ids of the node and the secret it named, an agent can't
+/// send them itself, they aren't shown as values, and a card without them
+/// allows nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_card_keeps_the_ids_it_was_asked_with() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = fix("vgk");
+    let asked = ask_ok(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node }));
+    let (id, card) = (id_of(&asked), card_of(&asked));
+    let r = row(&id);
+    assert_eq!((&r.params[PINNED_NODE], &r.params[PINNED_SECRET]), (&json!(f.node_id), &json!(f.secret)), "{}", r.params);
+    let shown = view(&f.ws, &card);
+    let keys: Vec<&str> = shown["values"].as_array().expect("values").iter().filter_map(|v| v["key"].as_str()).collect();
+    assert_eq!(keys, ["workspace", "secret", "node"], "{shown}");
+
+    for key in [PINNED_NODE, PINNED_SECRET] {
+        let (s, v) = ask(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node, key: "x" }));
+        assert_eq!((s.as_str(), &v["error"]["code"]), ("400 Bad Request", &json!("bad_params")), "{key}: {v}");
+        let mut ctx = crate::permission::present::ctx_of(&r);
+        assert!(matches!(check(&ctx), Check::Needed), "as asked");
+        ctx.params.remove(key);
+        assert!(matches!(check(&ctx), Check::Moved(_)), "without {key}");
+    }
+    let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": confirm_for(&f.v, &id, "owner", "local-auth") }));
+    assert_eq!(s, "200 OK", "{a}");
+    assert_eq!(compute_grants(&f.v, &f.ws, &f.node_id, &f.secret).len(), 1, "the one it was asked for");
+}

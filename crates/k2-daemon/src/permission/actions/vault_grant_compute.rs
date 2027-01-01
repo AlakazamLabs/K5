@@ -27,6 +27,10 @@
 //!   terminal's step. It is bound to exactly this ask ([`confirm_binding`]:
 //!   the request, this action, the secret's id, the node's id and the env
 //!   name) and works once; a session token alone mints none.
+//! - **What was asked stays what is allowed:** the ask keeps the node's id
+//!   and the secret's id beside their names ([`pin`]). When a name means
+//!   another one by the time of the confirm or the click, the card is
+//!   stale.
 //! - **The card's words:** the secret (name and scope), the node, how it is
 //!   delivered, and the secret's description. Never its value, nor anything
 //!   derived from it.
@@ -47,7 +51,7 @@ use k2_core::permission::catalog::{
     Undo, Wall, WallCoverage, WallMatch, WallMethod, Words,
 };
 use k2_vault::{Actor, Consumer, Delivery, HumanProof, SecretStore, Selector};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::held::{error_of, route_floor, text_param};
 use super::vault::{caller_of, SHARE_CONFIRM};
@@ -63,6 +67,10 @@ pub(crate) const ROUTE: &str = crate::vault_routes::GRANT;
 pub(crate) const WALL_CODE: &str = "secret_not_granted";
 /// The Access Audit event of an Allow.
 pub(crate) const AUDIT_EVENT: &str = "vault-grant-compute";
+/// The ids the ask keeps beside the names ([`pin`]). Never an agent's to
+/// send: they aren't among the action's values.
+const PINNED_NODE: &str = "nodeId";
+const PINNED_SECRET: &str = "secretId";
 /// The one delivery a compute job takes.
 pub(crate) const HOWS: [&str; 1] = ["env"];
 
@@ -181,9 +189,41 @@ fn env_of(ctx: &Ctx, secret_name: &str) -> Result<String, String> {
     Ok(env)
 }
 
+/// At the ask, after the values are checked: keep the id of the node and of
+/// the secret the names mean now. Nothing for any other action, or for a
+/// name that means nothing it may use (the check then refuses the ask).
+pub(crate) fn pin(action: &str, workspace_id: &str, values: &mut Map<String, Value>) {
+    if action != ACTION {
+        return;
+    }
+    let ctx = Ctx {
+        workspace_id: workspace_id.to_string(),
+        workspace_handle: crate::permission::present::workspace_handle(workspace_id),
+        params: values.clone(),
+    };
+    if let Ok(n) = node_of(&ctx) {
+        values.insert(PINNED_NODE.into(), json!(n.id));
+    }
+    if let Ok(f) = secret_of(&ctx) {
+        values.insert(PINNED_SECRET.into(), json!(f.secret_id));
+    }
+}
+
+/// `name` still means what it meant at the ask (`key` holds that id).
+fn same_as_asked(ctx: &Ctx, key: &str, id: &str, name: &str, what: &str) -> Result<(), String> {
+    match text_param(ctx, key) {
+        Some(asked) if asked == id => Ok(()),
+        Some(_) => Err(format!("{name} is another {what} now than when this was asked")),
+        None => Err(format!("this card was made before {PRODUCT_NAME} kept which {what} it was asked for")),
+    }
+}
+
+/// What the names mean now, as long as it is what they meant at the ask.
 fn target(ctx: &Ctx) -> Result<Target, String> {
     let node = node_of(ctx)?;
+    same_as_asked(ctx, PINNED_NODE, &node.id, &node.name, "machine")?;
     let found = secret_of(ctx)?;
+    same_as_asked(ctx, PINNED_SECRET, &found.secret_id, &found.secret_name, "secret")?;
     let env = env_of(ctx, &found.secret_name)?;
     Ok(Target { node, found, env })
 }
