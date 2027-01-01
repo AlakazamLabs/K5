@@ -1386,7 +1386,7 @@ fn cli_converge_steps(who: &Who, body: &[u8]) -> CliResponse {
                 "name": out.name,
                 "changed": out.changed,
                 "created": out.created,
-                "steps": out.steps,
+                "steps": steps_for(who, out.steps),
             });
             if let Some(step) = db_step {
                 v = crate::agent_access::hire_gate::with_db_step(v, step);
@@ -1426,6 +1426,19 @@ fn passport_authority(who: &Who) -> Result<ConvergeAuthority, HireError> {
     } else {
         Ok(ConvergeAuthority::unrestricted())
     }
+}
+
+/// A hire's steps as `who` reads them: a login below Admin isn't told where a
+/// repository lies that holds the hire folder.
+fn steps_for(who: &Who, steps: Vec<converge::StepReport>) -> Vec<converge::StepReport> {
+    match below_admin(who) {
+        true => steps.into_iter().map(crate::v1_hire::redact_repo_path).collect(),
+        false => steps,
+    }
+}
+
+fn below_admin(who: &Who) -> bool {
+    matches!(who, Who::Login { role, .. } if *role < Role::Admin)
 }
 
 /// The refusal an agent gets when its workspace's "Let this agent hire
@@ -1624,7 +1637,13 @@ fn cli_template_hire(
         Err(e) => return hire_error_response(&e),
     };
     match k2_core::hire::template::apply_with(&areq, caller, &auth) {
-        Ok(out) => {
+        Ok(mut out) => {
+            if below_admin(who) {
+                out.steps = steps_for(who, out.steps);
+                for row in &mut out.rows {
+                    row.reason = row.reason.take().map(crate::v1_hire::without_repo_path);
+                }
+            }
             if !out.dry_run && (out.changed || out.created) {
                 crate::v1_hire::emit_hire_watches();
             }

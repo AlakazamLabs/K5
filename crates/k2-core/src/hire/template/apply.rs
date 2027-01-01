@@ -894,7 +894,10 @@ pub fn apply_with(req: &ApplyRequest, caller: &HireCaller, auth: &ConvergeAuthor
     // run refused) the same way the real hire checks it.
     let path = match req.path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) if auth.create_only => converge::create_only_path(p)?,
-        Some(p) => converge::expand_hire_path(p)?,
+        Some(p) => {
+            converge::check_member_path(p, auth)?;
+            converge::expand_hire_path(p)?
+        }
         None => default_path(req, &tpl, auth)?,
     };
     // A registered workspace is named by its row's own spelling from here

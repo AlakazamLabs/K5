@@ -210,16 +210,20 @@ pub(crate) fn key_hire_door(p: &k2_core::api_keys::ApiPrincipal) -> KeyHireDoor 
 }
 
 /// A `git-init` skip that names the repository holding the hire folder,
-/// without the path (for an API key's answer).
-fn redact_repo_path(mut s: k2_core::hire::converge::StepReport) -> k2_core::hire::converge::StepReport {
+/// without the path (for the answer to an API key or a Member login).
+pub(crate) fn redact_repo_path(mut s: k2_core::hire::converge::StepReport) -> k2_core::hire::converge::StepReport {
     if s.step == k2_core::hire::git_init::STEP {
-        if let Some(r) = s.reason.as_deref() {
-            if r.starts_with("already inside a repo at ") || r.starts_with("a git repository holds ") {
-                s.reason = Some("already inside a repo".to_string());
-            }
-        }
+        s.reason = s.reason.map(without_repo_path);
     }
     s
+}
+
+/// Why git skipped a folder, without where the repository lies.
+pub(crate) fn without_repo_path(reason: String) -> String {
+    match reason.starts_with("already inside a repo at ") || reason.starts_with("a git repository holds ") {
+        true => "already inside a repo".to_string(),
+        false => reason,
+    }
 }
 
 /// `POST /v1/w` — create or converge a workspace on the shared hire core.

@@ -305,6 +305,27 @@ fn expand_tilde(raw: &str) -> Result<PathBuf, HireError> {
     Ok(expanded)
 }
 
+/// The folder a login below Admin names, before anything is said about it:
+/// inside the hire root, or one of its own agents'. Every other path gets one
+/// and the same answer, whatever is there, and never the path it stands for.
+/// Anyone else: nothing to check here.
+pub fn check_member_path(raw: &str, auth: &ConvergeAuthority) -> Result<(), HireError> {
+    let Some(member) = auth.member.as_ref().filter(|_| !raw.trim().is_empty()) else { return Ok(()) };
+    let inside = expand_tilde(raw).is_ok_and(|p| auth.new_workspace_root.as_deref().is_some_and(|root| super::root::is_under(&p, root)));
+    let its_own = || {
+        let row = expand_hire_path(raw).ok().and_then(|p| lookup_project_row(&p));
+        row.is_some_and(|(_, row)| (member.may_change)(&member.login, &row.id))
+    };
+    if inside || its_own() {
+        return Ok(());
+    }
+    Err(HireError::new(
+        403,
+        "outside_hire_root",
+        "a Member login hires only inside the hire root, or onto an agent it hired: leave the folder out to make one there, or ask an Owner or Admin",
+    ))
+}
+
 /// Expand `~`, require absolute, canonicalize an existing directory.
 pub fn expand_hire_path(raw: &str) -> Result<String, HireError> {
     let expanded = expand_tilde(raw)?;
@@ -729,6 +750,7 @@ pub fn converge(
     caller: &HireCaller,
     auth: &ConvergeAuthority,
 ) -> Result<ConvergeOutcome, HireError> {
+    check_member_path(&req.path, auth)?;
     let (mut path, existing) = if auth.create_only {
         (create_only_path(&req.path)?, None)
     } else {
