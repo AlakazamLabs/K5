@@ -608,7 +608,7 @@ fn sidecar_verbs_answer_as_the_shell_does() {
             1,
         ),
         // covers: sidecar rename
-        case(
+        shell(case(
             "rename: the roster, then the chat's rename",
             &["rename", "18", "Studio"],
             &[],
@@ -616,9 +616,9 @@ fn sidecar_verbs_answer_as_the_shell_does() {
             owner_and_port,
             0,
             2,
-        ),
+        )),
         // covers: sidecar rename --json
-        case(
+        shell(case(
             "rename --json",
             &["rename", "18", "Studio", "--json"],
             &[],
@@ -626,8 +626,8 @@ fn sidecar_verbs_answer_as_the_shell_does() {
             owner_and_port,
             0,
             2,
-        ),
-        case(
+        )),
+        shell(case(
             "rename, a number as the new name: nothing sent",
             &["rename", "18", "7"],
             &[],
@@ -635,7 +635,7 @@ fn sidecar_verbs_answer_as_the_shell_does() {
             owner_and_port,
             2,
             1,
-        ),
+        )),
         // covers: sidecar archive
         case(
             "archive one",

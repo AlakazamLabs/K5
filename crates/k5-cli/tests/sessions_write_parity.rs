@@ -482,16 +482,20 @@ fn sessions_new_and_stop_as_the_shell_does() {
         ),
         row("stop: no name", &["stop"], vec![], 2, 0),
         // covers: sessions rename
-        row(
-            "rename",
-            &["rename", "acme/18", "Studio"],
-            vec![
-                ok(r#"{"ok":true,"workspace":{"handle":"acme","path":"/srv/acme"},"sessions":[{"role":"chat","handle":"18","cli":"claude","conversationId":"c-18"}]}"#),
-                ok(r#"{"success":true,"address":"acme/studio","previousAddress":"acme/18"}"#),
-            ],
-            0,
-            2,
-        ),
+        // The shell's: both sides' requests are bash's.
+        Case {
+            compare: Compare::Shell,
+            ..row(
+                "rename",
+                &["rename", "acme/18", "Studio"],
+                vec![
+                    ok(r#"{"ok":true,"workspace":{"handle":"acme","path":"/srv/acme"},"sessions":[{"role":"chat","handle":"18","cli":"claude","conversationId":"c-18"}]}"#),
+                    ok(r#"{"success":true,"address":"acme/studio","previousAddress":"acme/18"}"#),
+                ],
+                0,
+                2,
+            )
+        },
         row(
             "stop: an unknown flag",
             &["stop", "a", "--all"],
