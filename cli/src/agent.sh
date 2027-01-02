@@ -3098,6 +3098,8 @@ if not d.get("dryRun"):
         print("%s removed — folder archived to %s (nothing was deleted)." % (label, dest))
     else:
         print("%s removed." % label)
+    if d.get("secretsLeftNote"):
+        print(d["secretsLeftNote"])
 PYEOF
 }
 

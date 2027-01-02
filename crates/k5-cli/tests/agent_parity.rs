@@ -743,6 +743,15 @@ fn remove() {
             2,
         ),
         case(
+            "removed, its secrets still in the vault",
+            &["remove", "qa"],
+            &[],
+            vec![ok(CONF), ok(r#"{"ok":true,"actions":[],"secretsLeft":"vault_not_open","secretsLeftNote":"Secrets shared with its compute jobs are still in the vault."}"#)],
+            owner_and_port,
+            0,
+            2,
+        ),
+        case(
             "the plan",
             &["remove", "qa", "--dry-run", "--force"],
             &[],

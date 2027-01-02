@@ -91,6 +91,8 @@ const PERMISSION_WHAT: Record<string, string> = {
   'permission-switch': 'changed a permission switch',
   // 0.46.20: an Allow on a `vault.grant-compute` card (the grant itself).
   'vault-grant-compute': 'sent a secret to an agent’s compute jobs, from its card',
+  // 0.47.9: the same from the owner's own terminal (`compute secrets add`).
+  'compute-secrets-add': 'sent a secret to a workspace’s compute jobs',
 }
 
 /** The outcome without a leading `ok`, split into words. */

@@ -15,6 +15,11 @@ cmd_compute() {
             _compute_git_access_usage
             return 0
         fi
+        # k2 compute secrets --help: its own page (0.47.9).
+        if [ "$sub" = "secrets" ] || [ "$sub" = "keys" ]; then
+            _compute_secrets_usage
+            return 0
+        fi
         _compute_usage
         return 0
     fi
@@ -56,6 +61,7 @@ cmd_compute() {
         allow-nodes) cmd_compute_allow_nodes "$@" ;;
         git-access) cmd_compute_git_access "$@" ;;
         cache) cmd_compute_cache "$@" ;;
+        secrets|keys) cmd_compute_secrets "$@" ;;
         queue)
             [ -n "${1:-}" ] && [ "${1#-}" = "$1" ] || { echo "usage: k2 compute queue <node> [--json]" >&2; exit 2; }
             _compute_call GET /cli/compute/queue "node=$(urlencode "$1")"

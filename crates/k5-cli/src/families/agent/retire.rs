@@ -345,6 +345,9 @@ fn retire_answer(d: &Value, as_json: bool, label: &str, path: &str) -> Result<Sh
             )),
             None => out.push_str(&format!("{label} removed.\n")),
         }
+        if let Some(note) = at(d, "secretsLeftNote").filter(|v| py::truthy(v)) {
+            out.push_str(&format!("{}\n", py::str_of(note)));
+        }
     }
     Ok(Shown::out(out))
 }

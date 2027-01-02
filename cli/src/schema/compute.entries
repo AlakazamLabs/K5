@@ -48,6 +48,52 @@
       ]
     },
     {
+      "name": "compute secrets",
+      "usage": "k2 compute secrets [list] [--node N] [--workspace WS] [--json]",
+      "description": "Which vault secrets a workspace's compute jobs get on which nodes: names and nodes, never a value. An agent sees its own workspace's. Alias: compute keys.",
+      "args": [],
+      "flags": [
+        {"name": "--node", "arg": "N", "description": "Only this node's."},
+        {"name": "--workspace", "arg": "WS", "description": "Which workspace (default: the folder's; an agent always gets its own)."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
+      "name": "compute secrets add",
+      "usage": "k2 compute secrets add NAME[,NAME…]@node[,node…] … [--why \"…\"] [--to <login>] [--workspace WS] [--json]",
+      "description": "Share several secrets with the workspace's jobs on several nodes, whole or not at all. An agent files one card that the owner allows once; the owner confirms the whole list once in a terminal outside K2.",
+      "args": [
+        {"name": "shares", "required": true, "description": "NAME[=VAR][,…]@node[,…]; repeat it for an uneven list. At most 8 secrets, 16 nodes, 32 shares."}
+      ],
+      "flags": [
+        {"name": "--why", "arg": "TEXT", "description": "An agent's: what the jobs need them for (one line, shown on the card)."},
+        {"name": "--to", "arg": "LOGIN", "description": "An agent's: ask this person (one who may allow it)."},
+        {"name": "--workspace", "arg": "WS", "description": "Which workspace (default: the folder's; an agent always its own)."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
+      "name": "compute secrets remove",
+      "usage": "k2 compute secrets remove NAME[,NAME…]@node[,node…] … [--workspace WS] [--json]",
+      "description": "Take shares back at once, all of the list or none. An agent: what its own jobs get, no card. Running jobs keep what they got.",
+      "args": [
+        {"name": "shares", "required": true, "description": "NAME[,…]@node[,…], as for add."}
+      ],
+      "flags": [
+        {"name": "--workspace", "arg": "WS", "description": "Which workspace (default: the folder's; an agent always its own)."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
+      "name": "compute secrets change",
+      "usage": "k2 compute secrets change NAME [k2 vault rotate's flags]",
+      "description": "A new value for a secret (k2 vault rotate): every node it is shared with has it from the next job on.",
+      "args": [
+        {"name": "name", "required": true, "description": "The secret."}
+      ],
+      "flags": []
+    },
+    {
       "name": "compute git-access",
       "usage": "k2 compute git-access [--workspace WS] [--json] | setup … | grant … | revoke …",
       "description": "Let this workspace's jobs read private GitHub repos with short-lived read-only tokens. Bare: the workspace's grants and this server's GitHub credential (its kind and App id; never a key or token).",

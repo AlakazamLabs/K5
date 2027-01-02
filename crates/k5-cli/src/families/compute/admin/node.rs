@@ -604,7 +604,18 @@ fn remove(cx: &mut Cx, body: &[u8]) -> Result<(), Raise> {
         cx.at(1, p::idx(&v, "node"))?,
         cx.at(1, p::idx(&v, "jobsCancelled"))?,
     ];
-    print(cx, 1, "removed %s (%d jobs cancelled)", &args)
+    print(cx, 1, "removed %s (%d jobs cancelled)", &args)?;
+    left_note(cx, &v)
+}
+
+/// Secrets shared with its jobs that are still in the vault: the server's
+/// own sentence.
+fn left_note(cx: &mut Cx, v: &Value) -> Result<(), Raise> {
+    let note = cx.at(1, p::get(v, "secretsLeftNote"))?;
+    if p::truthy(&note) {
+        print(cx, 1, "%s", &[note])?;
+    }
+    Ok(())
 }
 
 fn retire(cx: &mut Cx, body: &[u8]) -> Result<(), Raise> {
@@ -622,7 +633,8 @@ fn retire(cx: &mut Cx, body: &[u8]) -> Result<(), Raise> {
             ),
         )?)
     };
-    print(cx, 1, "%s: %s", &[node, what])
+    print(cx, 1, "%s: %s", &[node, what])?;
+    left_note(cx, &v)
 }
 
 fn pause(cx: &mut Cx, body: &[u8]) -> Result<(), Raise> {

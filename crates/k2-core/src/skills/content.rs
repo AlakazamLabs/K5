@@ -1505,11 +1505,15 @@ Add `as=fetch`, `as=file` or `as=env` to ask for one way to get it; without it y
 
 ## A secret for your compute jobs
 
-A job that takes a secret (`"#, cli_name!(), r#" compute run --secret NAME`) gets it on a node only with a grant for your workspace's jobs on that node. Without one, the run is refused (`secret_not_granted`, exit 3) and ends with the line to ask with:
+A job that takes a secret (`"#, cli_name!(), r#" compute run --secret NAME`) gets it on a node only with a grant for your workspace's jobs on that node. Ask for everything a job needs at once, several secrets on several nodes, on one card:
+
+    "#, cli_name!(), r#" compute secrets add API_ID,API_PW@n1,n2 DEPLOY_KEY@n1 --why "<what you need it for>"
+
+Without a grant, the run is refused (`secret_not_granted`, exit 3) and ends with the line to ask with:
 
     "#, cli_name!(), r#" permission request vault.grant-compute node=<node> secret=NAME --why "<what you need it for>"
 
-(`envName=<VAR>` too when the job asked for another variable name.) Run it as printed: one card per secret. The owner sees the secret, its description, the node and the variable (never the value), and allows it at the desktop, because the value leaves this computer: Allow makes the same grant as `"#, cli_name!(), r#" vault grant NAME --to compute:<you>/<node> --as env`. Only your own jobs, only on a node you may use (granted to you and on your compute node list; ask for the node first otherwise). When the `[permission:]` turn says approved, run your job again. Denied: nothing changed.
+(`envName=<VAR>` too when the job asked for another variable name; `shares=A@<node>,B@<node>` instead when several are missing.) Run it as printed. The owner sees every secret, where it is kept and the nodes (never a value), and allows the whole card once, on any device: the values leave this computer when such a job starts. Only your own jobs, only on nodes you may use (granted to you and on your compute node list; ask for the node first otherwise). When the `[permission:]` turn says approved, run your job again. Denied: nothing changed. `"#, cli_name!(), r#" compute secrets` lists what your jobs get where, `remove` takes a share back at once with no card, and `change NAME` gives a new value to every node it is shared with.
 
 ## Another workspace's database
 

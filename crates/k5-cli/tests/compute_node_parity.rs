@@ -180,6 +180,18 @@ fn compute_node_one_post_verbs() {
             1,
         )),
         words("remove with no name", &["node", "remove"], 2),
+        one(
+            "removed, its secrets still in the vault",
+            &["node", "remove", "mini"],
+            r#"{"node":"mini","jobsCancelled":0,"secretsLeft":"vault_not_open","secretsLeftNote":"Secrets shared with its compute jobs are still in the vault."}"#,
+            0,
+        ),
+        one(
+            "retired, its secrets still in the vault",
+            &["node", "retire", "mini"],
+            r#"{"node":"mini","state":"revoked","secretsLeft":"vault_not_open","secretsLeftNote":"Secrets shared with its compute jobs are still in the vault."}"#,
+            0,
+        ),
         // 0.46.20: an agent's remove is refused with its own card to ask with.
         remove_card(),
         // covers: compute node retire

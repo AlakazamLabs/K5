@@ -663,6 +663,15 @@ describe('projects store — Plan B host-aware migration', () => {
     expect(emitMock).toHaveBeenCalledWith('sync:projects')
   })
 
+  it('removeProject says what the server says is still in the vault', async () => {
+    daemonCliPost.mockResolvedValue({ success: true, secretsLeft: 'vault_not_open', secretsLeftNote: 'Secrets are still in the vault.' })
+    daemonCliGet.mockResolvedValue([])
+
+    await useProjectsStore.getState().removeProject('p1')
+
+    expect(addToast).toHaveBeenCalledWith('Secrets are still in the vault.', 'info', 30000)
+  })
+
 
 
   it('setManuallyActive POSTs projects/pin (canonical-active) and emits sync:projects', async () => {

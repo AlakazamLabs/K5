@@ -151,6 +151,10 @@ describe('vault-grant-compute', () => {
     expect(auditWhat(e)).toBe('sent a secret to an agent’s compute jobs, from its card')
     expect(actionWords('vault.grant-compute')).toBe('give its compute jobs a secret')
   })
+
+  it('a secret shared from the terminal reads as a sentence', () => {
+    expect(auditWhat(ev('compute-secrets-add', 'ok API_ID'))).toBe('sent a secret to a workspace’s compute jobs')
+  })
 })
 
 describe('federation-peer-*', () => {

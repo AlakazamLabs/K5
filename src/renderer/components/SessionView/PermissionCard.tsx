@@ -215,7 +215,7 @@ function ItemFacts({
           </div>
         ))}
       {consequences && (
-        <div data-testid="permission-consequences" style={{ color: TEXT2 }}>
+        <div data-testid="permission-consequences" className="whitespace-pre-line" style={{ color: TEXT2 }}>
           {consequences}
         </div>
       )}

@@ -50,10 +50,11 @@ pub const OWNER: Owner = Owner::Native;
 pub const VERBS: &[Verb] = &[];
 
 /// The arms of `cmd_compute` the shell CLI still answers: `shared` and
-/// `share` (share by offering, 0.46.20), and `join-link`/`join-links`
-/// (compute join links, 0.47.2). [`run`] hands them to the shell, never to
+/// `share` (share by offering, 0.46.20), `join-link`/`join-links` (compute
+/// join links, 0.47.2), and `secrets`/`keys` (which secrets jobs get where,
+/// 0.47.9). [`run`] hands them to the shell, never to
 /// the `*)` arm's usage line.
-pub const SHELL: &[&str] = &["shared", "share", "join-link", "join-links"];
+pub const SHELL: &[&str] = &["shared", "share", "join-link", "join-links", "secrets", "keys"];
 
 /// Whether this family's code answers `verb` (a second word), or hands its
 /// arm to the shell ([`SHELL`]).

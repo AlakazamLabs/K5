@@ -571,7 +571,7 @@ print("%s\tcard %s on %s'"'"'s Thread%s (%s)" % (p.get("request", ""), p.get("re
 # confirm::removed.
 _vault_confirm_removed() {
     case "$1" in
-        vault-move|box-move-export|agent-access-on|approver-key-enrol|llm-auto-next|owner-login|isolation-layout|kernel-checks|cross-brand-clients-on|vault-password-set|rollback|backup-export|backup-export-initial|source-secret|source-batch|app-approve|app-push-keys|app-push-on|app-pairing-apps|chat-key|app-process-exception|app-handover|app-email-on|app-email-any|app-recording|app-recording-owner|recording-space|recording-lock|recording-policy|sew-recording-enable|chat-governance|chat-owner-handoff|chat-owner-sessions-end|chat-approve|chat-approve-batch|chat-behalf-approve|email-sender|email-system-sender|email-relay|email-test|email-resume|agent-email-on|clone-approve|garden-guests) return 0 ;;
+        vault-move|box-move-export|agent-access-on|llm-auto-next|owner-login|isolation-layout|kernel-checks|cross-brand-clients-on|vault-password-set|rollback|backup-export|backup-export-initial|source-secret|source-batch|app-approve|app-push-keys|app-push-on|app-pairing-apps|chat-key|app-process-exception|app-handover|app-email-on|app-email-any|app-recording|app-recording-owner|recording-space|recording-lock|recording-policy|sew-recording-enable|chat-governance|chat-owner-handoff|chat-owner-sessions-end|chat-approve|chat-approve-batch|chat-behalf-approve|email-sender|email-system-sender|email-relay|email-test|email-resume|agent-email-on|clone-approve|garden-guests) return 0 ;;
         node-admin) case "$2" in take-owner:*) return 1 ;; *) return 0 ;; esac ;;
         compute-trust) case "$2" in share-accept:*|seat-*) return 1 ;; *) return 0 ;; esac ;;
     esac

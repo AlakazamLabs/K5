@@ -5,5 +5,7 @@ backup key, --holder backup) come on stdin or are asked for. --dry-run
 checks first; --replace overwrites a vault that already has secrets.
 Run it while the server is quiet: what somebody else saves in the vault
 during the restore stays in the folder replaced-<time>.
+Secrets the backup shares with compute machines are shared again, also any
+you took away since; it says so (k2 compute secrets lists them).
 
 Example: k2 vault restore --from /Volumes/backup/k2 --dry-run

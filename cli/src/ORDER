@@ -59,6 +59,7 @@ compute-run.sh
 compute-jobs.sh
 compute-node.sh
 compute-access.sh
+compute-secrets.sh
 compute-local-trust.sh
 compute-command.sh
 compute-provenance.sh

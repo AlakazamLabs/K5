@@ -97,7 +97,8 @@ if done: print("%s: %s" % (verb, ", ".join(done)))
 for s in v.get("skipped") or []: print("skipped %s: %s" % (s["node"], s["why"]))
 if not done and not (v.get("skipped") or []): print("no machine is waiting")
 if v.get("autoGranted"): print("granted to: %s" % ", ".join(v["autoGranted"]))
-if v.get("revokedLinks"): print("links turned off: %s" % ", ".join(v["revokedLinks"]))'
+if v.get("revokedLinks"): print("links turned off: %s" % ", ".join(v["revokedLinks"]))
+if v.get("secretsLeftNote"): print(v["secretsLeftNote"])'
             ;;
         remove|rm)
             # The owner's alone: the daemon refuses an agent, a managing one
@@ -108,13 +109,13 @@ if v.get("revokedLinks"): print("links turned off: %s" % ", ".join(v["revokedLin
             [ $# -ge 1 ] || { echo "usage: k2 compute node remove <name>" >&2; exit 2; }
             body="$(_compute_json K2_CJ_node="$1")"
             _compute_call POST /cli/compute/nodes/remove "$body" tcp
-            printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; v=json.load(sys.stdin); print("removed %s (%d jobs cancelled)" % (v["node"], v["jobsCancelled"]))'
+            printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; v=json.load(sys.stdin); print("removed %s (%d jobs cancelled)" % (v["node"], v["jobsCancelled"])); v.get("secretsLeftNote") and print(v["secretsLeftNote"])'
             ;;
         retire)
             [ $# -ge 1 ] || { echo "usage: k2 compute node retire <name>" >&2; exit 2; }
             body="$(_compute_json K2_CJ_node="$1")"
             _compute_call POST /cli/compute/nodes/retire "$body" tcp
-            printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; v=json.load(sys.stdin); print("%s: %s" % (v["node"], "removed" if v["state"] == "revoked" else "draining; removed once its %d running job(s) end" % v.get("running", 0)))'
+            printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; v=json.load(sys.stdin); print("%s: %s" % (v["node"], "removed" if v["state"] == "revoked" else "draining; removed once its %d running job(s) end" % v.get("running", 0))); v.get("secretsLeftNote") and print(v["secretsLeftNote"])'
             ;;
         rename)
             [ $# -ge 2 ] || { echo "usage: k2 compute node rename <old> <new>" >&2; exit 2; }
@@ -1264,7 +1265,8 @@ for s in shared:
             _compute_call POST /cli/compute/shared/leave "$(_compute_json K2_CJ_node="$1")" tcp
             printf '%s' "$_CP_BODY" | python3 -c 'import json,sys
 v=json.load(sys.stdin)
-print("left %s%s" % (v["node"], "" if v.get("ownerTold") else " (its owner is told when it answers)"))'
+print("left %s%s" % (v["node"], "" if v.get("ownerTold") else " (its owner is told when it answers)"))
+if v.get("secretsLeftNote"): print(v["secretsLeftNote"])'
             ;;
         *) echo "usage: k2 compute shared [list|accept|decline|leave …] (k2 study compute-shared)" >&2; exit 2 ;;
     esac

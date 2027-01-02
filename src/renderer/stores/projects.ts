@@ -774,7 +774,7 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       // cross-window-synced surface; the projects refresh below covers it).
       daemonCliPost(primaryScope(), 'workspace-layouts/delete', { projectId: id, workspaceId: null }).catch((e) => console.warn('[projects] workspace-layouts/delete failed:', e))
 
-      await daemonCliPost(primaryScope(), 'projects/delete', { id })
+      const gone = await daemonCliPost<{ secretsLeftNote?: string } | null>(primaryScope(), 'projects/delete', { id })
       removed = true
       emitProjectsChanged()
       // The next login's tabs, list and choice are theirs.
@@ -811,6 +811,8 @@ export const useProjectsStore = create<ProjectsState>((set, get) => ({
       }
 
       useToastStore.getState().addToast('Workspace removed', 'info')
+      // Secrets its compute jobs had are still in the vault: what to do.
+      if (gone?.secretsLeftNote) useToastStore.getState().addToast(gone.secretsLeftNote, 'info', 30000)
     } catch (err) {
       console.error('[projects] removeProject failed:', err)
       // 0.46.7: a refused removal goes to the caller (the Remove Workspace

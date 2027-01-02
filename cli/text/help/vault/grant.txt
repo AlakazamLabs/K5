@@ -9,7 +9,8 @@ delivery; a new one replaces the old).
                      service:<label> (a k2 publish service);
                      job:<name> (a k2 job; its runs get only these);
                      compute:<ws>/<node> (that workspace's compute jobs on
-                     that node: k2 compute run --secret NAME), or
+                     that node: k2 compute run --secret NAME; several at
+                     once: k2 compute secrets add), or
                      compute:<ws>/* (every node this server owns), or
                      compute:<ws>/lane:<owner>/<lane> (every node of your
                      seat on that owner's lane, while a person here consents

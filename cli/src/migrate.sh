@@ -113,12 +113,16 @@ elif kind == "import":
     print("tunnel token: " + str(v.get("tunnelToken")))
     creds(v)
     print("replaced:     " + str(v.get("replaced")))
+    if v.get("computeShares"):
+        print("shares:       " + v["computeShares"])
     for line in v.get("next") or []:
         print("next:         " + line)
 elif kind == "undo":
     vv = v.get("vault") or {}
     print("undone:       the import of %s; the replaced vault is back (%s)" % (v.get("undone"), "open" if vv.get("open") else "closed: " + str(vv.get("error"))))
     print(v.get("note") or "")
+    if v.get("computeShares"):
+        print("shares:       " + v["computeShares"])
 elif kind == "status":
     vv = v.get("vault") or {}
     if vv.get("open"):
@@ -1323,6 +1327,8 @@ if v.get("dryRun"):
 else:
     print("restored vault %s (%d secret(s)). The previous vault file is kept at %s" % (v["vaultId"], v["secrets"], v["previous"]))
     print("What somebody else saved in the vault during the restore is in that folder only.")
+if v.get("computeShares"):
+    print(v["computeShares"])
 if v.get("leftOut"):
     print(v["leftOut"])'
             ;;

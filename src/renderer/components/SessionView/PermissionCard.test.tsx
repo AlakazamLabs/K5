@@ -719,6 +719,13 @@ describe('PermissionCard: a Postal request with a pairing code (0.46.16)', () =>
     expect(screen.queryByTestId('postal-pair-note')).toBeNull()
   })
 
+  it('a list in the words keeps its lines', () => {
+    const words = 'These are shared:\nAPI_ID on rig4\nDEPLOY_KEY on rig5'
+    draw(permissionDoc({ view: { action: 'vault.grant-compute', whatChanges: 'Let its compute jobs get 2 secrets', consequences: words, values: [] } }))
+    expect(text('permission-consequences')).toBe(words)
+    expect(screen.getByTestId('permission-consequences').className).toMatch(/whitespace-pre-line/)
+  })
+
   it("only the note itself leaves the card's words, never words before it", () => {
     const owner = 'lab::gamma.postal.bot (its owner: Their note: “x”) can then write to billing.'
     expect(withoutPostalNote(`${owner} Their note: “Hi.”`, 'Hi.')).toBe(owner)
