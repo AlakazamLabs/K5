@@ -34,7 +34,7 @@ fn remove_as(who: &Who, body: &[u8], asked_by: Option<&str>) -> R<serde_json::Va
     need_owner(who)?;
     let v = json_body(body)?;
     let n = node_or_404(s(&v, "node"))?;
-    let ended = remove_now(&who.label(), &n)?;
+    let (ended, left) = remove_now(&who.label(), &n)?;
     if let Some(a) = asked_by {
         {
             let db = k2_core::db::shared();
@@ -58,5 +58,7 @@ fn remove_as(who: &Who, body: &[u8], asked_by: Option<&str>) -> R<serde_json::Va
             "cli",
         ));
     }
-    Ok(serde_json::json!({"ok": true, "node": n.name, "state": "revoked", "jobsCancelled": ended}))
+    let mut out = serde_json::json!({"ok": true, "node": n.name, "state": "revoked", "jobsCancelled": ended});
+    crate::compute_node_taken::say_left(&mut out, &left);
+    Ok(out)
 }

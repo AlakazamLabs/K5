@@ -717,6 +717,7 @@ fn run_step(env: &dyn MoveEnv, home: &Path, step: &str, c: &VaultCaller, b: &Bod
                 "systemdCreds": v.systemd_cred_placements().unwrap_or_default().iter().map(|(n, u)| json!({ "secret": n, "unit": u })).collect::<Vec<_>>(),
                 "replaced": crate::vault::vault_dir(home).join(&rec.aside),
                 "moveKey": key_json(&kf),
+                "computeShares": crate::compute_node_taken::came_back(&v),
                 "next": [
                     concat!("Check: ", cli_name!(), " vault status (open, rollback: false, the key home and secret count above)."),
                     concat!("Re-place each systemd credential listed: ", cli_name!(), " vault systemd-cred NAME --replace."),
@@ -734,6 +735,7 @@ fn run_step(env: &dyn MoveEnv, home: &Path, step: &str, c: &VaultCaller, b: &Bod
                 "restoredFrom": rec.aside,
                 "vault": match env.vault() { Ok(v) => json!({ "open": true, "vaultId": v.vault_id() }), Err(e) => json!({ "open": false, "error": e.code }) },
                 "note": "The imported vault is kept in an undone-<time> folder beside vault.db.",
+                "computeShares": env.vault().ok().and_then(|v| crate::compute_node_taken::came_back(&v)),
             })))
         }
     }

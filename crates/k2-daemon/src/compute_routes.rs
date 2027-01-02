@@ -552,7 +552,7 @@ pub fn handle_from(path: &str, who: Who, body: &[u8], params: &HashMap<String, S
         // Hard delete: the owner's, switch or not.
         "/cli/compute/nodes/remove" => crate::compute_node_remove::node_remove(&who, body),
         "/cli/compute/nodes/retire" => node_retire(&who, body, mgr),
-        "/cli/compute/nodes/rename" => node_rename(&who, body, mgr),
+        "/cli/compute/nodes/rename" => crate::compute_node_taken::node_rename(&who, body, mgr),
         "/cli/compute/nodes/pause" => crate::compute_node_flags::node_pause(&who, body, mgr),
         "/cli/compute/nodes/pinned-only" => crate::compute_node_flags::node_pinned_only(&who, body),
         // This server's own node labels (0.46.18): read; add/remove.
@@ -562,7 +562,7 @@ pub fn handle_from(path: &str, who: Who, body: &[u8], params: &HashMap<String, S
         p if crate::compute_pkg::is_route(p) => crate::compute_pkg::handle(p, &who, body, params),
         "/cli/compute/grants" => grants_list(&who, params, mgr),
         "/cli/compute/grants/set" => grant_set(&who, body, mgr),
-        "/cli/compute/grants/revoke" => grant_revoke(&who, body, mgr),
+        "/cli/compute/grants/revoke" => crate::compute_node_taken::grant_revoke(&who, body, mgr),
         "/cli/compute/agents" => agents_list(&who),
         "/cli/compute/agents/set" => agents_set(&who, body),
         // A workspace's node list (0.46.8): read; set or clear (a person,
@@ -646,7 +646,7 @@ fn enroll_code(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::V
     {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        if store::live_node_by_name(&conn, name).is_some() {
+        if !store::name_free(&conn, name) {
             return Err(no("name_taken", 409, format!("a node named '{name}' exists; remove it first or pick another name")));
         }
     }
@@ -687,7 +687,7 @@ fn enroll_code(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::V
     }))
 }
 
-fn node_confirm(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::Value> {
+pub(crate) fn node_confirm(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::Value> {
     owner_or_manager(who, mgr)?;
     let v = json_body(body)?;
     let n = node_or_404(s(&v, "node"))?;
@@ -709,20 +709,22 @@ fn node_confirm(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::
             concat!("the code doesn't match what this server computed. Don't confirm: remove the node and enroll again (", cli_name!(), " compute node remove <name>)"),
         ));
     }
-    let (auto_granted, joined_lists) = {
+    let (auto_granted, joined_lists, not_yet) = {
+        let _lock = crate::compute_node_taken::hold();
+        let not_yet = crate::compute_node_taken::not_yet(&n.id);
         let db = k2_core::db::shared();
         let conn = db.lock();
         store::confirm_node(&conn, &n.id, &who.label(), compute::now()).map_err(|e| no("not_pending", 409, e))?;
         store::record_event(&conn, &who.label(), "confirm", Some(&n.id), None, None, serde_json::json!({"name": n.name}));
         // Every agent with compute on gets the new machine (the Agent
         // tab's "Allow compute nodes").
-        let granted = compute::access::grant_new_node(&conn, &n.id, &who.label(), compute::now()).map_err(|e| no("internal", 500, e))?;
+        let granted = compute::access::grant_new_node(&conn, &n.id, &not_yet, &who.label(), compute::now()).map_err(|e| no("internal", 500, e))?;
         for ws in &granted {
             store::record_event(&conn, &who.label(), "grant", Some(&n.id), Some(ws), None, serde_json::json!({"auto": true}));
         }
         // 0.46.18: and joins every node list that follows new nodes.
         let joined = crate::compute_allow::follow_new_node(&conn, &n.id, &who.label());
-        (granted, joined)
+        (granted, joined, not_yet)
     };
     k2_core::agent_hooks::emit(k2_core::agent_hooks::HookEvent::SyncSettings, serde_json::json!({"compute": "node_confirmed"}));
     if let Some(m) = mgr {
@@ -735,13 +737,18 @@ fn node_confirm(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::
     } else {
         format!("granted to every workspace with compute on ({}); {CLI_NAME} compute grant {} --workspace <ws> for others", handles.join(", "), n.name)
     };
-    Ok(serde_json::json!({"ok": true, "node": n.name, "state": "active", "autoGranted": handles, "joinedLists": joined_lists, "next": next}))
+    let mut out = serde_json::json!({"ok": true, "node": n.name, "state": "active", "autoGranted": handles, "joinedLists": joined_lists, "next": next});
+    crate::compute_node_taken::say_not_yet(&mut out, &not_yet);
+    Ok(out)
 }
 
 /// Revoke a node now: cancel its queued and running jobs, tell it, forget
-/// it in the retiring set. Returns how many jobs were cancelled.
-pub(crate) fn remove_now(by: &str, n: &store::NodeRow) -> R<usize> {
-    let ended = {
+/// it in the retiring set, and take back the secrets shared with jobs on
+/// it. Returns how many jobs were cancelled, and what of the secrets is
+/// still there.
+pub(crate) fn remove_now(by: &str, n: &store::NodeRow) -> R<(usize, crate::compute_node_taken::Left)> {
+    use crate::compute_node_taken::{take, Mark};
+    let (ended, shares) = take(&Mark::node(n, by), || -> R<Vec<String>> {
         let db = k2_core::db::shared();
         let conn = db.lock();
         store::revoke_node(&conn, &n.id, by, compute::now()).map_err(|e| no("not_found", 404, e))?;
@@ -751,21 +758,21 @@ pub(crate) fn remove_now(by: &str, n: &store::NodeRow) -> R<usize> {
             ended.push(j.id);
         }
         store::record_event(&conn, by, "remove", Some(&n.id), None, None, serde_json::json!({"name": n.name, "jobsCancelled": ended.len()}));
-        ended
-    };
+        Ok(ended)
+    })?;
     let _ = compute::access::unmark_retiring_at(&compute::access::retiring_path(), &n.id);
     compute_ws::revoke(&n.id);
     for id in &ended {
         compute_ws::finalize(id);
     }
     compute_ws::notify_change();
-    Ok(ended.len())
+    Ok((ended.len(), crate::compute_node_taken::still_there(shares)))
 }
 
 /// "Use compute from this machine" OFF (Settings → Cores → Compute): queued jobs
 /// are cancelled, running ones finish (the node drains meanwhile), then
 /// the node is removed. Idle → removed now. Owner only, like remove.
-fn node_retire(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::Value> {
+pub(crate) fn node_retire(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::Value> {
     owner_or_manager(who, mgr)?;
     let v = json_body(body)?;
     let n = node_or_404(s(&v, "node"))?;
@@ -784,11 +791,13 @@ fn node_retire(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::V
         compute_ws::finalize(id);
     }
     if running == 0 {
-        let more = remove_now(&who.label(), &n)?;
+        let (more, left) = remove_now(&who.label(), &n)?;
         if let Some(m) = mgr {
             crate::compute_manage::audit(m, "node-retire", &n.name, &[("state", "revoked")]);
         }
-        return Ok(serde_json::json!({"ok": true, "node": n.name, "state": "revoked", "jobsCancelled": cancelled.len() + more}));
+        let mut out = serde_json::json!({"ok": true, "node": n.name, "state": "revoked", "jobsCancelled": cancelled.len() + more});
+        crate::compute_node_taken::say_left(&mut out, &left);
+        return Ok(out);
     }
     {
         let db = k2_core::db::shared();
@@ -835,28 +844,6 @@ pub fn sweep_retiring() {
             }
         }
     }
-}
-
-fn node_rename(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::Value> {
-    admin_or_manager(who, mgr)?;
-    let v = json_body(body)?;
-    let n = node_or_404(s(&v, "node"))?;
-    let name = s(&v, "name").ok_or_else(|| no(codes::BAD_REQUEST, 400, "pass the new name"))?;
-    if !compute::enroll::valid_name(name) {
-        return Err(no(codes::BAD_REQUEST, 400, "node names are 1–32 of a-z, 0-9 and '-'"));
-    }
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    if store::live_node_by_name(&conn, name).is_some_and(|o| o.id != n.id) {
-        return Err(no("name_taken", 409, format!("'{name}' is taken")));
-    }
-    store::rename_node(&conn, &n.id, name).map_err(|e| no("internal", 500, e))?;
-    store::record_event(&conn, &who.label(), "rename", Some(&n.id), None, None, serde_json::json!({"from": n.name, "to": name}));
-    drop(conn);
-    if let Some(m) = mgr {
-        crate::compute_manage::audit(m, "node-rename", &n.name, &[("to", name)]);
-    }
-    Ok(serde_json::json!({"ok": true, "node": name}))
 }
 
 /// A route a node may dial: https/wss anywhere; http/ws only to a
@@ -963,7 +950,7 @@ fn grants_json(params: &HashMap<String, String>, ws: Option<String>) -> R<serde_
     Ok(serde_json::json!({ "grants": rows }))
 }
 
-fn grant_set(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::Value> {
+pub(crate) fn grant_set(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::Value> {
     admin_or_manager(who, mgr)?;
     let v = json_body(body)?;
     let n = node_or_404(s(&v, "node"))?;
@@ -1025,6 +1012,8 @@ fn grant_set(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::Val
         allow_userns, allow_no_addr_filter,
     };
     let (g, before) = {
+        let _lock = crate::compute_node_taken::hold();
+        crate::compute_node_taken::before_grant(&ws.id, Some(&n.id))?;
         let db = k2_core::db::shared();
         let conn = db.lock();
         let before = store::grant(&conn, &n.id, &ws.id);
@@ -1064,23 +1053,6 @@ fn n_pos(v: &serde_json::Value, k: &str, lo: i64, hi: i64) -> R<Option<i64>> {
             _ => Err(no(codes::BAD_REQUEST, 400, format!("{k} must be a number from {lo} to {hi}"))),
         },
     }
-}
-
-fn grant_revoke(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serde_json::Value> {
-    admin_or_manager(who, mgr)?;
-    let v = json_body(body)?;
-    let n = node_or_404(s(&v, "node"))?;
-    let ws = grant_target_ws(who, s(&v, "workspace"), mgr)?;
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    let removed = store::revoke_grant(&conn, &n.id, &ws.id).map_err(|e| no("internal", 500, e))?;
-    store::record_event(&conn, &who.label(), "grant_revoke", Some(&n.id), Some(&ws.id), None, serde_json::json!({"removed": removed}));
-    drop(conn);
-    if let Some(m) = mgr {
-        crate::compute_manage::audit(m, "revoke", &n.name, &[("for", &ws.handle)]);
-    }
-    Ok(serde_json::json!({"ok": true, "removed": removed, "node": n.name, "workspace": ws.handle,
-        "note": "queued and running jobs keep going; new runs are refused"}))
 }
 
 // ── agents (the Agent tab's "Allow compute nodes") ───────────────────
@@ -1142,33 +1114,42 @@ fn agents_list(who: &Who) -> R<serde_json::Value> {
 /// older `/cli/compute/agents/set`. On: the workspace switch plus a grant
 /// on every active node (default limits, or the ones sent); nodes added
 /// later are granted on confirm ([`compute::access::grant_new_node`]).
-/// Off: switch off and every grant of the workspace removed. The caller
-/// has already checked owner/admin.
+/// Off: switch off, every grant of the workspace removed and every secret
+/// shared with its jobs taken back (`compute_node_taken`). The caller has
+/// already checked owner/admin.
 pub(crate) fn set_agent_compute(
     ws_id: &str,
     ws_handle: &str,
     on: bool,
     limits: &store::GrantLimits,
     by: &str,
-) -> Result<serde_json::Value, String> {
+) -> R<serde_json::Value> {
+    use crate::compute_node_taken as taken;
     let now = compute::now();
-    let out = {
+    let out = if on {
+        let _lock = taken::hold();
+        taken::before_grant(ws_id, None)?;
         let db = k2_core::db::shared();
         let conn = db.lock();
-        if on {
-            let out = compute::access::enable_workspace(&conn, ws_id, limits, by, now)?;
-            let name_of = |id: &String| store::node_by_id(&conn, id).map(|n| n.name).unwrap_or_else(|| id.clone());
-            let granted: Vec<String> = out.granted.iter().map(name_of).collect();
-            let kept: Vec<String> = out.kept.iter().map(name_of).collect();
-            store::record_event(&conn, by, "agent_compute_on", None, Some(ws_id), None, serde_json::json!({"granted": granted, "kept": kept}));
-            serde_json::json!({"ok": true, "workspace": ws_handle, "toggle": "compute", "agentsCanUseCompute": true, "granted": granted, "kept": kept,
-                "note": "agents in this workspace can use every machine switched on here, and ones you add later"})
-        } else {
-            let removed = compute::access::disable_workspace(&conn, ws_id)?;
+        let out = compute::access::enable_workspace(&conn, ws_id, limits, by, now).map_err(|e| no("internal", 500, e))?;
+        let name_of = |id: &String| store::node_by_id(&conn, id).map(|n| n.name).unwrap_or_else(|| id.clone());
+        let granted: Vec<String> = out.granted.iter().map(name_of).collect();
+        let kept: Vec<String> = out.kept.iter().map(name_of).collect();
+        store::record_event(&conn, by, "agent_compute_on", None, Some(ws_id), None, serde_json::json!({"granted": granted, "kept": kept}));
+        serde_json::json!({"ok": true, "workspace": ws_handle, "toggle": "compute", "agentsCanUseCompute": true, "granted": granted, "kept": kept,
+            "note": "agents in this workspace can use every machine switched on here, and ones you add later"})
+    } else {
+        let (removed, shares) = taken::take(&taken::Mark::workspace(ws_id, by), || -> R<usize> {
+            let db = k2_core::db::shared();
+            let conn = db.lock();
+            let removed = compute::access::disable_workspace(&conn, ws_id).map_err(|e| no("internal", 500, e))?;
             store::record_event(&conn, by, "agent_compute_off", None, Some(ws_id), None, serde_json::json!({"grantsRemoved": removed}));
-            serde_json::json!({"ok": true, "workspace": ws_handle, "toggle": "compute", "agentsCanUseCompute": false, "grantsRemoved": removed,
-                "note": "queued and running jobs keep going; new runs are refused"})
-        }
+            Ok(removed)
+        })?;
+        let mut out = serde_json::json!({"ok": true, "workspace": ws_handle, "toggle": "compute", "agentsCanUseCompute": false, "grantsRemoved": removed,
+            "note": "queued and running jobs keep going; new runs are refused"});
+        taken::say(&mut out, shares);
+        out
     };
     // Projects carry the switch (Agent tab); Settings → Cores → Compute shows grants.
     k2_core::agent_hooks::emit(k2_core::agent_hooks::HookEvent::SyncProjects, serde_json::Value::Null);
@@ -1196,7 +1177,7 @@ pub(crate) fn agents_set(who: &Who, body: &[u8]) -> R<serde_json::Value> {
         allow_gpu: None,
         allow_userns: None, allow_no_addr_filter: None,
     };
-    set_agent_compute(&ws.id, &ws.handle, on, &limits, &who.label()).map_err(|e| no("internal", 500, e))
+    set_agent_compute(&ws.id, &ws.handle, on, &limits, &who.label())
 }
 
 // ── run ──────────────────────────────────────────────────────────────

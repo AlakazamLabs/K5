@@ -535,18 +535,25 @@ pub fn handle_agent_retire_as(body: &[u8], owner: bool) -> CliResponse {
 
     // 3. Deregister (projects + workspaces rows; FK cascade cleans the
     //    dependent tables listed in the module docs).
-    let deregistered = if owner {
+    let deregister = || if owner {
         k2_core::workspace::lifecycle::remove_workspace_db_only_owner(&path)
     } else {
         k2_core::workspace::lifecycle::remove_workspace_db_only(&path)
     };
-    match deregistered {
-        Ok(_) => actions[2]["status"] = serde_json::json!("done"),
+    let deregistered = match project_id.as_deref() {
+        Some(id) => crate::compute_node_taken::delete_workspace(id, if owner { "owner" } else { "admin" }, deregister),
+        None => deregister().map(|v| (v, None)),
+    };
+    let left = match deregistered {
+        Ok((_, left)) => {
+            actions[2]["status"] = serde_json::json!("done");
+            left
+        }
         Err(e) => {
             actions[2]["status"] = serde_json::json!("failed");
             return fail(actions, &name, &path, format!("deregister failed: {e}"));
         }
-    }
+    };
 
     // 4. Dependent rows the cascade misses (chat_session_names has no
     //    FK on agent_project_id — 0014 ALTER column).
@@ -620,8 +627,7 @@ pub fn handle_agent_retire_as(body: &[u8], owner: bool) -> CliResponse {
         }
     }
 
-    CliResponse::ok_json(
-        serde_json::json!({
+    let mut out = serde_json::json!({
             "ok": true,
             "changed": true,
             "name": name,
@@ -634,9 +640,9 @@ pub fn handle_agent_retire_as(body: &[u8], owner: bool) -> CliResponse {
             "guards": guards_json,
             "forced": b.force && (trips_git || trips_secrets),
             "actions": actions,
-        })
-        .to_string(),
-    )
+        });
+    crate::compute_node_taken::say_left(&mut out, &left);
+    CliResponse::ok_json(out.to_string())
 }
 
 // ──────────────────────────────────────────────────────────────────────

@@ -1108,11 +1108,19 @@ pub fn handle_projects_delete_as(body: &[u8], owner: bool) -> CliResponse {
     {
         return CliResponse::internal_error(format!("stopping workspace sessions: {e}"));
     }
-    let result = if owner { pops::projects_delete_owner(&b.id) } else { pops::projects_delete(&b.id) };
+    let by = if owner { "owner" } else { "admin" };
+    let result = crate::compute_node_taken::delete_workspace(&b.id, by, || if owner { pops::projects_delete_owner(&b.id) } else { pops::projects_delete(&b.id) });
     if result.is_ok() {
         emit_projects_changed();
     }
-    unit_ok(result)
+    match result {
+        Ok((_, left)) => {
+            let mut out = serde_json::json!({ "success": true });
+            crate::compute_node_taken::say_left(&mut out, &left);
+            CliResponse::ok_json(out.to_string())
+        }
+        Err(e) => CliResponse::bad_request(e),
+    }
 }
 
 pub fn handle_projects_reorder(body: &[u8]) -> CliResponse {

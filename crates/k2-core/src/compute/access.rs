@@ -127,17 +127,30 @@ pub fn disable_workspace(conn: &Connection, workspace_id: &str) -> Result<usize,
         .map_err(|e| e.to_string())
 }
 
+/// The ids of the nodes granted to `workspace_id`.
+pub fn granted_nodes(conn: &Connection, workspace_id: &str) -> Vec<String> {
+    let Ok(mut st) = conn.prepare("SELECT node_id FROM compute_node_grants WHERE workspace_id = ?1 ORDER BY node_id") else {
+        return Vec::new();
+    };
+    st.query_map([workspace_id], |r| r.get::<_, String>(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+}
+
+/// The workspace was deleted: its grants go. Returns how many.
+pub fn forget_workspace(conn: &Connection, workspace_id: &str) -> Result<usize, String> {
+    conn.execute("DELETE FROM compute_node_grants WHERE workspace_id = ?1", params![workspace_id]).map_err(|e| e.to_string())
+}
+
 /// A node just became active: grant it to every workspace whose switch is
-/// on (default limits; an existing grant is left alone). Returns the
-/// workspace ids granted.
-pub fn grant_new_node(conn: &Connection, node_id: &str, by: &str, at: i64) -> Result<Vec<String>, String> {
+/// on, but `not_yet` ones (default limits; an existing grant is left alone).
+/// Returns the workspace ids granted.
+pub fn grant_new_node(conn: &Connection, node_id: &str, not_yet: &[String], by: &str, at: i64) -> Result<Vec<String>, String> {
     let n = store::node_by_id(conn, node_id).ok_or_else(|| format!("no node {node_id}"))?;
     if n.state != "active" {
         return Ok(Vec::new());
     }
     let limits = limits_for(&n, &GrantLimits::default());
     let mut granted = Vec::new();
-    for ws in workspaces_switched_on(conn) {
+    for ws in workspaces_switched_on(conn).into_iter().filter(|w| !not_yet.contains(w)) {
         if store::grant(conn, &n.id, &ws).is_some() {
             continue;
         }
@@ -352,13 +365,13 @@ mod tests {
         enable_workspace(&c, "on", &GrantLimits::default(), "owner", 1).unwrap();
 
         store::insert_pending_node(&c, "n1", "mini-1", "fp-n1", "pem", &Map::new(), "owner", "1", 1).unwrap();
-        assert_eq!(grant_new_node(&c, "n1", "owner", 2).unwrap(), Vec::<String>::new(), "pending nodes get nothing");
+        assert_eq!(grant_new_node(&c, "n1", &[], "owner", 2).unwrap(), Vec::<String>::new(), "pending nodes get nothing");
         store::confirm_node(&c, "n1", "owner", 3).unwrap();
-        assert_eq!(grant_new_node(&c, "n1", "owner", 4).unwrap(), vec!["on".to_string()]);
+        assert_eq!(grant_new_node(&c, "n1", &[], "owner", 4).unwrap(), vec!["on".to_string()]);
         assert!(store::grant(&c, "n1", "on").is_some());
         assert!(store::grant(&c, "n1", "off").is_none());
         // Idempotent.
-        assert_eq!(grant_new_node(&c, "n1", "owner", 5).unwrap(), Vec::<String>::new());
+        assert_eq!(grant_new_node(&c, "n1", &[], "owner", 5).unwrap(), Vec::<String>::new());
     }
 
     #[test]

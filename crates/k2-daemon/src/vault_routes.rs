@@ -779,7 +779,7 @@ fn requested_sel(body: &[u8], params: &HashMap<String, String>) -> Sel {
 
 /// How `--scope` names a secret's scope (`ws:sales`, `server`,
 /// `session:<id>`).
-fn scope_flag(s: &Scope) -> Option<String> {
+pub(crate) fn scope_flag(s: &Scope) -> Option<String> {
     match s.kind {
         ScopeKind::Workspace => Some(format!("ws:{}", crate::vault::workspace_label(&s.id))),
         ScopeKind::Server => Some("server".into()),
@@ -1876,12 +1876,27 @@ fn consumer_label(c: &VaultCaller, consumer: &Consumer) -> String {
     }
 }
 
+/// The vault served now, when it is another one in `vault`'s own folder.
+pub(crate) fn served_now(vault: &LocalVault) -> Option<std::sync::Arc<LocalVault>> {
+    crate::vault::get().ok().filter(|v| v.dir() == vault.dir() && !std::ptr::eq(&**v, vault))
+}
+
 fn grant(vault: &LocalVault, c: &VaultCaller, body: &[u8]) -> Result<Value, VaultError> {
     let b: GrantBody = parse(body)?;
     let expires_at = grant_expiry(&b)?;
     let sel = selector(c, &b.sel)?;
     let to = b.to.as_deref().ok_or_else(|| err("consumer_required", 400, "who gets it? --to ws:<name>"))?;
     let consumer = consumer_for(c, to)?;
+    // A share with compute jobs: what it names is still theirs, and nothing
+    // takes it away meanwhile.
+    let shares = match consumer.compute_workspace() {
+        Some(ws) => Some(crate::compute_secrets::share_lock(ws, &consumer)?),
+        None => None,
+    };
+    // A restore replaces the vault under the same lock: the one that is
+    // served now, not the one this call began with.
+    let served = shares.as_ref().and_then(|_| served_now(vault));
+    let vault = served.as_deref().unwrap_or(vault);
     // 0.46.11: an agent granting itself a server secret it can't see gets
     // one answer whether or not it exists (V20), before anything else about
     // the secret is checked; `refuse_grant` turns it into the card's wall.
@@ -2833,6 +2848,14 @@ fn confirm_start_here(vault: &LocalVault, c: &VaultCaller, action: &str, b: &Con
         // Agent sudo (0.47.1): the exact root command and the agent, from
         // the stored request.
         (crate::agent_sudo::CONFIRM_ACTION, _, _) => crate::agent_sudo::confirm_text(b.secret_id.as_deref()),
+        (crate::permission::actions::vault::SHARE_CONFIRM, _, _) => match crate::permission::actions::vault::confirm_card(action, b.secret_id.as_deref()) {
+            Some(Ok(r)) => {
+                card_floor(c, &r)?;
+                Some(crate::permission::actions::vault::confirm_words(&r))
+            }
+            // No card waits: the finish says so.
+            _ => None,
+        },
         _ => None,
     };
     let (server, login) = confirm_identity(c);
@@ -3663,6 +3686,12 @@ fn restore_from(vault: &LocalVault, c: &VaultCaller, b: &RestoreBody, ingress: &
         }
         take_proof(vault, c, "restore", None, b.confirm_token.as_deref())?;
     }
+    // From here to the restored vault being served no share with compute jobs
+    // is taken away or made: it would be in the vault that goes.
+    let _shares = crate::compute_node_taken::hold();
+    if served_now(vault).is_some() {
+        return Err(err("vault_replaced", 409, "another vault was put in this one's place meanwhile, so nothing was changed: look at it, then run the restore again"));
+    }
     let dir = vault.dir().to_path_buf();
     let ks = vault.key_store().clone();
     // The key store's note of the newest state goes back with the files. A
@@ -3720,12 +3749,14 @@ fn restore_from(vault: &LocalVault, c: &VaultCaller, b: &RestoreBody, ingress: &
     });
     match adopted {
         Ok((v, n)) => {
-            crate::vault::replace(std::sync::Arc::new(v));
+            let v = std::sync::Arc::new(v);
+            crate::vault::replace(v.clone());
+            let shares = crate::compute_node_taken::came_back(&v);
             // Saved logins: forget what the old file held; the next read
             // or seal pass compares again (the slot files are newest).
             k2_core::llm_accounts::slots::forget_known();
             crate::vault::auth_audit("vault-restore", &c.actor.stamp(), &format!("ok from {holder} ({n} secrets)"), ingress);
-            Ok(json!({ "ok": true, "vaultId": vid, "secrets": n, "previous": aside.display().to_string(), "leftOut": whole.left_out() }))
+            Ok(json!({ "ok": true, "vaultId": vid, "secrets": n, "previous": aside.display().to_string(), "leftOut": whole.left_out(), "computeShares": shares }))
         }
         Err(e) => {
             undo();

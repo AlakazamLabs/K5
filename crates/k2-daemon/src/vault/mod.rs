@@ -249,6 +249,7 @@ pub fn boot(home: &Path) {
             let _ = k2_core::redaction::install(Box::new(|s: &str| redact_str_counted(s)));
             record_adoption(mainrefs::adopt(v));
             spawn::sweep_at_boot();
+            crate::compute_node_taken::settle_all();
             // prd-vault-gaps-v1 item 3: bind agent socket records to the
             // ptyd process each session is spawned in.
             #[cfg(unix)]
@@ -506,6 +507,7 @@ fn publish_late(v: Arc<LocalVault>) {
     }
     *c = Ok(v.clone());
     drop(c);
+    crate::compute_node_taken::settle_all();
     if !LATE_DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
         on_late_open(&v);
     }
@@ -571,6 +573,8 @@ pub fn move_import_apply(
 ) -> Result<(Arc<LocalVault>, k2_vault::boxmove::ImportRecord), VaultError> {
     let dir = vault_dir(home);
     let ks = select_key_store(home);
+    // No share is taken away from the vault that goes while the other comes.
+    let _shares = crate::compute_node_taken::hold();
     let released = release_for_replace(get().ok().as_deref())?;
     let imported = match k2_vault::boxmove::apply_move(&dir, ks.clone(), identity, mf, k2_vault::OpenOptions::default()) {
         Ok(i) => i,
@@ -624,6 +628,7 @@ pub(crate) fn reopen_after_failed_replace(dir: &Path, ks: Arc<dyn KeyStore>) {
 pub fn move_import_undo(home: &Path, actor: &k2_vault::Actor, proof: Option<&k2_vault::HumanProof>) -> Result<k2_vault::boxmove::ImportRecord, VaultError> {
     let dir = vault_dir(home);
     let ks = select_key_store(home);
+    let _shares = crate::compute_node_taken::hold();
     let released = release_for_replace(get().ok().as_deref())?;
     let rec = match k2_vault::boxmove::undo_import(&dir, &ks) {
         Ok(r) => r,
@@ -666,6 +671,7 @@ fn serve_replaced(v: &Arc<LocalVault>) {
     if boot_home().is_none() {
         return;
     }
+    crate::compute_node_taken::settle_all();
     // A box that booted closed (an import onto vault_key_missing) gets the
     // runtime steps a late open gets; an open one just its new ticker.
     if was_closed && !LATE_DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {

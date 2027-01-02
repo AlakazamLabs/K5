@@ -3925,6 +3925,8 @@ fn ensure_ticker() {
                     }
                     // Machines switched off in Settings: remove once idle.
                     crate::compute_routes::sweep_retiring();
+                    // Shares a closed vault kept when they were taken away.
+                    crate::compute_node_taken::settle_all();
                     let now = compute::now();
                     crate::compute_place::note_tick(now);
                     crate::compute_place::sweep(now);

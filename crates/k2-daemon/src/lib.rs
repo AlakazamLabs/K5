@@ -638,6 +638,7 @@ pub mod compute_move;
 pub mod compute_node_flags;
 // `k2 compute node remove` and its card's Allow (0.46.20).
 pub mod compute_node_remove;
+pub mod compute_node_taken;
 // Compute join links (prd-compute-join-links-v1, 0.47.1).
 pub mod compute_join_links;
 pub mod compute_node_labels;

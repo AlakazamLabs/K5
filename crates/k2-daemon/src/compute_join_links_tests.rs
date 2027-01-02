@@ -418,7 +418,9 @@ fn the_build_lookup_needs_a_live_link_and_checks_once() {
 /// probably got out).
 #[test]
 fn reject_can_revoke_the_link_too() {
+    let _home = crate::test_support::TempHome::new();
     let _db = k2_core::db::scoped_for_test();
+    crate::vault::ensure_test_vault();
     let id = {
         let db = k2_core::db::shared();
         let c = db.lock();
@@ -427,9 +429,17 @@ fn reject_can_revoke_the_link_too() {
         pending_link_node(&c, "r2", &id, 101);
         id
     };
+    use crate::compute_node_taken::tests::{secret, share, shared, ws};
+    let (a, _) = ws("jlr");
+    share(&secret(&a, "KEY_A"), &a, "r1");
     let v = reject(&Who::Owner, br#"{"nodes":["r1"]}"#, None).unwrap();
+    assert!(shared(&a, "r1").is_empty(), "a share named for it goes too");
     assert_eq!(v["revokedLinks"], json!([]), "only when asked");
+    // With the vault closed the answer says what is still there.
+    share(&secret(&a, "KEY_B"), &a, "r2");
+    crate::vault::close_for_test();
     let v = reject(&Who::Owner, br#"{"nodes":["r2"],"revokeLink":true}"#, None).unwrap();
+    assert_eq!(v["secretsLeft"], "vault_not_open", "{v}");
     assert_eq!(v["rejected"], json!(["r2"]));
     assert_eq!(v["revokedLinks"], json!([id]));
     let db = k2_core::db::shared();

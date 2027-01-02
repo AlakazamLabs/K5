@@ -2327,7 +2327,7 @@ fn handle_access(
             &k2_core::compute::store::GrantLimits::default(),
             &caller.audit_user(),
         )
-        .map_err(|e| err("workspace_not_found", 404, e))?;
+        .map_err(|r| if r.code == "internal" { err("workspace_not_found", 404, r.hint) } else { err(r.code, r.status, r.hint) })?;
         return Ok((out, format!("ok {} compute={value}", ws.handle)));
     }
     if toggle == "db_upgrade" {

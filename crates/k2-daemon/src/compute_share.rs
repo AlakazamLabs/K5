@@ -1626,7 +1626,7 @@ fn shared_leave(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<Value> {
         sa::inbox_list(&conn).into_iter().find(|r| r.state == "joined" && r.node_id.as_deref() == Some(node.id.as_str()))
     }
     .ok_or_else(|| no(scodes::OFFER_NOT_FOUND, 404, format!("{} wasn't shared with this server by offer", node.name)))?;
-    crate::compute_routes::remove_now(&by, &node)?;
+    let (_, left) = crate::compute_routes::remove_now(&by, &node)?;
     let notice = json!({"nodeFp": row.node_fp});
     let delivered = fed_send(&row.owner_peer_fp, KIND_LEAVE, notice.clone()).is_ok();
     {
@@ -1638,7 +1638,9 @@ fn shared_leave(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<Value> {
         }
         store::record_event(&conn, &by, "shared_leave", Some(&node.id), None, None, json!({"offer": row.id, "owner": row.owner_host, "told": delivered}));
     }
-    Ok(json!({"ok": true, "node": node.name, "state": "left", "ownerTold": delivered}))
+    let mut out = json!({"ok": true, "node": node.name, "state": "left", "ownerTold": delivered});
+    crate::compute_node_taken::say_left(&mut out, &left);
+    Ok(out)
 }
 
 /// A node enrolling with the code of an accepted offer (`compute_ws`): the
@@ -1660,6 +1662,7 @@ pub fn share_enrol(binding: &str, node_fp: &str) -> Option<(InboxRow, compute::e
 /// anchor; no SAS), mark it the owner's, and give the workspaces chosen at
 /// the accept a grant with today's defaults.
 pub fn share_enrolled(node_id: &str, row: &InboxRow) {
+    let _lock = crate::compute_node_taken::hold();
     let db = k2_core::db::shared();
     let conn = db.lock();
     let by = format!("share:{}", row.id);
@@ -1678,10 +1681,14 @@ pub fn share_enrolled(node_id: &str, row: &InboxRow) {
             .unwrap_or_default(),
         _ => Vec::new(),
     };
+    // The vault is asked without k2.db locked.
+    drop(conn);
+    let (targets, not_yet): (Vec<String>, Vec<String>) = targets.into_iter().partition(|w| crate::compute_node_taken::before_grant(w, Some(node_id)).is_ok());
+    let conn = db.lock();
     for ws in &targets {
         let _ = store::set_grant(&conn, node_id, ws, &store::GrantLimits::default(), &by, t);
     }
-    store::record_event(&conn, &by, "share_node_confirmed", Some(node_id), None, None, json!({"offer": row.id, "owner": row.owner_host, "grants": targets}));
+    store::record_event(&conn, &by, "share_node_confirmed", Some(node_id), None, None, json!({"offer": row.id, "owner": row.owner_host, "grants": targets, "notYet": not_yet}));
 }
 
 // ── settings ─────────────────────────────────────────────────────────

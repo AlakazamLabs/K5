@@ -446,13 +446,21 @@ pub fn dispatch(path: &str, params: &HashMap<String, String>) -> Option<CliRespo
                     )));
                 }
             }
-            let removed = if owner {
+            let remove = || if owner {
                 k2_core::workspace::lifecycle::remove_workspace_db_only_owner(&target)
             } else {
                 k2_core::workspace::lifecycle::remove_workspace_db_only(&target)
             };
+            let removed = match project_id.as_deref() {
+                Some(id) => crate::compute_node_taken::delete_workspace(id, if owner { "owner" } else { "admin" }, remove),
+                None => remove().map(|body| (body, None)),
+            };
             match removed {
-                Ok(body) => CliResponse::ok_json(body),
+                Ok((body, left)) => {
+                    let mut out: serde_json::Value = serde_json::from_str(&body).unwrap_or_else(|_| serde_json::json!({ "success": true }));
+                    crate::compute_node_taken::say_left(&mut out, &left);
+                    CliResponse::ok_json(if left.is_some() { out.to_string() } else { body })
+                }
                 Err(e) => CliResponse::bad_request(e),
             }
         }

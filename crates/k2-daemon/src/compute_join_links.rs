@@ -518,6 +518,7 @@ fn approve_as(who: &Who, nodes: &[store::NodeRow], asked_by: Option<&str>) -> R<
     let mut approved_ids: Vec<String> = Vec::new();
     let mut skipped: Vec<Value> = Vec::new();
     let mut granted_all: Vec<String> = Vec::new();
+    let mut not_yet_all: Vec<String> = Vec::new();
     for n in nodes {
         // As it is now (approved or removed since the card drew).
         let n = &{
@@ -529,6 +530,8 @@ fn approve_as(who: &Who, nodes: &[store::NodeRow], asked_by: Option<&str>) -> R<
             skipped.push(json!({"id": n.id, "name": n.name, "node": n.name, "reason": skip_reason(n), "why": why}));
             continue;
         }
+        let _lock = crate::compute_node_taken::hold();
+        let not_yet = crate::compute_node_taken::not_yet(&n.id);
         let db = k2_core::db::shared();
         let conn = db.lock();
         if n.awaits_owner_confirm() {
@@ -561,7 +564,7 @@ fn approve_as(who: &Who, nodes: &[store::NodeRow], asked_by: Option<&str>) -> R<
         jl::decide_use(&conn, &n.id, "approved", &by, compute::now());
         // Exactly what `node confirm` does after a good code: every agent
         // with compute on gets the machine, and every list that follows.
-        let granted = compute::access::grant_new_node(&conn, &n.id, &by, compute::now()).map_err(|e| no("internal", 500, e))?;
+        let granted = compute::access::grant_new_node(&conn, &n.id, &not_yet, &by, compute::now()).map_err(|e| no("internal", 500, e))?;
         for ws in &granted {
             store::record_event(&conn, &by, "grant", Some(&n.id), Some(ws), None, json!({"auto": true}));
         }
@@ -569,6 +572,11 @@ fn approve_as(who: &Who, nodes: &[store::NodeRow], asked_by: Option<&str>) -> R<
         for g in granted {
             if !granted_all.contains(&g) {
                 granted_all.push(g);
+            }
+        }
+        for w in not_yet {
+            if !not_yet_all.contains(&w) {
+                not_yet_all.push(w);
             }
         }
         approved.push(n.name.clone());
@@ -588,7 +596,9 @@ fn approve_as(who: &Who, nodes: &[store::NodeRow], asked_by: Option<&str>) -> R<
         k2_core::agent_hooks::emit(k2_core::agent_hooks::HookEvent::SyncSettings, json!({"compute": "node_confirmed"}));
     }
     let handles: Vec<String> = granted_all.iter().map(|w| ws_handle(w)).collect();
-    Ok(json!({"ok": true, "approved": approved, "approvedIds": approved_ids, "skipped": skipped, "autoGranted": handles}))
+    let mut out = json!({"ok": true, "approved": approved, "approvedIds": approved_ids, "skipped": skipped, "autoGranted": handles});
+    crate::compute_node_taken::say_not_yet(&mut out, &not_yet_all);
+    Ok(out)
 }
 
 fn reject(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<Value> {
@@ -599,6 +609,7 @@ fn reject(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<Value> {
     // links the rejected machines joined with, in the same call.
     let revoke_links = v.get("revokeLink").and_then(Value::as_bool) == Some(true);
     let by = mgr.map(|m| m.label.clone()).unwrap_or_else(|| who.label());
+    let mut left: crate::compute_node_taken::Left = None;
     let mut rejected = Vec::new();
     let mut rejected_ids: Vec<String> = Vec::new();
     let mut skipped = Vec::new();
@@ -607,12 +618,18 @@ fn reject(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<Value> {
             skipped.push(json!({"id": n.id, "name": n.name, "node": n.name, "reason": skip_reason(n), "why": why}));
             continue;
         }
+        let gone = crate::compute_node_taken::take(&crate::compute_node_taken::Mark::node(n, &by), || {
+            store::revoke_node(&k2_core::db::shared().lock(), &n.id, &by, compute::now())
+        });
+        match gone {
+            Ok((_, shares)) => left = crate::compute_node_taken::still_there(shares).or(left),
+            Err(e) => {
+                skipped.push(json!({"id": n.id, "name": n.name, "node": n.name, "reason": "error", "why": e}));
+                continue;
+            }
+        }
         let db = k2_core::db::shared();
         let conn = db.lock();
-        if let Err(e) = store::revoke_node(&conn, &n.id, &by, compute::now()) {
-            skipped.push(json!({"id": n.id, "name": n.name, "node": n.name, "reason": "error", "why": e}));
-            continue;
-        }
         jl::decide_use(&conn, &n.id, "rejected", &by, compute::now());
         store::record_event(&conn, &by, "join_reject", Some(&n.id), None, None, json!({"name": n.name, "link": jl::link_of(n.enrolled_by.as_deref())}));
         rejected.push(n.name.clone());
@@ -640,7 +657,9 @@ fn reject(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<Value> {
     if !rejected.is_empty() {
         k2_core::agent_hooks::emit(k2_core::agent_hooks::HookEvent::SyncSettings, json!({"compute": "node_removed"}));
     }
-    Ok(json!({"ok": true, "rejected": rejected, "rejectedIds": rejected_ids, "skipped": skipped, "revokedLinks": revoked_links}))
+    let mut out = json!({"ok": true, "rejected": rejected, "rejectedIds": rejected_ids, "skipped": skipped, "revokedLinks": revoked_links});
+    crate::compute_node_taken::say_left(&mut out, &left);
+    Ok(out)
 }
 
 // ── the enroll socket ────────────────────────────────────────────────
@@ -750,7 +769,7 @@ pub(crate) fn take_for_enroll(binding: &str, proposed: &str, node_fp: &str, labe
             format!("{} machines are waiting for approval; ask the owner to approve or remove some first", jl::MAX_PENDING_BY_LINK),
         );
     }
-    let Some(name) = jl::pick_name(proposed, node_fp, |n| store::live_node_by_name(&conn, n).is_some()) else {
+    let Some(name) = jl::pick_name(proposed, node_fp, |n| !store::name_free(&conn, n)) else {
         return give_back("name_taken", "no free name for this machine; rename it or remove old machines".into());
     };
     LinkJoin::Taken { name, link, facts, slot: InFlight::take() }
@@ -775,6 +794,8 @@ pub(crate) fn joined(link: &LinkRow, node_id: &str, name: &str, facts: &BTreeMap
     let by = format!("{}{}", jl::ENROLLED_BY_PREFIX, link.id);
     let now = compute::now();
     let state = {
+        let _lock = crate::compute_node_taken::hold();
+        let not_yet = crate::compute_node_taken::not_yet(node_id);
         let db = k2_core::db::shared();
         let conn = db.lock();
         if let Err(e) = jl::record_use(&conn, &link.id, node_id, name, facts, route, node_version, now) {
@@ -787,7 +808,7 @@ pub(crate) fn joined(link: &LinkRow, node_id: &str, name: &str, facts: &BTreeMap
             let who = format!("{by} (pre-approved)");
             store::record_event(&conn, &who, "join_approve", Some(node_id), None, None, json!({"name": name, "link": link.id, "via": "pre-approved"}));
             jl::decide_use(&conn, node_id, "approved", &who, now);
-            if let Ok(granted) = compute::access::grant_new_node(&conn, node_id, &who, now) {
+            if let Ok(granted) = compute::access::grant_new_node(&conn, node_id, &not_yet, &who, now) {
                 for ws in &granted {
                     store::record_event(&conn, &who, "grant", Some(node_id), Some(ws), None, json!({"auto": true}));
                 }

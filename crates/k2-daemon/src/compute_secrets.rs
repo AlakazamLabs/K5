@@ -104,6 +104,27 @@ pub fn consumer(spec: &str, caller_ws: Option<&str>) -> Result<Consumer, VaultEr
     Ok(c)
 }
 
+/// Before a share with `consumer` (jobs of `workspace`) is made: the one
+/// lock of `compute_node_taken`, with what was taken away earlier gone from
+/// the vault, and the node it names one that was confirmed here. Keep it
+/// until the share is made.
+pub(crate) fn share_lock(workspace: &str, consumer: &Consumer) -> Result<parking_lot::ReentrantMutexGuard<'static, ()>, VaultError> {
+    let lock = crate::compute_node_taken::hold();
+    if crate::vault::workspace_path(workspace).is_none() {
+        return Err(VaultError::not_found("that workspace isn't on this server any more"));
+    }
+    crate::compute_node_taken::before_share(workspace)?;
+    if let Some((_, node)) = consumer.compute_parts().filter(|(_, n)| *n != "*") {
+        let n = store::node_by_id(&k2_core::db::shared().lock(), node);
+        match n {
+            Some(n) if n.state == "active" => {}
+            Some(n) => return Err(VaultError::new("not_active", 409, format!("'{}' is {}, not confirmed on this server: confirm the machine first, then share a secret with it", n.name, n.state))),
+            None => return Err(VaultError::not_found("no such compute node")),
+        }
+    }
+    Ok(lock)
+}
+
 /// The CLI's lane form: `compute:<ws>/lane:<owner>/<lane>`.
 pub const LANE_TOKEN: &str = "lane:";
 
@@ -429,8 +450,8 @@ pub(crate) fn not_granted(found: &[(Found, String, bool)], ws_handle: &str, node
         && crate::vault::workspace_id(ws_handle).is_some_and(|id| k2_core::permission::gate::enabled_for(&id));
     let how = if card {
         format!(
-            "Only a person can grant it: ask your owner on a card (the line below; {}), or ask them to run",
-            if missing.len() == 1 { "the owner allows it at the desktop" } else { "one card per secret, the owner allows each at the desktop" }
+            "Only a person can grant it: ask your owner on a card (the line below{}), or ask them to run",
+            if missing.len() == 1 { "" } else { "; one card for all of them" }
         )
     } else {
         "Only a person can grant it; ask your owner to run".to_string()
@@ -452,6 +473,18 @@ pub(crate) fn not_granted(found: &[(Found, String, bool)], ws_handle: &str, node
         r = r.with("node", node.name.clone());
         if *first_env != k2_vault::delivery::default_env_name(&first.secret_name) {
             r = r.with("envName", first_env.clone());
+        }
+        // Several: the one ask for them, as `shares=` takes it (as many as
+        // one list holds; the next run names the rest).
+        if missing.len() > 1 {
+            let all: Vec<String> = missing
+                .iter()
+                .map(|(f, env, _)| match *env == k2_vault::delivery::default_env_name(&f.secret_name) {
+                    true => format!("{}@{}", f.ask.name, node.name),
+                    false => format!("{}={env}@{}", f.ask.name, node.name),
+                })
+                .collect();
+            r = r.with("shares", all.join(","));
         }
     }
     Some(r)

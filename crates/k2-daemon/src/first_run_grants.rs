@@ -125,7 +125,7 @@ pub(crate) fn write_on(t: &Target, switch: &str, by: &str) -> Result<(), String>
         "projects_manage" => ws::set_agents_can_manage_projects(&t.id, true)?,
         "agents_can_create_connections" => ws::update_project_setting(&t.path, "agents_can_create_connections", "1")?,
         "compute" => {
-            crate::compute_routes::set_agent_compute(&t.id, &t.handle, true, &k2_core::compute::store::GrantLimits::default(), by)?;
+            crate::compute_routes::set_agent_compute(&t.id, &t.handle, true, &k2_core::compute::store::GrantLimits::default(), by).map_err(|r| r.hint)?;
         }
         "chat_refresh" => ws::set_agents_can_refresh_chat(&t.id, true)?,
         "gardens_manage" => ws::set_agents_can_manage_gardens(&t.id, true)?,

@@ -158,7 +158,7 @@ fn apply(ctx: &Ctx, who: &Answerer, _confirm: Option<&str>) -> Applied {
                 1 => "1 job waiting or running there was cancelled".to_string(),
                 k => format!("{k} jobs waiting or running there were cancelled"),
             };
-            Applied::Done { message: format!("{} is off this server's compute list now: no more jobs are placed on it; {jobs}.", n.name) }
+            Applied::Done { message: format!("{} is off this server's compute list now: no more jobs are placed on it; {jobs}.{}", n.name, v["secretsLeftNote"].as_str().map(|s| format!(" {s}")).unwrap_or_default()) }
         }
         Err(r) => Applied::Refused { code: r.code.to_string(), message: r.hint },
     }

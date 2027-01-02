@@ -975,19 +975,25 @@ pub fn handle_set(caller: Caller, is_post: bool, body: &[u8], ingress: &str) -> 
     // (3) Revoke.
     let passports = crate::session_token::revoke_workspace_passports(&ws.id);
     steps.push(step("revoke-passports", "done", json!({ "count": passports.len() })));
-    let (grants_revoked, git_revoked) = {
+    // Its nodes as they are now, and the secrets a person shared with its
+    // compute jobs: bringing it back never returns them.
+    let taken = crate::compute_node_taken::take(&crate::compute_node_taken::Mark::workspace(&ws.id, &person.label()), || {
         let db = k2_core::db::shared();
         let conn = db.lock();
-        let mut done = Vec::new();
-        for node in &inv.compute_grants {
-            if k2_core::compute::store::revoke_grant(&conn, node, &ws.id).unwrap_or(false) {
-                done.push(node.clone());
-            }
-        }
+        let nodes = k2_core::compute::access::granted_nodes(&conn, &ws.id);
+        let done: Vec<String> = nodes.into_iter().filter(|n| k2_core::compute::store::revoke_grant(&conn, n, &ws.id).unwrap_or(false)).collect();
         let git = conn.execute("DELETE FROM compute_git_grants WHERE workspace_id = ?1", [&ws.id]).unwrap_or(0);
-        (done, git)
+        Ok::<_, std::convert::Infallible>((done, git))
+    });
+    let ((grants_revoked, git_revoked), shares) = match taken {
+        Ok(v) => v,
+        Err(never) => match never {},
     };
     steps.push(step("revoke-compute-grants", "done", json!({ "nodes": grants_revoked, "gitGrants": git_revoked })));
+    steps.push(match shares {
+        Ok(names) => step("remove-compute-secrets", "done", json!({ "secrets": names })),
+        Err(e) => step("remove-compute-secrets", "failed", json!({ "error": e.code, "hint": e.hint })),
+    });
     let cancel_body = json!({ "filter": { "scope": "workspace", "workspace": ws.id, "state": "any" }, "force": true }).to_string();
     steps.push(match crate::compute_views::job_cancel(&crate::caller_who::Who::Owner, cancel_body.as_bytes()) {
         Ok(v) => step("cancel-compute-jobs", "done", json!({ "count": v.get("count").cloned().unwrap_or(json!(0)), "skipped": v.get("skipped").cloned().unwrap_or(json!([])) })),
