@@ -217,3 +217,232 @@ fn the_compute_kind_is_known_and_last() {
     assert_eq!(ConsumerKind::Compute.code() as usize, ConsumerKind::ALL.len() - 1);
     assert_eq!(compute("w", "n", 1, true).label(), "compute:w/n");
 }
+
+// ── several shares at once ───────────────────────────────────────────
+
+fn ask(sel: &Selector, node: &str, env: Option<&str>) -> GrantRequest {
+    GrantRequest {
+        selector: sel.clone(),
+        consumer: Consumer::compute("ws-rel", node),
+        delivery: Delivery::Env,
+        env_name: env.map(str::to_string),
+        file_name: None,
+        hosts_narrowed: None,
+        expires_at: None,
+        version: None,
+    }
+}
+
+fn env_secret(v: &LocalVault, name: &str) -> (Selector, String) {
+    let mut r = PutRequest::new(Namespace::User, Scope::workspace("ws-rel"), name, Kind::Generic);
+    r.default_delivery = Some(Delivery::Env);
+    r.delivery_ceiling = Some(Delivery::Env);
+    let id = v.put(r, SecretBytes::from_slice(VALUE.as_bytes()), &Actor::Owner).expect("put").meta.id;
+    (Selector::Id(id.clone()), id)
+}
+
+/// The vault's `grant` rows with this outcome, as (secret id, consumer).
+fn grant_rows(v: &LocalVault, outcome: &str) -> Vec<(String, String)> {
+    let mut rows: Vec<(String, String)> = v
+        .audit(&AuditQuery { limit: Some(500), ..Default::default() }, &Actor::Owner)
+        .expect("audit")
+        .into_iter()
+        .filter(|r| r.action == "grant" && r.outcome == outcome)
+        .map(|r| (r.secret_id.expect("a secret"), r.consumer.expect("a consumer")))
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// Three secrets on four nodes and one secret on one of them: thirteen
+/// shares in one go, one audit row each.
+#[test]
+fn an_uneven_list_of_shares_is_made_together() {
+    let t = TestDir::new("grant-many");
+    let v = open(&t);
+    let secrets: Vec<(Selector, String)> = ["KEY_A", "KEY_B", "KEY_C"].iter().map(|n| env_secret(&v, n)).collect();
+    let (one, one_id) = env_secret(&v, "KEY_D");
+    let nodes = ["node-a", "node-b", "node-c", "node-d"];
+    let mut list: Vec<GrantRequest> = secrets.iter().flat_map(|(s, _)| nodes.iter().map(move |n| ask(s, n, None))).collect();
+    list.push(ask(&one, "node-a", Some("OTHER_NAME")));
+    let made = v.grant_many(list, &Actor::Owner).expect("all of them");
+    assert_eq!(made.len(), 13);
+    for n in nodes {
+        let got = v.grants_to(&Consumer::compute("ws-rel", n)).expect("grants");
+        assert_eq!(got.len(), if n == "node-a" { 4 } else { 3 }, "{n}: {got:?}");
+    }
+    assert_eq!(made[12].env_name.as_deref(), Some("OTHER_NAME"));
+    let mut want: Vec<(String, String)> = secrets.iter().flat_map(|(_, id)| nodes.iter().map(move |n| (id.clone(), format!("compute:ws-rel/{n}")))).collect();
+    want.push((one_id, "compute:ws-rel/node-a".into()));
+    want.sort();
+    assert_eq!(grant_rows(&v, "ok"), want, "one row per share");
+    v.verify_audit_chain().expect("the log's chain holds");
+    // Each one works like a share made alone.
+    let got = v.resolve(&one, Use::Env, &compute("ws-rel", "node-a", 1, false)).expect("reaches the node");
+    assert_eq!(got.value.expose(), VALUE.as_bytes());
+    assert!(v.resolve(&one, Use::Env, &compute("ws-rel", "node-b", 1, false)).is_err(), "only the node it names");
+}
+
+/// One share that can't be made: none is, and what was there stays.
+#[test]
+fn one_refused_share_leaves_the_vault_as_it_was() {
+    let t = TestDir::new("grant-many-none");
+    let v = open(&t);
+    let (a, a_id) = env_secret(&v, "KEY_A");
+    let (off, off_id) = env_secret(&v, "KEY_OFF");
+    v.disable(&off, &Actor::Owner).expect("disable");
+    let before = v.grant(ask(&a, "node-a", Some("FIRST_NAME")), &Actor::Owner).expect("there before");
+    let rows = grant_rows(&v, "ok");
+
+    let list = |bad: GrantRequest| vec![ask(&a, "node-a", Some("SECOND_NAME")), ask(&a, "node-b", None), bad, ask(&a, "node-c", None)];
+    for (bad, code) in [
+        (ask(&off, "node-b", None), "secret_not_active"),
+        (ask(&Selector::Id("no-such-secret".into()), "node-b", None), "not_found"),
+        (ask(&a, "node-d", Some("LD_PRELOAD")), ""),
+        (ask(&a, "node-b", Some("AGAIN")), "share_twice"),
+        (GrantRequest { expires_at: Some("tomorrow".into()), ..ask(&a, "node-d", None) }, "bad_expiry"),
+    ] {
+        let e = v.grant_many(list(bad), &Actor::Owner).expect_err("refused");
+        assert!(code.is_empty() || e.code == code, "{code}: {}", e.code);
+        let here = v.grants_to(&Consumer::compute("ws-rel", "node-a")).expect("grants");
+        assert_eq!(here.iter().map(|(g, _)| g.clone()).collect::<Vec<_>>(), vec![before.clone()], "{code}: the earlier share is untouched");
+        for n in ["node-b", "node-c", "node-d"] {
+            assert!(v.grants_to(&Consumer::compute("ws-rel", n)).expect("grants").is_empty(), "{code}: nothing on {n}");
+        }
+        assert_eq!(grant_rows(&v, "ok"), rows, "{code}: no row says a share was made");
+    }
+    assert_eq!(v.grant_many(Vec::new(), &Actor::Owner).expect_err("empty").code, "no_shares");
+
+    // A refusal by policy is in the log, once, and names what was refused.
+    let e = v.grant_many(list(ask(&a, "node-d", None)), &agent("ws-rel", false)).expect_err("people only");
+    assert_eq!(e.code, "vault_owner_confirm_required");
+    assert_eq!(grant_rows(&v, "deny:vault_owner_confirm_required"), vec![(a_id, "compute:ws-rel/node-a".to_string())]);
+    assert!(v.grants_to(&Consumer::compute("ws-rel", "node-b")).expect("grants").is_empty());
+    assert!(!rows.iter().any(|(id, _)| *id == off_id));
+    v.verify_audit_chain().expect("the log's chain holds");
+}
+
+/// A node's shares go together, in every workspace or in one; a `*`, a lane
+/// and another node's share stay, and one audit row says each.
+#[test]
+fn a_nodes_shares_go_together() {
+    let t = TestDir::new("node-shares");
+    let v = open(&t);
+    let (a, a_id) = env_secret(&v, "KEY_A");
+    let (b, _) = env_secret(&v, "KEY_B");
+    let to = |sel: &Selector, c: Consumer| GrantRequest { consumer: c, ..ask(sel, "x", None) };
+    let star = Consumer::compute("ws-rel", "*");
+    let lane = Consumer::compute_lane("ws-rel", "node-a");
+    v.grant_many(
+        vec![
+            ask(&a, "node-a", None),
+            ask(&b, "node-a", None),
+            ask(&a, "node-ab", None),
+            to(&a, star.clone()),
+            to(&a, lane.clone()),
+            to(&a, Consumer::compute("ws-two", "node-a")),
+            to(&a, Consumer::workspace("ws-rel")),
+        ],
+        &Actor::Owner,
+    )
+    .expect("shares");
+    let names = |c: &Consumer| v.grants_to(c).expect("grants").into_iter().map(|(_, n)| n).collect::<Vec<_>>();
+    let by = Actor::System("compute".into());
+    let stays = || {
+        for c in [&star, &lane, &Consumer::compute("ws-rel", "node-ab"), &Consumer::workspace("ws-rel")] {
+            assert_eq!(names(c), ["KEY_A"], "{c:?} stays");
+        }
+    };
+
+    // Nothing there, and `*` is no node.
+    for node in ["node-z", "*", ""] {
+        assert!(v.drop_node_shares(node, None, &by).expect("none").is_empty(), "{node:?}");
+    }
+    stays();
+
+    let mut gone: Vec<String> = v.drop_node_shares("node-a", Some("ws-rel"), &by).expect("one workspace's").into_iter().map(|(_, n)| n).collect();
+    gone.sort();
+    assert_eq!(gone, ["KEY_A", "KEY_B"]);
+    assert!(names(&Consumer::compute("ws-rel", "node-a")).is_empty());
+    assert_eq!(names(&Consumer::compute("ws-two", "node-a")), ["KEY_A"], "another workspace keeps its own");
+    stays();
+
+    let gone = v.drop_node_shares("node-a", None, &by).expect("everybody's");
+    assert_eq!(gone.len(), 1);
+    assert_eq!(gone[0].0.consumer, Consumer::compute("ws-two", "node-a"));
+    stays();
+
+    let rows: Vec<String> = v
+        .audit(&AuditQuery { secret_id: Some(a_id), ..Default::default() }, &Actor::Owner)
+        .expect("audit")
+        .into_iter()
+        .filter(|r| r.action == "revoke" && r.outcome == "ok" && r.actor == "system:compute")
+        .filter_map(|r| r.consumer)
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for c in ["compute:ws-rel/node-a", "compute:ws-two/node-a"] {
+        assert!(rows.iter().any(|r| r == c), "{c}: {rows:?}");
+    }
+    v.verify_audit_chain().expect("the log's chain holds");
+}
+
+/// A workspace's compute shares go together, a node's, the `*` and a lane's
+/// alike; what it was given otherwise, and other workspaces' shares, stay.
+#[test]
+fn a_workspaces_compute_shares_go_together() {
+    let t = TestDir::new("workspace-shares");
+    let v = open(&t);
+    let (a, _) = env_secret(&v, "KEY_A");
+    let to = |c: Consumer| GrantRequest { consumer: c, ..ask(&a, "x", None) };
+    let goes = [Consumer::compute("ws-rel", "node-a"), Consumer::compute("ws-rel", "*"), Consumer::compute_lane("ws-rel", "seat-1")];
+    let stays = [Consumer::compute("ws-rel-2", "node-a"), Consumer::workspace("ws-rel"), Consumer::job("ws-rel", "job-1")];
+    v.grant_many(goes.iter().chain(&stays).cloned().map(to).collect(), &Actor::Owner).expect("shares");
+    let by = Actor::System("compute".into());
+    assert!(v.drop_workspace_shares("ws-none", &by).expect("none").is_empty());
+    assert_eq!(v.drop_workspace_shares("ws-rel", &by).expect("dropped").len(), 3);
+    for c in &goes {
+        assert!(v.grants_to(c).expect("grants").is_empty(), "{c:?} went");
+    }
+    for c in &stays {
+        assert_eq!(v.grants_to(c).expect("grants").len(), 1, "{c:?} stays");
+    }
+    v.verify_audit_chain().expect("the log's chain holds");
+}
+
+/// Several shares are taken back together or not at all; an agent takes back
+/// what its own jobs got on a node, a server secret too, and nothing else of
+/// a secret that isn't its workspace's.
+#[test]
+fn shares_are_taken_back_together() {
+    let t = TestDir::new("revoke-many");
+    let v = open(&t);
+    let (own, _) = env_secret(&v, "KEY_OWN");
+    let mut r = PutRequest::new(Namespace::User, Scope::server(), "KEY_SRV", Kind::Generic);
+    r.delivery_ceiling = Some(Delivery::Env);
+    let srv = Selector::Id(v.put(r, SecretBytes::from_slice(VALUE.as_bytes()), &Actor::Owner).expect("put").meta.id);
+    let to = |sel: &Selector, c: Consumer| GrantRequest { consumer: c, ..ask(sel, "x", None) };
+    let made = v
+        .grant_many(
+            vec![
+                ask(&own, "node-a", None),
+                ask(&srv, "node-a", None),
+                to(&srv, Consumer::compute("ws-rel", "*")),
+                to(&srv, Consumer::compute("ws-two", "node-a")),
+            ],
+            &Actor::Owner,
+        )
+        .expect("shares");
+    let ids = |which: &[usize]| which.iter().map(|i| made[*i].id.clone()).collect::<Vec<_>>();
+    let left = || made.iter().filter(|g| v.grant_info(&g.id).is_some()).count();
+    let me = agent("ws-rel", false);
+    for bad in [ids(&[0, 1, 2]), ids(&[0, 3]), vec![made[0].id.clone(), "no-such-grant".into()], ids(&[0, 0])] {
+        v.revoke_many(&bad, &me).expect_err("refused");
+        assert_eq!(left(), 4, "none went: {bad:?}");
+    }
+    assert_eq!(v.revoke_many(&ids(&[0, 1]), &me).expect("its own jobs' shares").len(), 2);
+    assert_eq!(left(), 2);
+    assert_eq!(v.compute_shares("ws-rel").expect("list").into_iter().map(|(g, n)| (g.id, n)).collect::<Vec<_>>(), [(made[2].id.clone(), "KEY_SRV".to_string())]);
+    v.revoke_many(&ids(&[2, 3]), &Actor::Owner).expect("the owner any");
+    assert_eq!(left(), 0);
+    v.verify_audit_chain().expect("the log's chain holds");
+}

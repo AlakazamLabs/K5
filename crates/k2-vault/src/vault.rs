@@ -45,6 +45,7 @@ mod person_given;
 mod placement_store;
 mod redactor_read;
 pub(crate) mod probe;
+mod shares;
 
 pub use agent_store::{AgentIdentity, AgentPolicy, AgentPolicyPatch, AgentSocket, DowngradeBlockers, HostBinding, HOSTS_MAX};
 pub use audit_snapshot::{AuditBreak, AuditChainCheck, CheckStep, FullAuditCheck, FullAuditOutcome, PassLimits, PASS_LIMITS, WAL_CHECKPOINT_BYTES, WAL_WARN_BYTES};
@@ -1842,143 +1843,8 @@ impl LocalVault {
     }
 
     fn grant_inner(&self, g: GrantRequest, actor: &Actor) -> Result<Grant> {
-        let stamp = actor.stamp();
-        let (row, facts_own) = {
-            let keys = self.keys.read();
-            let conn = self.conn.lock();
-            let row = self.find_row(&conn, &keys, &g.selector)?;
-            let f = self.facts_for(&conn, &keys, &row.meta, actor)?;
-            (row.clone(), (f.own_ws_has_grant, f.handoff_ceiling))
-        };
-        let (facts_own, facts_handoff_ceiling) = facts_own;
-        let m = &row.meta;
-        if m.status != SecretStatus::Active {
-            return Err(VaultError::conflict("secret_not_active", "that secret is disabled or destroyed"));
-        }
-        if !m.kind.grantable() {
-            return Err(VaultError::forbidden(
-                "not_grantable",
-                "the server login is the owner's alone: it is never granted to an agent, a job or an App",
-            ));
-        }
-        if g.delivery == Delivery::None {
-            return Err(VaultError::bad_request("bad_delivery", "pick a delivery"));
-        }
-        if g.delivery.level() > m.delivery_ceiling.level() {
-            return Err(VaultError::forbidden(
-                "delivery_above_ceiling",
-                format!("this secret can be delivered at most as {}", m.delivery_ceiling),
-            ));
-        }
-        if g.delivery == Delivery::Agent {
-            let keys = self.keys.read();
-            let conn = self.conn.lock();
-            let v = self.decrypt_version(&conn, &keys, m, m.latest_version)?;
-            agent_store::check_agent_delivery(m.kind, &[Delivery::Agent], Some(v.expose()))?;
-        }
-        match g.consumer.kind {
-            ConsumerKind::App | ConsumerKind::Widget => {
-                return Err(VaultError::bad_request("consumer_reserved", "app and widget grants aren't available yet"))
-            }
-            ConsumerKind::Workspace | ConsumerKind::Session | ConsumerKind::PublishedService => {}
-            // `k2 job` runs (item 5): user secrets only, id `<ws>/<job>`.
-            ConsumerKind::Job if m.namespace == Namespace::User && g.consumer.job_workspace().is_some() => {}
-            // Compute jobs on nodes (secret-env SE13/SE14): user secrets
-            // only, `<ws>/<node or *>`, env delivery only in v1.
-            // Lane grants (V26) are the same: `<ws>/@lane-<seat>`.
-            ConsumerKind::Compute if m.namespace == Namespace::User && g.consumer.is_compute_target() => {
-                if g.delivery != Delivery::Env {
-                    return Err(VaultError::bad_request("bad_delivery", "a compute job gets a secret as env only (--as env)"));
-                }
-            }
-            ConsumerKind::Engine | ConsumerKind::Daemon if m.namespace == Namespace::System => {}
-            // Garden v3 data sources [GV42]: a daemon consumer `source:<id>`
-            // may hold a User secret (fetch only, narrowed to one origin by
-            // the caller). Not a new consumer kind, so older binaries still
-            // read every grant.
-            ConsumerKind::Daemon
-                if m.namespace == Namespace::User && g.consumer.id.starts_with("source:") && g.delivery == Delivery::Fetch => {}
-            _ => return Err(VaultError::bad_request("bad_consumer", "that consumer can't hold this secret")),
-        }
-        if g.consumer.id.is_empty() || g.consumer.id.len() > 128 {
-            return Err(VaultError::bad_request("bad_consumer", "consumer id"));
-        }
-        let env_name = match (&g.env_name, g.delivery) {
-            (Some(n), _) => {
-                crate::delivery::validate_env_name(n)?;
-                Some(n.clone())
-            }
-            (None, Delivery::Env) => {
-                let n = crate::delivery::default_env_name(&m.name);
-                crate::delivery::validate_env_name(&n)?;
-                Some(n)
-            }
-            _ => None,
-        };
-        let file_name = match &g.file_name {
-            Some(n) => {
-                crate::delivery::validate_file_name(n)?;
-                Some(n.clone())
-            }
-            None => None,
-        };
-        let hosts_narrowed = match &g.hosts_narrowed {
-            Some(h) => {
-                let n = hosts::normalise_list(h, true)?;
-                if n.iter().any(|x| !m.hosts.contains(x)) {
-                    return Err(VaultError::bad_request("hosts_not_subset", "a grant can only narrow the secret's sites"));
-                }
-                Some(n)
-            }
-            None => None,
-        };
-        let facts = Facts {
-            namespace: m.namespace,
-            scope: &m.scope,
-            created_by: &m.created_by,
-            human_given: m.human_given,
-            own_ws_has_grant: facts_own,
-            handoff_ceiling: facts_handoff_ceiling, owner_only: !m.kind.grantable(),
-        };
-        if let Err(e) = policy::can_grant(actor, &facts, &g.consumer, g.delivery, m.default_delivery) {
-            return Err(self.deny(Entry::new("grant", &stamp, "deny").secret(&m.id, None).consumer(g.consumer.label()), e));
-        }
-        if let Some(x) = &g.expires_at {
-            parse_ts(x).ok_or_else(|| VaultError::bad_request("bad_expiry", "expiry must be RFC 3339"))?;
-        }
-        let grant = Grant {
-            id: uuid::Uuid::new_v4().to_string(),
-            secret_id: m.id.clone(),
-            version_selector: g.version.map(|v| v.to_string()).unwrap_or_else(|| "latest".into()),
-            consumer: g.consumer.clone(),
-            delivery: g.delivery,
-            env_name,
-            file_name,
-            hosts_narrowed,
-            granted_by: stamp.clone(),
-            granted_at: ts(now()),
-            expires_at: g.expires_at.clone(),
-        };
-        let g2 = grant.clone();
-        self.mutate(true, |tx, keys| {
-            // One grant per (secret, consumer, delivery): replace.
-            tx.execute(
-                "DELETE FROM grants WHERE secret_id = ?1 AND consumer_kind = ?2 AND consumer_id = ?3 AND delivery = ?4",
-                params![g2.secret_id, g2.consumer.kind.as_str(), g2.consumer.id, g2.delivery.as_str()],
-            )?;
-            let mac = hmac(&keys.row, &grant_mac_input(&g2));
-            tx.execute(
-                "INSERT INTO grants (id, secret_id, version_selector, consumer_kind, consumer_id, delivery, env_name, file_name, hosts_narrowed, granted_by, granted_at, expires_at, row_mac)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
-                params![
-                    g2.id, g2.secret_id, g2.version_selector, g2.consumer.kind.as_str(), g2.consumer.id, g2.delivery.as_str(),
-                    g2.env_name, g2.file_name, g2.hosts_narrowed.as_ref().map(|h| serde_json::to_string(h).expect("hosts")),
-                    g2.granted_by, g2.granted_at, g2.expires_at, mac.to_vec()
-                ],
-            )?;
-            Ok(((), vec![Entry::new("grant", &stamp, "ok").secret(&g2.secret_id, None).consumer(g2.consumer.label())]))
-        })?;
-        Ok(grant)
+        let mut made = self.grant_many(vec![g], actor)?;
+        made.pop().ok_or_else(|| VaultError::internal("no grant was made"))
     }
 
     fn revoke_inner(&self, grant_id: &str, actor: &Actor) -> Result<()> {
