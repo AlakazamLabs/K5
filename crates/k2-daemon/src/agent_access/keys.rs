@@ -5,7 +5,7 @@
 //! | Route | Method | Who |
 //! |---|---|---|
 //! | `/cli/approve/keys/challenge` | POST | an Owner or Admin's own desktop login: a 32-byte challenge for this login session only, once, 10 minutes |
-//! | `/cli/approve/keys/add` | POST | the same login session: the phone's App Attest enrolment over that challenge, for one of the person's paired phones |
+//! | `/cli/approve/keys/add` | POST | the same login session, with its password confirmed ([`ENROL_CONFIRM`]): the phone's App Attest enrolment over that challenge, for one of the person's paired phones |
 //! | `/cli/approve/keys/list` | GET | a login (its own keys; an Owner login everyone's), the owner token (everyone's) |
 //! | `/cli/approve/keys/remove` | POST | a login (its own keys; an Owner login anyone's), the owner token (anyone's) |
 //!
@@ -325,6 +325,30 @@ pub(crate) fn add(door: &Door, body: &Value, verify: Verifier) -> CliResponse {
     }
 }
 
+/// The enrolment's confirm is missing or spent.
+fn enrol_confirm_required(username: &str, device_id: &str) -> CliResponse {
+    CliResponse {
+        status: "403 Forbidden",
+        content_type: "application/json",
+        body: json!({ "ok": false, "error": {
+            "code": super::presence::CONFIRM_REQUIRED,
+            "hint": "adding a phone's approver keys asks for your sign-in password: confirm it's you (a confirm works once, for this phone, within 60 seconds), then send it again with confirmToken",
+            "action": ENROL_CONFIRM,
+            "secretId": format!("{username}:{device_id}"),
+        }})
+        .to_string(),
+    }
+}
+
+/// Use up the confirm this login made for this phone.
+fn take_confirm(username: &str, device_id: &str, token: &str) -> Result<(), CliResponse> {
+    let vault = crate::vault::get().map_err(|e| refuse(503, "vault_closed", format!("the vault isn't open ({}), so your password can't be checked now: {}", e.code, e.hint)))?;
+    match vault.confirm.take(token, ENROL_CONFIRM, Some(&format!("{username}:{device_id}")), &format!("connect:{username}")) {
+        Ok(k2_vault::HumanProof::Confirmed { method }) if method == crate::vault_routes::presence::CONNECT_PASSWORD => Ok(()),
+        _ => Err(enrol_confirm_required(username, device_id)),
+    }
+}
+
 fn add_inner(door: &Door, body: &Value, verify: Verifier, now: i64) -> Result<Value, CliResponse> {
     let (username, session_id) = desktop_admin(door)?;
     let bundle = bundle_of(body)?;
@@ -337,9 +361,12 @@ fn add_inner(door: &Door, body: &Value, verify: Verifier, now: i64) -> Result<Va
             "deviceId must name one of your paired phones (the challenge's phones list); pair the phone first",
         ));
     };
-    // 0.47.0: no confirm; the signed-in Owner or Admin's
-    // own session and their own paired phone decide (a token from an older
-    // phone is ignored).
+    // The person's own password, once, for this login and this phone.
+    let token = body.get("confirmToken").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+    let Some(token) = token else {
+        return Err(enrol_confirm_required(username, device_id));
+    };
+    take_confirm(username, device_id, token)?;
     let (challenge, _, _) = k2_approve::attest::parse_enrol_client_data(&bundle.client_data)
         .map_err(|e| refuse(400, attestation_code(&e), e))?;
     take_challenge(&challenge, session_id, username, device_id, now).map_err(|(c, h)| refuse(403, c, h))?;

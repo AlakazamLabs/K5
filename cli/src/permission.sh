@@ -1051,7 +1051,7 @@ sys.exit(2)
 import json, sys
 v = json.load(sys.stdin)
 sys.stderr.write("Challenge for this phone (good for %d minutes, once): %s\n" % (v["expiresInSecs"] // 60, v["challenge"]))
-sys.stderr.write("On the phone: K2 -> Settings -> Approver keys -> Enrol, enter this challenge, then send the file it makes to this computer.\n")
+sys.stderr.write("On the phone: K2 -> Settings -> Approvals -> Approver keys -> Share public keys, enter this challenge, then send the file it makes to this computer.\n")
 '
     if [ -z "$bundle" ]; then
         printf 'Path of the enrolment file the phone made: ' >&2

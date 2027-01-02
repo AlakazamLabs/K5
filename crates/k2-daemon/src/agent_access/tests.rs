@@ -92,7 +92,9 @@ pub(super) fn assert_refused(r: &CliResponse, status: &str, want: &str) {
 /// A fresh one-use confirm, as `/cli/vault/confirm/finish` mints it after
 /// a person confirmed (`stamp`: `owner` or `connect:<login>`).
 pub(super) fn confirm(action: &str, bound: &str, stamp: &str) -> String {
-    crate::vault::ensure_test_vault().confirm.mint(action, Some(bound), stamp, "local-auth")
+    // Only the person's own password adds a phone's keys.
+    let method = if action == keys::ENROL_CONFIRM { crate::vault_routes::presence::CONNECT_PASSWORD } else { "local-auth" };
+    crate::vault::ensure_test_vault().confirm.mint(action, Some(bound), stamp, method)
 }
 
 /// A confirm for loosening `toggle` on `ws`.
@@ -437,17 +439,17 @@ fn only_the_persons_own_desktop_login_enrols() {
     assert_refused(&keys::challenge(&door, &json!({})), "403 Forbidden", "approver_role_required");
 }
 
-/// Enrolling a phone's approver keys (0.47.0): the person's own desktop
-/// sign-in and their own paired phone, no confirm.
+/// Enrolling a phone's approver keys: the person's own desktop sign-in,
+/// their own paired phone and their password.
 #[test]
-fn enrolling_needs_no_confirm() {
+fn enrolling_takes_the_persons_password() {
     let _home = crate::test_support::TempHome::new();
     let user = login("ep", Role::Admin);
     pair(&user, "dev-ep");
     let (_, door) = desktop(&user);
     let k = PhoneKeys::new();
     let c = challenge_of(&door, "dev-ep");
-    let r = keys::add(&door, &json!({ "bundle": bundle(&c, &k), "deviceId": "dev-ep" }), fake_attest);
+    let r = keys::add(&door, &add_body(&c, &k, &user, "dev-ep"), fake_attest);
     assert_eq!(r.status, "200 OK", "{}", r.body);
 }
 

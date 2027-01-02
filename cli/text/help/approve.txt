@@ -40,7 +40,7 @@ your phone, approved with Face ID; OFF needs none):
   k2 approve keys enrol --login <you> [--device <id>] [--bundle <file>] [--json]
       At your computer only, signed in as yourself (your password, typed
       hidden; never a phone, the owner token or an agent). Shows a
-      challenge for the phone's Approver keys screen, then imports the
+      challenge for the phone (Settings, Approvals, Approver keys), then imports the
       enrolment file the phone makes. Owner or Admin. Exit 3 refused.
   k2 approve keys list [--json]      your keys (an Owner: everyone's)
   k2 approve keys remove <key-id>    remove a phone's keys (both of them)

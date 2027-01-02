@@ -489,7 +489,6 @@ pub const REMOVED: &[&str] = &[
     "vault-move",
     "box-move-export",
     "agent-access-on",
-    "approver-key-enrol",
     "llm-auto-next",
     "owner-login",
     "isolation-layout",
