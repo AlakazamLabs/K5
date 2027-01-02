@@ -551,8 +551,7 @@ fn refused_body(path: &str, body: &Value, own: &Own) -> Option<CliResponse> {
         "/cli/chat/rename" | "/cli/chat/release-names" | "/cli/chat/toggle-pin" | "/cli/chat/archive" | "/cli/chat/restore" => {
             let provider = body.get("provider").and_then(Value::as_str).unwrap_or("");
             let sid = body.get("session_id").and_then(Value::as_str).unwrap_or("");
-            (!provider.is_empty() && !sid.is_empty() && !chat_is_own(provider, sid, own))
-                .then(|| own_only("an agent changes its own workspace's chats only"))
+            (!chat_is_own(provider, sid, own)).then(|| own_only("an agent changes its own workspace's chats only"))
         }
         _ => None,
     }

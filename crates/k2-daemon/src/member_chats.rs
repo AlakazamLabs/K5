@@ -133,7 +133,12 @@ pub fn gate(path: &str, query: &str, owner_token: &str, body: &[u8]) -> Option<C
     let v: Value = serde_json::from_slice(body).ok()?;
     let text = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
     let (provider, id) = (text("provider"), text(id_field));
-    if provider.is_empty() || id.is_empty() || MemberChats::now().has(&provider, &id) {
+    let passes = match provider.is_empty() || id.is_empty() {
+        // The seed's own handler answers a request that names no chat.
+        true => continued,
+        false => MemberChats::now().has(&provider, &id),
+    };
+    if passes {
         return None;
     }
     if continued {

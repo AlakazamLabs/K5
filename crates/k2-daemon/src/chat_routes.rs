@@ -273,6 +273,9 @@ pub fn handle_rename(body: &[u8]) -> CliResponse {
         Ok(v) => v,
         Err(e) => return CliResponse::bad_request(format!("invalid JSON body: {e}")),
     };
+    if parsed.provider.trim().is_empty() || parsed.session_id.trim().is_empty() {
+        return CliResponse::bad_request("Missing 'provider' or 'session_id' parameter");
+    }
     match ch::rename_session_scoped(
         &parsed.provider,
         &parsed.session_id,
@@ -441,6 +444,9 @@ pub fn handle_toggle_pin(body: &[u8]) -> CliResponse {
         Ok(v) => v,
         Err(e) => return CliResponse::bad_request(format!("invalid JSON body: {e}")),
     };
+    if parsed.provider.trim().is_empty() || parsed.session_id.trim().is_empty() {
+        return CliResponse::bad_request("Missing 'provider' or 'session_id' parameter");
+    }
     match ch::toggle_pin(&parsed.provider, &parsed.session_id, parsed.pinned) {
         Ok(()) => {
             k2_core::agent_hooks::emit(
