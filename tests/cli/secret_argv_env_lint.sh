@@ -60,6 +60,7 @@ EXCEPTIONS=(
     "mail.sh|M_PASS_REF|where the password is kept (env:<VAR> or a file path), not the password; the password rides stdin"
     "permission.sh|K2_PW|the --why text or a workspace name, not a password"
     "vault.sh|login|the owner login's username typed at the prompt, not a secret; the password typed with it rides stdin"
+    "compute-secrets.sh|login*1|the owner login's username typed at the prompt, not a secret; the password typed with it rides stdin"
     "agent-hire.sh|--key|an idempotency key or an API key's id, not a secret"
     "app-auth.sh|--apns-key|the path of the APNs key file (.p8), not the key"
     "compute-provenance.sh|--owner-key|the owner's public key fingerprint"
