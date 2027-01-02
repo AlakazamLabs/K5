@@ -126,7 +126,7 @@ echo "== the study page lists the card =="
 page="$(sed -n '/^_study_page_permissions() {$/,/^}$/p' "$CLI_BASH_SOURCE")"
 expect_has "study: the section" "$page" "## A secret for your compute jobs"
 expect_has "study: the line" "$page" "k2 permission request vault.grant-compute node=<node> secret=NAME --why"
-expect_has "study: the owner at the desktop" "$page" "allows it at the desktop"
+expect_has "study: one yes, on any device" "$page" "allows the whole card once, on any device"
 
 echo ""
 echo "compute_secret_card_cli: $pass passed, $fail failed"
