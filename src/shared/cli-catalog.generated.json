@@ -2755,7 +2755,7 @@
    },
    {
     "name": "compute secrets change",
-    "usage": "k2 compute secrets change NAME [k2 vault rotate's flags]",
+    "usage": "k2 compute secrets change NAME [the flags of k2 vault rotate]",
     "description": "A new value for a secret (k2 vault rotate): every node it is shared with has it from the next job on."
    },
    {
