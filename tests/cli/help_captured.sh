@@ -183,7 +183,7 @@ printf '%s\n' "Error: Cannot connect to K2." \
 # no_port <kind> <args...>: the form with no port and no token. Where bash
 # stops it at the connection gate (exit 1, stdout empty, the gate's lines
 # on stderr), the binary's own answer must be the same bytes; else (or a C
-# row) the binary hands it to bash.
+# row) the binary hands it to bash, or is publish, which answers its help.
 gated=0
 no_gate=0
 no_port() {
@@ -198,6 +198,12 @@ no_port() {
         fi
     fi
     no_gate=$((no_gate + 1))
+    # publish answers its own help with no port (crates/k5-cli/src/families/
+    # publish.rs): the same bytes as bash.
+    if [ "$kind" != C ] && [ "$1" = publish ]; then
+        native "$EMPTY" -- "$@"
+        return
+    fi
     handed "$EMPTY" -- "$@"
 }
 
