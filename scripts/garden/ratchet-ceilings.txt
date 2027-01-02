@@ -28,7 +28,7 @@
 6617 crates/k2-core/src/skin.rs
 4778 crates/k2-daemon/src/mail/jmap.rs
 5843 src/renderer/kessel-term/TerminalPane.tsx
-5526 crates/k2-daemon/src/overlay_routes.rs
+5532 crates/k2-daemon/src/overlay_routes.rs
 5182 src/renderer/components/Settings/sections/ProjectsSection.tsx
 4593 crates/k2-sql/src/ops.rs
 4901 crates/k2-daemon/src/project_group_routes.rs
@@ -96,3 +96,4 @@ held crates/k2-core/src/db/mod.rs migrations in flight until migrations come fro
 # overlay_routes.rs 5722->5519, its ceiling 5722->5526 (7 lines of room): the design notes have a module of their own.
 # TerminalPane.tsx 5838->5843 (+5): a terminal starts under the login that asked for it; its words are in notStarted.ts.
 # CodeEditor.tsx 1078->1096 (+18): a place that comes into view with the text; to a file of its own with the next change there.
+# overlay_routes.rs 5526->5532 (+6): an address in other capitals is the same chat; back to 5526 or lower when code moves out of it.
