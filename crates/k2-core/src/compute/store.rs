@@ -184,6 +184,7 @@ pub fn insert_pending_node_via(
     if via != "code" && via != "ticket" {
         return Err(format!("enrolled_via {via:?}"));
     }
+    not_an_id(conn, id, name)?;
     let os = labels.get("os").cloned();
     let arch = labels.get("arch").cloned();
     conn.execute(
@@ -251,10 +252,29 @@ pub fn latest_node_by_fp(conn: &Connection, fp: &str) -> Option<NodeRow> {
     .flatten()
 }
 
-/// Resolve a node token: id, or live name.
+/// Resolve a node token: a live node's id, a live node's name, or the id of
+/// a removed one. The id comes first: no name ever stands for another node's
+/// id.
 pub fn find_node(conn: &Connection, token: &str) -> Option<NodeRow> {
     let t = token.trim();
-    live_node_by_name(conn, t).or_else(|| node_by_id(conn, t))
+    let by_id = node_by_id(conn, t);
+    if by_id.as_ref().is_some_and(|n| n.state != "revoked") {
+        return by_id;
+    }
+    live_node_by_name(conn, t).or(by_id)
+}
+
+/// May a new node take `name`? Not one a live node has, nor any node's id.
+pub fn name_free(conn: &Connection, name: &str) -> bool {
+    live_node_by_name(conn, name).is_none() && node_by_id(conn, name).is_none()
+}
+
+/// The floor under every way a node gets its name: another node's id is none.
+fn not_an_id(conn: &Connection, id: &str, name: &str) -> Result<(), String> {
+    match node_by_id(conn, name) {
+        Some(n) if n.id != id => Err(format!("'{name}' is another node's id, so it can't be a name")),
+        _ => Ok(()),
+    }
 }
 
 pub fn list_nodes(conn: &Connection, include_revoked: bool) -> Vec<NodeRow> {
@@ -316,6 +336,7 @@ pub fn revoke_node(conn: &Connection, id: &str, by: &str, at: i64) -> Result<(),
 }
 
 pub fn rename_node(conn: &Connection, id: &str, name: &str) -> Result<(), String> {
+    not_an_id(conn, id, name)?;
     conn.execute("UPDATE compute_nodes SET name = ?2 WHERE id = ?1", params![id, name])
         .map_err(|e| e.to_string())
         .map(|_| ())
@@ -2289,6 +2310,13 @@ mod tests {
         // The name and key are free again after a revoke.
         insert_pending_node(&c, "n3", "mini-1", "fp1", "pem", &labels(), "owner", "1", 9).unwrap();
         assert_eq!(find_node(&c, "mini-1").unwrap().id, "n3");
+        // An id is found before a name, and no node is named like one.
+        assert!(!name_free(&c, "n3") && !name_free(&c, "mini-1") && name_free(&c, "mini-7"));
+        assert!(insert_pending_node(&c, "n4", "n3", "fp4", "pem", &labels(), "owner", "1", 9).unwrap_err().contains("another node's id"));
+        insert_pending_node(&c, "n4", "mini-4", "fp4", "pem", &labels(), "owner", "1", 9).unwrap();
+        assert!(rename_node(&c, "n4", "n3").unwrap_err().contains("another node's id"));
+        c.execute("UPDATE compute_nodes SET name = 'n3' WHERE id = 'n4'", []).unwrap();
+        assert_eq!(find_node(&c, "n3").unwrap().id, "n3", "one named so before");
     }
 
     #[test]

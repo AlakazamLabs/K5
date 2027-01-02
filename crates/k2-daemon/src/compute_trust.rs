@@ -2399,7 +2399,7 @@ pub fn seat_node_local_name(roster_name: &str, seat: &str) -> String {
     };
     let db = k2_core::db::shared();
     let conn = db.lock();
-    let free = |n: &str| compute::enroll::valid_name(n) && store::live_node_by_name(&conn, n).is_none();
+    let free = |n: &str| compute::enroll::valid_name(n) && store::name_free(&conn, n);
     let first = clean(roster_name);
     if free(&first) {
         return first;

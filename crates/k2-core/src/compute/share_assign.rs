@@ -755,7 +755,7 @@ pub fn expire_inbox(conn: &Connection, now: i64) -> Vec<InboxRow> {
 /// A node name for a shared node here: its own name when free, else
 /// `<name>-<owner host's first label>`, else numbered (§5.3).
 pub fn local_name(conn: &Connection, name: &str, owner_host: &str) -> String {
-    let free = |n: &str| super::enroll::valid_name(n) && super::store::live_node_by_name(conn, n).is_none();
+    let free = |n: &str| super::enroll::valid_name(n) && super::store::name_free(conn, n);
     if free(name) {
         return name.to_string();
     }
