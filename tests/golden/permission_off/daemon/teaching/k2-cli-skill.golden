@@ -1,7 +1,7 @@
 ---
 k2_skill: k2-cli
-skill_version: 76
-skill_checksum: fc4a1c9cf395e387
+skill_version: 77
+skill_checksum: 3988e130e3902074
 name: k2-cli
 description: K2 CLI reference — msg, inbox, activity, connections, heartbeat, remind. Use it for remind me, reminder, alarm, follow up later, at <time>, every morning, schedule, cron
 ---
@@ -107,6 +107,7 @@ Older conversations:      k2 sessions --past --search "<words>" ; k2 sessions sh
 Talk to one:              k2 msg <ws>/<handle> "…"   or   k2 msg --session <id> "…" (reopens it)
 Reopen without a message: k2 sessions open <id> [--name <name>]  — prints its address
 Start a helper:           k2 sessions new <name> --brief <file>   ; stop: k2 sessions stop <name>
+Rename a running one:     k2 sessions rename <name> <new-name>  (old addresses still reach it)
 Clear stopped helpers:    k2 sidecar archive <name>  or  k2 sidecar archive --all-stopped  (the conversation stays)
 One conversation never runs twice; opening a live one prints its address.
 ```

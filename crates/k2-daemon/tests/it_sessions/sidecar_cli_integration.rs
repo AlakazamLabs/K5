@@ -2325,6 +2325,158 @@ async fn rename_keeps_old_addresses_notifies_the_live_chat_and_reserves_the_name
     assert_eq!(std::fs::read_to_string(&brief_path).expect("brief"), brief_before);
 }
 
+/// Every `tab_title_changed` of `tab` waiting on `rx`.
+fn tab_titles_on(
+    rx: &mut tokio::sync::broadcast::Receiver<k2_daemon::session_events::SessionEvent>,
+    tab: &str,
+) -> Vec<(String, bool)> {
+    use tokio::sync::broadcast::error::TryRecvError;
+    let mut out = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(k2_daemon::session_events::SessionEvent::TabTitleChanged { tab_id, title, locked, .. }) if tab_id == tab => {
+                out.push((title, locked));
+            }
+            Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
+            Err(_) => return out,
+        }
+    }
+}
+
+/// A rename that no window made (the CLI's): the program goes on in the same
+/// process and session, a message to the old and to the new address gets to
+/// it once each, and the tab's title is kept and told to every client once,
+/// so a second window and the phone show it.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rename_keeps_the_process_and_titles_the_tab_on_every_client() {
+    let env = setup();
+    // This claude keeps every line typed into it.
+    let typed = env.home.join("typed.log");
+    k2_core::test_env::write_executable(
+        &env.home.join("shim").join("claude"),
+        &format!("#!/bin/sh\n{}exec /usr/bin/tee -a '{}'\n", k2_core::test_env::AGENT_READY_SCREEN, typed.display()),
+    );
+    let d = futures_block(test_harness::start(OWNER));
+    let ws = seed_ws(&env, &unique("rp"));
+    let v = ok_new(&new_sidecar(d.port, OWNER, &ws, "Reviewer", "claude", None));
+    let (cid, pg) = (v["conversationId"].as_str().expect("cid").to_string(), v["paneGroupId"].as_str().expect("pg").to_string());
+    let agent = format!("tab-{pg}");
+    let tab = k2_core::sidecar::adopted_tab_id(&pg);
+    assert!(layout_tab(&layout(&ws), &pg).is_some(), "the chat has a saved tab");
+    let before = k2_daemon::v2_session_map::lookup_by_agent_name(&agent).expect("live session");
+    let pid = before.child_pid().expect("pid");
+    k2_daemon::activity_store::apply(&before.session_id.to_string(), k2_core::activity::Evidence::LegacyHook("start"));
+
+    let (mut one, mut two) = (k2_daemon::session_events::subscribe(), k2_daemon::session_events::subscribe());
+    let rename = |name: &str| {
+        post(
+            d.port,
+            "/cli/chat/rename",
+            OWNER,
+            &serde_json::json!({ "provider": "claude", "session_id": cid, "custom_name": name, "project_path": ws.path.to_string_lossy() }),
+        )
+    };
+    let r = rename("Critic");
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    let after = k2_daemon::v2_session_map::lookup_by_agent_name(&agent).expect("still live");
+    assert_eq!(after.session_id, before.session_id, "the same session");
+    assert_eq!(after.child_pid(), Some(pid), "the same process");
+    assert!(after.is_child_alive());
+
+    for rx in [&mut one, &mut two] {
+        assert_eq!(tab_titles_on(rx, &tab), [("Critic".to_string(), true)], "told once, locked");
+    }
+    let kept = k2_core::db_ops::tab_titles_for_project(&ws.id).expect("tab titles");
+    assert!(kept.iter().any(|t| t.tab_id == tab && t.title == "Critic" && t.locked), "{kept:?}");
+    let phone = req(d.port, "GET", &format!("/cli/companion/sessions?token={}", enc(OWNER)), None);
+    assert_eq!(phone.status, 200, "{}", phone.body);
+    let rows = json(&phone.body);
+    let row = rows.as_array().expect("rows").iter().find(|r| r["agentName"] == agent.as_str() || r["tabId"] == tab.as_str());
+    assert_eq!(row.expect("the chat on the phone")["label"], "Critic", "{rows}");
+
+    // Only the capitals: the tab shows them, the address stays.
+    let r = rename("CRITIC");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(json(&r.body).get("previousAddress").is_none(), "{}", r.body);
+    assert_eq!(tab_titles_on(&mut one, &tab), [("CRITIC".to_string(), true)]);
+
+    for (addr, text, moved) in [
+        ("reviewer", "by-the-old-name", true),
+        ("1", "by-the-number", true),
+        ("critic", "by-the-new-name", false),
+        ("Critic", "in-capitals", false),
+    ] {
+        let r = req(
+            d.port,
+            "POST",
+            &format!("/cli/workspace/msg?token={OWNER}&workspace={}&text={text}&from=k2", enc(&format!("{}/{addr}", ws.handle))),
+            None,
+        );
+        assert_eq!(r.status, 200, "{addr}: {}", r.body);
+        assert_eq!(json(&r.body)["success"], true, "{addr}: {}", r.body);
+        assert_eq!(json(&r.body).get("movedFrom").is_some(), moved, "{addr}: {}", r.body);
+    }
+    let all = ["by-the-old-name", "by-the-number", "by-the-new-name", "in-capitals", "address is now"];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let text = || std::fs::read_to_string(&typed).unwrap_or_default();
+    while !all.iter().all(|t| text().contains(t)) {
+        assert!(Instant::now() < deadline, "not everything arrived: {:?}", text());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    // Long enough for a second copy to show.
+    std::thread::sleep(Duration::from_secs(2));
+    for t in all {
+        assert_eq!(text().matches(t).count(), 1, "{t} arrives once: {:?}", text());
+    }
+    assert_eq!(after.child_pid(), Some(pid));
+}
+
+/// An agent renames a chat of its own workspace, one a person opened too,
+/// and never another workspace's.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_agent_renames_any_chat_of_its_own_workspace_only() {
+    let env = setup();
+    let d = futures_block(test_harness::start(OWNER));
+    let (ws, other) = (seed_ws(&env, &unique("ra")), seed_ws(&env, &unique("rb")));
+    let passport = live_session_passport(&ws, &ws.id, "claude", &[]);
+    let chat_in = |w: &Ws| {
+        let v = ok_new(&new_sidecar(d.port, OWNER, w, "Reviewer", "claude", None));
+        let cid = v["conversationId"].as_str().expect("cid").to_string();
+        plant_claude_transcript(&env, w, &cid);
+        cid
+    };
+    let (own, foreign) = (chat_in(&ws), chat_in(&other));
+    let rename = |cid: &str, path: &Path| {
+        post(
+            d.port,
+            "/cli/chat/rename",
+            &passport,
+            &serde_json::json!({ "provider": "claude", "session_id": cid, "custom_name": "Critic", "project_path": path.to_string_lossy() }),
+        )
+    };
+    let r = rename(&own, &ws.path);
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(json(&r.body)["address"], format!("{}/critic", ws.handle), "{}", r.body);
+    // What the phone reads: names keyed `<provider>:<id>`, a provider in every row.
+    let read = |route: &str| {
+        let r = req(d.port, "GET", &format!("{route}?token={OWNER}&project_path={}", enc(&ws.path.to_string_lossy())), None);
+        assert_eq!(r.status, 200, "{route}: {}", r.body);
+        json(&r.body)
+    };
+    assert_eq!(read("/cli/chat/custom-names")[format!("claude:{own}").as_str()], "Critic");
+    let list = read("/cli/chat/list");
+    let rows = list.as_array().expect("rows");
+    assert!(rows.iter().any(|r| r["sessionId"] == own.as_str() && r["provider"] == "claude"), "{list}");
+    assert!(rows.iter().all(|r| r["provider"].as_str().is_some_and(|p| !p.is_empty())), "{list}");
+    for path in [&ws.path, &other.path] {
+        let r = rename(&foreign, path);
+        assert_eq!((r.status, error_code(&r).as_str()), (403, "own_workspace_only"), "{}", r.body);
+    }
+}
+
 // ── Session origin (S8a) ────────────
 
 /// A passport opens only agent sessions. Through the person door

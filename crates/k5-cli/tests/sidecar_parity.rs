@@ -72,6 +72,10 @@ fn stdin(bytes: &'static [u8], c: Case) -> Case {
 /// A list with one sidecar that resumes its conversation (`restart`).
 const RESTART_LIST: &str = r#"{"workspace":"acme","sidecars":[{"address":"acme/alice","handle":"alice","name":"alice","harness":"claude","resumable":true}]}"#;
 
+/// A roster with one chat (`rename`), and the chat's rename.
+const ROSTER: &str = r#"{"ok":true,"workspace":{"handle":"acme","path":"/srv/acme","id":"w"},"sessions":[{"role":"chat","address":"acme/18","handle":"18","cli":"claude","conversationId":"c-18","paneGroupId":"p-18"}]}"#;
+const RENAMED: &str = r#"{"success":true,"conversationId":"c-18","address":"acme/studio","previousAddress":"acme/18"}"#;
+
 fn list() -> String {
     r#"{"workspace":"acme é","live":1,"cap":4,"agentsCanManage":true,"sidecars":[
         {"address":"acme/alice","name":"alice with a very long name indeed","harness":"claude","state":"live","createdBy":"agent acme/main","lastSeenAt":1763600000,
@@ -601,6 +605,35 @@ fn sidecar_verbs_answer_as_the_shell_does() {
             vec![ok(r#"{"address":"acme/alice","stopped":false}"#)],
             owner_and_port,
             0,
+            1,
+        ),
+        // covers: sidecar rename
+        case(
+            "rename: the roster, then the chat's rename",
+            &["rename", "18", "Studio"],
+            &[],
+            vec![ok(ROSTER), ok(RENAMED)],
+            owner_and_port,
+            0,
+            2,
+        ),
+        // covers: sidecar rename --json
+        case(
+            "rename --json",
+            &["rename", "18", "Studio", "--json"],
+            &[],
+            vec![ok(ROSTER), ok(RENAMED)],
+            owner_and_port,
+            0,
+            2,
+        ),
+        case(
+            "rename, a number as the new name: nothing sent",
+            &["rename", "18", "7"],
+            &[],
+            vec![ok(ROSTER)],
+            owner_and_port,
+            2,
             1,
         ),
         // covers: sidecar archive

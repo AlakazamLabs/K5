@@ -1,7 +1,7 @@
 ---
 k2_skill: k5-cli
-skill_version: 76
-skill_checksum: 57b108daa50c335c
+skill_version: 77
+skill_checksum: 1aba2cac605c3e0a
 skill_brand: 042aa0f7e8022829
 name: k5-cli
 description: K5 CLI reference — msg, inbox, activity, connections, heartbeat, remind. Use it for remind me, reminder, alarm, follow up later, at <time>, every morning, schedule, cron
@@ -108,6 +108,7 @@ Older conversations:      k5 sessions --past --search "<words>" ; k5 sessions sh
 Talk to one:              k5 msg <ws>/<handle> "…"   or   k5 msg --session <id> "…" (reopens it)
 Reopen without a message: k5 sessions open <id> [--name <name>]  — prints its address
 Start a helper:           k5 sessions new <name> --brief <file>   ; stop: k5 sessions stop <name>
+Rename a running one:     k5 sessions rename <name> <new-name>  (old addresses still reach it)
 Clear stopped helpers:    k5 sidecar archive <name>  or  k5 sidecar archive --all-stopped  (the conversation stays)
 One conversation never runs twice; opening a live one prints its address.
 ```

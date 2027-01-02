@@ -76,6 +76,7 @@ assert_contains "help: archive" "$out" "$BRAND_CLI sidecar archive <name>|--all-
 assert_contains "help: access" "$out" "$BRAND_CLI sidecar access on|off|status [--workspace <ws>]"
 assert_contains "help: harnesses" "$out" "$BRAND_CLI sidecar harnesses [--workspace <ws>] [--json]"
 assert_contains "help: restart" "$out" "$BRAND_CLI sidecar restart <name>|<number> [--workspace <ws>] [--force] [--json]"
+assert_contains "help: rename" "$out" "$BRAND_CLI sidecar rename <name>|<number> <new-name> [--workspace <ws>] [--json]"
 assert_contains "help: any harness it lists" "$out" "--harness takes any id $BRAND_CLI sidecar harnesses lists"
 assert_absent "help: no fixed list of harnesses" "$out" "agy (Antigravity), cursor-agent"
 assert_contains "help: name vs tab label" "$out" "set-label sets only its tab's label"
@@ -109,6 +110,11 @@ capture_nod sidecar archive one --all-stopped
 assert_eq "archive with both exit 2" "$rc" "2"
 capture_nod sidecar stop
 assert_eq "stop without a name exit 2" "$rc" "2"
+capture_nod sidecar rename one
+assert_eq "rename without a new name exit 2" "$rc" "2"
+capture_nod sidecar rename one Night Shift
+assert_eq "rename with three names exit 2" "$rc" "2"
+assert_contains "rename: a name with spaces is quoted" "$out" "a name with spaces goes in quotes"
 capture_nod sidecar access maybe
 assert_eq "access bad action exit 2" "$rc" "2"
 capture_nod sidecar frobnicate
@@ -241,7 +247,7 @@ class H(BaseHTTPRequestHandler):
         elif parsed.path == "/cli/sidecar/stop":
             out = {"ok": True, "address": "k2/" + name, "stopped": name != "sleepy", "state": "asleep"}
         elif parsed.path == "/cli/sidecar/list" and (q.get("workspace") or [""])[0] == "restartws":
-            rows = [{"address": "k2/" + h, "handle": h, "name": nm, "harness": hn, "state": "live", "resumable": res}
+            rows = [{"address": "k2/" + h, "handle": h, "name": nm, "harness": hn, "state": "live", "resumable": res, "sessionId": "t-" + h, "conversationId": "c-" + h}
                     for h, nm, hn, res in (("gardens", "Gardens", "claude", True), ("39", None, "claude", True), ("40", "39", "plainbot", False),
                                            ("sleepy", "sleepy", "claude", True), ("nowake", "nowake", "claude", True), ("held", "held", "claude", True),
                                            ("fresh", "fresh", "plainbot", False), ("gone-preset", "gone-preset", "custom1", False),
@@ -252,6 +258,20 @@ class H(BaseHTTPRequestHandler):
             out = {"ok": True, "workspace": "k2", "cap": 8, "live": 0, "agentsCanManage": False, "sidecars": []}
         elif parsed.path == "/cli/sidecar/harnesses":
             out = {"ok": True, "harnesses": [{"id": "claude", "resumable": True}, {"id": "plainbot", "resumable": False}]}
+        elif parsed.path == "/cli/sessions/roster":
+            out = {"ok": True, "workspace": {"handle": "k2", "path": "/srv/k2", "id": "w1"}, "sessions": [
+                {"role": "main", "address": "k2", "handle": None, "cli": "claude", "conversationId": "c-main"},
+                {"role": "heartbeat", "address": None, "handle": "hb:daily", "cli": "claude", "conversationId": "c-hb"},
+                {"role": "chat", "address": "k2/18", "handle": "18", "cli": "claude", "conversationId": "c-18", "paneGroupId": "p-18"},
+                {"role": "sidecar", "address": "k2/my-review", "handle": "my-review", "cli": "codex", "conversationId": None, "paneGroupId": "p-mr"}]}
+        elif parsed.path == "/cli/chat/rename" and b.get("custom_name") == "Taken":
+            status, out = 400, {"error": "chat name slug 'taken' is already used by another session in this workspace"}
+        elif parsed.path == "/cli/chat/rename":
+            now = "k2/" + b["custom_name"].lower().replace(" ", "-")
+            was = {"c-18": "k2/18", "p-mr": "k2/my-review"}[b["session_id"]]
+            out = {"success": True, "conversationId": b["session_id"], "address": now}
+            if now != was:
+                out["previousAddress"] = was
         elif parsed.path == "/cli/workspace/msg":
             if b.get("workspace") == "k2/nowake":
                 out = {"success": False, "error": {"code": "wake_failed", "hint": "stub says no"}}
@@ -500,12 +520,72 @@ out="$(env K2_CELL=sidecar K2_SIDECAR_NAME=Gardens K2_PRIMARY=other HOME="$HOME2
     K2_HOOK_SOCK="$WORK/not-a-socket.sock" K2_PROJECT_PATH="$WORK/proj" "$K2_CLI" sidecar restart gardens --workspace restartws 2>/dev/null)"; rc=$?
 set -e
 assert_eq "another workspace's sidecar of the same name is not itself" "$rc" "0"
+# A chat renamed since it started: its ids say which it is, and its
+# environment still has the name it started with.
+as_cell() { # <K2_PANE_ID> <K2_SESSION_ID> <K2_SIDECAR_NAME>
+    : > "$WORK/seq.log"
+    set +e
+    err="$(env K2_CELL=sidecar K2_PANE_ID="$1" K2_SESSION_ID="$2" K2_SIDECAR_NAME="$3" K2_PRIMARY=k2 HOME="$HOME2" K2_HOST=127.0.0.1 K2_PORT="$STUB_PORT" K2_HOOK_TOKEN="$SCOPED" \
+        K2_HOOK_SOCK="$WORK/not-a-socket.sock" K2_PROJECT_PATH="$WORK/proj" "$K2_CLI" sidecar restart gardens --workspace restartws 2>&1 >/dev/null)"; rc=$?
+    set -e
+}
+itself() {
+    assert_eq "itself, $1: exit 2" "$rc" "2"
+    assert_contains "itself, $1: says why" "$err" "a sidecar can't restart itself"
+    assert_absent "itself, $1: nothing stopped" "$(seq_of)" "/cli/sidecar/stop"
+}
+as_cell t-gardens c-before first-name; itself "by its terminal"
+as_cell "" c-gardens first-name; itself "by its conversation"
+as_cell "" t-gardens first-name; itself "by a terminal's id as its session"
+as_cell t-other c-other Gardens
+assert_eq "another terminal that started under this name restarts it" "$rc" "0"
 restart Gardens --force
 assert_contains "--force rides the stop" "$(cat "$WORK/seq.log")" "POST /cli/sidecar/stop gardens"
 python3 -c '
 import json, sys
 r = json.load(open(sys.argv[1]))
 ' "$WORK/last_req.json" >/dev/null 2>&1 || true
+
+echo "== rename: the roster, then the chat's rename (stub) =="
+ren() {
+    : > "$WORK/seq.log"
+    set +e
+    out="$(cell "$@" 2>"$WORK/err")"; rc=$?
+    set -e
+    err="$(cat "$WORK/err")"
+}
+sent() { grep -c ' /cli/chat/rename ' "$WORK/seq.log" || true; }
+ren sidecar rename 18 Studio
+assert_eq "rename exit 0" "$rc" "0"
+assert_eq "rename says both addresses and the label" "$out" "renamed k2/18 to k2/studio (shown as Studio). Its old addresses still reach it."
+body_is "rename body" '{"provider": "claude", "session_id": "c-18", "custom_name": "Studio", "project_path": "/srv/k2"}'
+assert_eq "rename carries the scoped token" "$(last authorization)" "Bearer $SCOPED"
+ren sessions rename k2/18 "Night Shift" --json
+assert_eq "sessions rename is the same: exit 0" "$rc" "0"
+assert_contains "--json is the route's own" "$out" '"previousAddress": "k2/18"'
+ren sidecar rename "My Review" "MY REVIEW"
+assert_eq "only the capitals: exit 0" "$rc" "0"
+assert_eq "only the capitals: the address stays" "$out" "k2/my-review is shown as MY REVIEW now; its address is the same"
+body_is "a chat with no conversation yet goes by its pane" '{"provider": "codex", "session_id": "p-mr", "custom_name": "MY REVIEW", "project_path": "/srv/k2"}'
+ren sidecar rename 18 Taken
+assert_eq "a taken name: exit 2" "$rc" "2"
+assert_contains "a taken name: the daemon's words" "$err" "already used by another session"
+for bad_new in 42 "a/b" "Gardens & Apps" k2 Main primary "" "$(printf 'x%.0s' $(seq 1 41))"; do
+    ren sidecar rename 18 "$bad_new"
+    assert_eq "new name '$bad_new' refused: exit 2" "$rc" "2"
+    assert_contains "new name '$bad_new': says why" "$err" "bad_name: "
+    assert_eq "new name '$bad_new': nothing sent" "$(sent)" "0"
+done
+for who in k2 primary; do
+    ren sidecar rename "$who" Studio
+    assert_eq "Primary ($who) is not renamed: exit 2" "$rc" "2"
+    assert_eq "Primary ($who): nothing sent" "$(sent)" "0"
+done
+for who in nobody hb:daily; do
+    ren sidecar rename "$who" Studio
+    assert_eq "no such chat ($who): exit 4" "$rc" "4"
+    assert_eq "no such chat ($who): nothing sent" "$(sent)" "0"
+done
 
 # ── 3. real headless daemon ──────────────────────────────────────────
 echo "== real daemon: new / list / stop / access =="
@@ -522,7 +602,7 @@ SB="$WORK/sb"
 # Own TMPDIR / XDG_RUNTIME_DIR: the daemon's private runtime dir (rendered
 # frpc.toml) must never be the real one (2026-10-14 incident).
 mkdir -p "$SB/$BRAND_HOME" "$SB/shim" "$SB/tmp" "$SB/run"
-printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/claude.argv"\nexec /bin/cat\n' "$SB" > "$SB/shim/claude"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/claude.argv"\necho $$ >> "%s/claude.pids"\nexec /bin/cat\n' "$SB" "$SB" > "$SB/shim/claude"
 chmod +x "$SB/shim/claude"
 TMPDIR="$SB/tmp" XDG_RUNTIME_DIR="$SB/run" K2_RUNTIME_DIR= \
     HOME="$SB" K2_TEST_AGENT_SHIM_DIR="$SB/shim" K2SO_WATCHDOG_DISABLED=1 \
@@ -578,6 +658,29 @@ v = json.load(sys.stdin)
 assert v["live"] == 1 and v["sidecars"][0]["address"] == "sidews/gardens", v
 assert v["sidecars"][0]["createdBy"] == "owner", v
 ' && ok "list --json live row" || bad "list --json live row"
+
+# Renamed while it runs: the same process, conversation and Thread.
+facts() { real sidecar list --json | python3 -c 'import json, sys; r = json.load(sys.stdin)["sidecars"][0]; print(r["address"], r["conversationId"], r["sessionId"], r["state"])'; }
+thread_has() { real thread "$1" --json | python3 -c 'import json, sys; print(sum(1 for i in json.load(sys.stdin)["items"] if i["doc"].get("body") == sys.argv[1]))' "$2"; }
+was="$(facts)"; pids="$(cat "$SB/claude.pids")"
+real thread sidews/gardens "before the rename" >/dev/null 2>&1 || true
+assert_eq "real rename" "$(real sidecar rename gardens Studio)" "renamed sidews/gardens to sidews/studio (shown as Studio). Its old addresses still reach it."
+assert_eq "renamed: the same conversation and session, live" "$(facts)" "sidews/studio ${was#* }"
+assert_eq "renamed: no second program started" "$(cat "$SB/claude.pids")" "$pids"
+kill -0 "$pids" 2>/dev/null && ok "renamed: the program still runs" || bad "renamed: the program is gone"
+for to in gardens 1 studio Studio; do
+    real thread "sidews/$to" "to $to" >/dev/null 2>&1 || true
+    assert_eq "a post to sidews/$to is there once" "$(thread_has sidews/studio "to $to")" "1"
+done
+assert_eq "the Thread's history came along" "$(thread_has sidews/studio "before the rename")" "1"
+titles="$(curl -s "http://127.0.0.1:$DPORT/cli/workspace/tab-titles?token=$DTOKEN&project=$(python3 -c 'import urllib.parse,sys; print(urllib.parse.quote(sys.argv[1], safe=""))' "$WSP")")"
+assert_contains "the tab's title followed" "$titles" '"title":"Studio"'
+set +e
+real sidecar new Gardens --harness claude >/dev/null 2>"$SB/old.err"; rc=$?
+set -e
+assert_eq "its old name is not free: exit 1" "$rc" "1"
+assert_contains "its old name is reserved" "$(cat "$SB/old.err")" "name_reserved"
+assert_contains "renamed back" "$(real sessions rename sidews/studio Gardens)" "renamed sidews/studio to sidews/gardens"
 
 set +e
 real sidecar new Gardens --harness claude >/dev/null 2>"$SB/dup.err"; rc=$?
