@@ -81,7 +81,7 @@ for w, line, want in bad:
 sys.exit(1 if bad else 0)
 PY
 ok
-lint --name n2; [ "$rc" = 0 ] || die "n2 (only escaped newlines before numbered steps in our text): $out"; ok
+lint --name n5; [ "$rc" = 0 ] || die "n5 (only escaped newlines before numbered steps in our text): $out"; ok
 
 # ── a scratch brand ───────────────────────────────────────────────────
 bare() { # bare <folder> <id> <command> <product> [<alias>...]: its names only
