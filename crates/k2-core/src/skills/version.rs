@@ -409,7 +409,8 @@ pub const SKILL_VERSION_ZEN: u32 = 50;
 /// Bumped to 75 (0.47.7): "View activity" names `k2 activity --agent`, and
 /// a ticket for a name that is not a user here is refused.
 /// Bumped to 76: the Study topics list names agent-pane.
-pub const SKILL_VERSION_WORKSPACE: u32 = 76;
+/// Bumped to 77 (0.47.9): the Sessions block names `k2 sessions rename`.
+pub const SKILL_VERSION_WORKSPACE: u32 = 77;
 
 /// The `k2-permissions` skill (permission cards, Beta; PRD rev 3.1 §11.4,
 /// vs-live C8): its own constant, so the k2-cli skill (`_WORKSPACE`) and

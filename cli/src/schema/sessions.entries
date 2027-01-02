@@ -91,6 +91,13 @@
       "flags": []
     },
     {
+      "name": "sessions rename",
+      "usage": "k2 sessions rename <name|address> <new-name>",
+      "description": "Change a chat's address and tab label while it runs (k2 sidecar rename); its old addresses still reach it.",
+      "args": [{"name": "name", "required": true}, {"name": "new-name", "required": true}],
+      "flags": []
+    },
+    {
       "name": "sessions live",
       "usage": "k2 sessions live <workspace> [--json|--count]",
       "description": "Owner: the daemon's raw live PTY sessions for a workspace (each row has a sessionId UUID). Agents use k2 sessions.",
@@ -154,6 +161,16 @@
         {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
         {"name": "--force", "arg": null, "description": "Stop even while someone views it (not for agents)."},
         {"name": "--json", "arg": null, "description": "One JSON object."}
+      ]
+    },
+    {
+      "name": "sidecar rename",
+      "usage": "k2 sidecar rename <name>|<number> <new-name> [--workspace <ws>] [--json]",
+      "description": "Change a chat's address and tab label while it runs; its old addresses still reach it. An agent: any chat of its own workspace, except one on a custom model, with nothing written yet, or past the 100 newest.",
+      "args": [{"name": "name", "required": true}, {"name": "new-name", "required": true}],
+      "flags": [
+        {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
+        {"name": "--json", "arg": null, "description": "Raw daemon JSON."}
       ]
     },
     {

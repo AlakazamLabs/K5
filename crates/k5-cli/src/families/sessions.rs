@@ -210,7 +210,8 @@ pub fn parse(words: &[&str]) -> Option<Result<Ask, String>> {
         "list" | "ls" => roster(rest, false),
         "past" => roster(rest, true),
         "show" => show_words(rest),
-        "open" | "new" | "stop" | "archives" | "spawn" | "live" | "compact" | "set-label" => None,
+        "open" | "new" | "stop" | "rename" | "archives" | "spawn" | "live" | "compact"
+        | "set-label" => None,
         other => Some(Err(unknown_verb(other))),
     }
 }

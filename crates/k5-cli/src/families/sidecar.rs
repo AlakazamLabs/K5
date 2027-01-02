@@ -27,7 +27,7 @@
 //!    then ask on the terminal (`--yes` skips it; with no terminal the
 //!    command stops, exit 2), then send.
 //!
-//! The shell CLI answers these itself ([`run`] returns `None`): `restart`, a word
+//! The shell CLI answers these itself ([`run`] returns `None`): `restart`, `rename`, a word
 //! that is not UTF-8, `HOOK_SOCK` set with a `CODEX_` variable exported,
 //! a port that is set but is no port curl takes (for a form that asks), a
 //! `python3` the binary can't tell, and `new --brief -` where `mktemp`
@@ -85,7 +85,7 @@ pub fn unknown_flag(flag: &str) -> String {
 /// A verb `sidecar` doesn't have.
 pub fn unknown_verb(sub: &str) -> String {
     format!(
-        "usage: unknown sidecar verb '{sub}' (new|list|harnesses|stop|restart|archive|interrupt|review|land|retire|access \u{2014} {CLI} sidecar --help)"
+        "usage: unknown sidecar verb '{sub}' (new|list|harnesses|stop|restart|rename|archive|interrupt|review|land|retire|access \u{2014} {CLI} sidecar --help)"
     )
 }
 
@@ -464,8 +464,9 @@ pub fn run(args: &[OsString]) -> Option<Exit> {
         return None;
     }
     if let Parsed::Verb(sub, rest) = &parsed {
-        // `restart` (a stop, then the k5 msg wake) is the shell CLI's.
-        if sub == "restart" {
+        // `restart` (a stop, then the k5 msg wake) and `rename` (the
+        // roster, then the chat's rename) are the shell CLI's.
+        if matches!(sub.as_str(), "restart" | "rename") {
             return None;
         }
         if sub == "new" {

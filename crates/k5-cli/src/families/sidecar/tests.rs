@@ -67,7 +67,7 @@ fn the_shell_s_lines() {
         r#"            *) echo "usage: k2 sidecar access on|off|status [--workspace <ws>]" >&2; exit 2 ;;"#,
         r#"            raw="$(_sidecar_send POST /cli/agent-access/set "$body")" || true"#,
         r#"            _sidecar_render access 0 "$raw""#,
-        r#"            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|restart|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2"#,
+        r#"            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|restart|rename|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2"#,
         r#"        harnesses) cmd_sidecar_harnesses "$@" ;;"#,
         r#"            *) echo "usage: k2 sidecar harnesses [--workspace <ws>] [--json]" >&2; exit 2 ;;"#,
         r#"    raw="$(_sidecar_send GET /cli/sidecar/harnesses "workspace=$(urlencode "$workspace")")" || true"#,
@@ -149,7 +149,7 @@ fn the_help_and_the_verb() {
     );
     assert_eq!(
         unknown_verb("x"),
-        format!("usage: unknown sidecar verb 'x' (new|list|harnesses|stop|restart|archive|interrupt|review|land|retire|access \u{2014} {CLI} sidecar --help)")
+        format!("usage: unknown sidecar verb 'x' (new|list|harnesses|stop|restart|rename|archive|interrupt|review|land|retire|access \u{2014} {CLI} sidecar --help)")
     );
 }
 

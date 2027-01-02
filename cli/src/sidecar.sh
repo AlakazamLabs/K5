@@ -198,6 +198,19 @@ v = json.load(sys.stdin)
 print(("stopped %s" % v["address"]) if v.get("stopped") else ("%s was already asleep" % v["address"]))
 '
             ;;
+        rename)
+            printf '%s' "$_SC_BODY" | python3 -c '
+import json, os, sys
+v = json.load(sys.stdin)
+now = v.get("address") or "the chat"
+new = os.environ.get("K2_SC_NEW", "").strip()
+old = v.get("previousAddress")
+if old:
+    print("renamed %s to %s (shown as %s). Its old addresses still reach it." % (old, now, new))
+else:
+    print("%s is shown as %s now; its address is the same" % (now, new))
+'
+            ;;
         archive)
             printf '%s' "$_SC_BODY" | python3 -c '
 import json, sys
@@ -508,6 +521,89 @@ print(json.dumps({"workspace": os.environ["K2_SC_WS"], "name": os.environ["K2_SC
     _sidecar_render stop "$as_json" "$raw"
 }
 
+# k2 sidecar rename <old> <new> (k2 sessions rename is the same): a chat's
+# address and tab label change while it runs; its process is not touched.
+# GET /cli/sessions/roster names the chat's conversation and the workspace's
+# folder, POST /cli/chat/rename (the app's own rename) changes it and keeps
+# every earlier address. The new name follows the rules of `sidecar new`.
+cmd_sidecar_rename() {
+    local usage="usage: k2 sidecar rename <name>|<number> <new-name> [--workspace <ws>] [--json]"
+    local name="" new="" workspace="" as_json=0 n=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --workspace) _need_value "$@"; workspace="${2:-}"; shift 2 ;;
+            --json) as_json=1; shift ;;
+            -*) echo "usage: unknown flag '$1' (k2 sidecar --help)" >&2; exit 2 ;;
+            *)
+                n=$((n + 1))
+                case "$n" in
+                    1) name="$1" ;;
+                    2) new="$1" ;;
+                    *) echo "$usage (a name with spaces goes in quotes)" >&2; exit 2 ;;
+                esac
+                shift ;;
+        esac
+    done
+    if [ "$n" -ne 2 ] || [ -z "$name" ]; then
+        echo "$usage" >&2
+        exit 2
+    fi
+    [ -z "$workspace" ] && workspace="$PROJECT"
+    local raw plan rc=0
+    raw="$(_sidecar_send GET /cli/sessions/roster "workspace=$(urlencode "$workspace")&all=1")" || true
+    _sidecar_split "$raw"
+    [ "$_SC_STATUS" = "200" ] || _sidecar_fail "$_SC_STATUS" "$_SC_BODY"
+    # The chat, matched as stop matches it (or by its full id), and the new
+    # name checked: the request's body, or the refusal and its exit code.
+    plan="$(printf '%s' "$_SC_BODY" | K2_SC_NAME="$name" K2_SC_NEW="$new" python3 -c '
+import json, os, re, sys
+v = json.load(sys.stdin)
+w = v.get("workspace") or {}
+ws = (w.get("handle") or "").strip()
+def no(code, text):
+    sys.stderr.write(text + "\n"); sys.exit(code)
+def slug(s):
+    return "-".join(s.strip().lower().split())
+tok = os.environ["K2_SC_NAME"].strip()
+ids = tok
+if "/" in tok:
+    head, _, rest = tok.partition("/")
+    if slug(head) == ws.lower():
+        tok = rest
+tok = slug(tok)
+if tok in ("main", "primary") or (ws and tok == ws.lower()):
+    no(2, "not renamed: that is the workspace\u0027s Primary; its address is the workspace\u0027s own (%s)" % (ws or "?"))
+row = None
+for r in v.get("sessions") or []:
+    if r.get("role") not in ("sidecar", "worktree", "chat"):
+        continue
+    if tok == (r.get("handle") or "").lower() or ids in (r.get("conversationId"), r.get("sessionId")):
+        row = r
+        break
+if row is None or not (row.get("conversationId") or row.get("paneGroupId")):
+    no(4, "no_such_sidecar: no chat %s in %s (k2 sessions --all shows the names they have now); nothing was renamed" % (os.environ["K2_SC_NAME"], ws or "this workspace"))
+new = os.environ["K2_SC_NEW"].strip()
+want = slug(new)
+if not new:
+    no(2, "bad_name: give it a name")
+if len(new) > 40:
+    no(2, "bad_name: names are at most 40 characters")
+if re.fullmatch(r"[0-9]+", want):
+    no(2, "bad_name: a name made only of digits would hide a numbered sidecar; add a letter")
+if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", want):
+    no(2, "bad_name: %s is not a clean address; use letters, digits and single hyphens" % json.dumps(new, ensure_ascii=False))
+if want in ("main", "primary"):
+    no(2, "bad_name: %s means the workspace\u0027s Primary; pick another name" % want)
+if want == ws.lower():
+    no(2, "bad_name: %s is the workspace\u0027s own address; pick another name" % want)
+print(json.dumps({"provider": row.get("cli") or "", "session_id": row.get("conversationId") or row.get("paneGroupId"),
+                  "custom_name": new, "project_path": w.get("path") or ""}))
+')" || rc=$?
+    [ "$rc" -eq 0 ] || exit "$rc"
+    raw="$(_sidecar_send POST /cli/chat/rename "$plan")" || true
+    K2_SC_NEW="$new" _sidecar_render rename "$as_json" "$raw"
+}
+
 # The words a restarted sidecar is woken with (one line, no answer needed).
 _SIDECAR_RESTART_TEXT="Your terminal was restarted; this is the same chat. No answer needed."
 
@@ -566,11 +662,12 @@ for r in v.get("sidecars") or []:
     handle = (r.get("handle") or addr.rpartition("/")[2]).lower()
     if tok == handle or tok == addr.lower():
         res = r.get("resumable")
-        out("found", addr, r.get("harness") or "", handle, "" if res is None else ("yes" if res else "no"))
+        out("found", addr, r.get("harness") or "", handle, "" if res is None else ("yes" if res else "no"),
+            r.get("sessionId") or "", r.get("conversationId") or "")
 out("none", ws, "", "", "")
 ')" || row=$'none\x1f\x1f\x1f\x1f'
-    local kind addr harness handle resumes
-    IFS=$'\x1f' read -r kind addr harness handle resumes <<<"$row"
+    local kind addr harness handle resumes row_sid row_cid
+    IFS=$'\x1f' read -r kind addr harness handle resumes row_sid row_cid <<<"$row"
     local wsflag=""
     [ -n "$workspace" ] && [ "$workspace" != "$PROJECT" ] && wsflag=" --workspace $(printf '%q' "$workspace")"
     if [ "$kind" = "main" ]; then
@@ -582,14 +679,26 @@ out("none", ws, "", "", "")
         exit 4
     fi
     # A sidecar can't restart itself: its own stop would end this command
-    # before the wake.
-    local my_cell="" my_side="" my_prim=""
+    # before the wake. Which one this is, by its ids: its terminal's (always
+    # in the environment), or its conversation's. The name there is the one it
+    # started with, and a rename doesn't reach it, so the name counts only
+    # when a terminal's id is missing.
+    local my_cell="" my_side="" my_prim="" my_pane="" my_sid="" itself=0
     _envn_into my_cell CELL
     _envn_into my_side SIDECAR_NAME
     _envn_into my_prim PRIMARY
-    if [ "$my_cell" = "sidecar" ] && [ -n "$my_side" ] \
+    _envn_into my_pane PANE_ID
+    _envn_into my_sid SESSION_ID
+    if [ -n "$row_sid" ] && { [ "$my_pane" = "$row_sid" ] || [ "$my_sid" = "$row_sid" ]; }; then
+        itself=1
+    elif [ -n "$row_cid" ] && [ "$my_sid" = "$row_cid" ]; then
+        itself=1
+    elif [ "$my_cell" = "sidecar" ] && [ -n "$my_side" ] && { [ -z "$my_pane" ] || [ -z "$row_sid" ]; } \
         && [ "$(printf '%s' "$my_side" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')" = "$handle" ] \
         && { [ -z "$my_prim" ] || [ "$(printf '%s' "$my_prim" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "${addr%%/*}" | tr '[:upper:]' '[:lower:]')" ]; }; then
+        itself=1
+    fi
+    if [ "$itself" = 1 ]; then
         echo "not restarted: a sidecar can't restart itself (its stop would end this command before the wake). Ask the agent that opened it, or a person, to run: k2 sidecar restart $addr" >&2
         exit 2
     fi
@@ -878,6 +987,7 @@ cmd_sidecar() {
         harnesses) cmd_sidecar_harnesses "$@" ;;
         stop) cmd_sidecar_stop "$@" ;;
         restart) cmd_sidecar_restart "$@" ;;
+        rename) cmd_sidecar_rename "$@" ;;
         archive) cmd_sidecar_archive "$@" ;;
         access) cmd_sidecar_access "$@" ;;
         interrupt) cmd_sidecar_interrupt "$@" ;;
@@ -885,7 +995,7 @@ cmd_sidecar() {
         land) cmd_sidecar_land "$@" ;;
         retire) cmd_sidecar_retire "$@" ;;
         *)
-            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|restart|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
+            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|restart|rename|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
             exit 2
             ;;
     esac

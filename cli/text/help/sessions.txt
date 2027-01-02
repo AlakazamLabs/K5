@@ -10,6 +10,8 @@ k2 sessions — who is working in this workspace, and past conversations to reop
   k2 sessions new <name> [--cli <cli>] [--brief <file>|-] [--brief-text "…"] [--json]
                                                start a helper (a sidecar); prints its address <ws>/<name>
   k2 sessions stop <name|address> [--force]    stop is sleep: its history stays (open or msg wakes it)
+  k2 sessions rename <name|address> <new-name>
+                                               new address and tab label while it runs; old addresses still reach it
   k2 sessions main [--json]                    which chat is this workspace's Primary (the pinned chat), and whether K2 can find it
   k2 sessions main set <id> [--thread keep-main|adopt-sidecar] [--json]
                                                choose Primary's chat, an <id> from --past (an agent: its own workspace); takes effect the next time it starts.

@@ -864,6 +864,7 @@ Older conversations:      "#, cli_name!(), r#" sessions --past --search "<words>
 Talk to one:              "#, cli_name!(), r#" msg <ws>/<handle> "…"   or   "#, cli_name!(), r#" msg --session <id> "…" (reopens it)
 Reopen without a message: "#, cli_name!(), r#" sessions open <id> [--name <name>]  — prints its address
 Start a helper:           "#, cli_name!(), r#" sessions new <name> --brief <file>   ; stop: "#, cli_name!(), r#" sessions stop <name>
+Rename a running one:     "#, cli_name!(), r#" sessions rename <name> <new-name>  (old addresses still reach it)
 Clear stopped helpers:    "#, cli_name!(), r#" sidecar archive <name>  or  "#, cli_name!(), r#" sidecar archive --all-stopped  (the conversation stays)
 One conversation never runs twice; opening a live one prints its address.
 ```

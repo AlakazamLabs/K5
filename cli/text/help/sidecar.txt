@@ -6,6 +6,7 @@ k2 sidecar — open extra AI sessions (sidecars) in a workspace
   k2 sidecar harnesses [--workspace <ws>] [--json]
   k2 sidecar stop <name> [--workspace <ws>] [--force] [--json]
   k2 sidecar restart <name>|<number> [--workspace <ws>] [--force] [--json]
+  k2 sidecar rename <name>|<number> <new-name> [--workspace <ws>] [--json]
   k2 sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]
   k2 sidecar interrupt <name> [--workspace <ws>] [--json]
   k2 sidecar access on|off|status [--workspace <ws>]      owner/admin
@@ -37,6 +38,10 @@ resume past conversations starts a fresh chat when its sidecar is reopened, and
 new says so.
 new <name> sets the sidecar's address (<workspace>/<name>, for k2 msg); k2 sessions
 set-label sets only its tab's label.
+rename changes a chat's address and tab label while it runs, also one a person
+opened; it gets one line with its new address, and its old addresses still reach
+it. Any agent may rename its own workspace's chats, but not one on a custom model,
+with nothing written yet, or past the workspace's 100 newest (a person can).
 Agents: only Primary, only with "Let this agent manage its sidecars" on.
 Hiring a new agent (k2 agent hire) is a separate switch, "Let this agent hire agents".
 Do not put secrets in a brief. --workspace defaults to this workspace.
