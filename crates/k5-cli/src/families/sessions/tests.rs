@@ -26,7 +26,7 @@ fn the_shell_s_lines() {
     for shell in [
         r#"        help|--help|-h) _sessions_usage; return 0 ;;"#,
         r#"        ""|-*) cmd_sessions_roster "$@"; return ;;"#,
-        r#"        list|ls|past|show|open|new|stop|main|model|archives|live|compact|set-label)"#,
+        r#"        list|ls|past|show|open|new|stop|rename|main|model|archives|live|compact|set-label)"#,
         r#"        main)      cmd_sessions_main "$@" ;;"#,
         r#"        model)     cmd_sessions_model "$@" ;;"#,
         r#"        list|ls)   cmd_sessions_roster "$@" ;;"#,
@@ -40,6 +40,7 @@ fn the_shell_s_lines() {
         r#"        live)      cmd_sessions_live "$@" ;;"#,
         r#"        compact)   cmd_sessions_compact "$@" ;;"#,
         r#"        set-label) cmd_sessions_set_label "$@" ;;"#,
+        r#"        rename)    cmd_sidecar_rename "$@" ;;"#,
         r#"            echo "usage: unknown sessions verb '$sub' (k2 sessions --help)" >&2"#,
     ] {
         assert!(
@@ -312,6 +313,7 @@ fn the_words() {
         &["open", "x"],
         &["new", "x"],
         &["stop", "x"],
+        &["rename", "x", "y"],
         &["archives"],
         &["spawn"],
         &["live", "w"],
