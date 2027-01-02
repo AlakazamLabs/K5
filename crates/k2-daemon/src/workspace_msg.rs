@@ -1195,7 +1195,7 @@ fn deliver_live_inner(
             result = result.or_held(Some(workspace_token), wake, from.name(), via, delivery_id);
         }
         if let MsgTarget::Sidecar { handle, current_handle, .. } = &target {
-            if handle != current_handle {
+            if !k2_core::workspace_session_handles::is_handle(handle, current_handle) {
                 result.addr = Some(current_sidecar_address(workspace_token, current_handle));
                 result.moved_from = Some(workspace_token.trim().to_string());
             }

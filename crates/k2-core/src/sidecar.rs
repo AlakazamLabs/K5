@@ -1220,6 +1220,44 @@ fn layout_holds_pane(layout: &serde_json::Value, pg: &str) -> bool {
             .is_some_and(|gs| gs.iter().any(|g| in_tabs(g.get("tabs"))))
 }
 
+/// The id of the saved tab that shows `pg` and nothing else: a rename of
+/// its chat is the tab's too. `None` for a tab split into several panes or
+/// with several items in the pane (its title is not one chat's), or none.
+fn layout_tab_of_pane(layout: &serde_json::Value, pg: &str) -> Option<String> {
+    let groups = layout.get("extraGroups").and_then(|v| v.as_array()).into_iter().flatten();
+    std::iter::once(layout)
+        .chain(groups)
+        .filter_map(|g| g.get("tabs").and_then(|v| v.as_array()))
+        .flatten()
+        .find(|t| {
+            let panes = t.get("paneGroups").and_then(|v| v.as_object());
+            panes.filter(|m| m.len() == 1).and_then(|m| m.get(pg)).is_some_and(|p| {
+                p.get("items").and_then(|v| v.as_array()).is_some_and(|items| items.len() == 1)
+            })
+        })
+        .and_then(|t| t.get("id"))
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// [`layout_tab_of_pane`] in the project's saved layouts.
+pub fn saved_tab_of_pane(project_id: &str, pane_group_id: &str) -> Result<Option<String>, String> {
+    let layouts: Vec<String> = {
+        let db = crate::db::shared();
+        let conn = db.lock();
+        let mut st = conn
+            .prepare("SELECT layout_json FROM workspace_layouts WHERE project_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let rows = st.query_map(params![project_id], |r| r.get(0)).map_err(|e| e.to_string())?;
+        rows.collect::<rusqlite::Result<_>>().map_err(|e| e.to_string())?
+    };
+    Ok(layouts
+        .iter()
+        .filter_map(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+        .find_map(|l| layout_tab_of_pane(&l, pane_group_id)))
+}
+
 /// A layout tab for a sidecar, the shape `serializeTab` writes.
 pub fn layout_tab_json(
     pane_group_id: &str,
@@ -1971,6 +2009,15 @@ mod tests {
         let layout = serde_json::json!({"tabs": [], "extraGroups": [{"tabs": [tab]}]});
         assert!(layout_holds_pane(&layout, "pg1"));
         assert!(!layout_holds_pane(&layout, "pg2"));
+        assert_eq!(layout_tab_of_pane(&layout, "pg1").as_deref(), Some("adopted-pg1"), "a split column's tab too");
+        assert_eq!(layout_tab_of_pane(&layout, "pg2"), None);
+        // A tab of several chats keeps its title when one is renamed.
+        let mut split = layout.clone();
+        split["extraGroups"][0]["tabs"][0]["paneGroups"]["pg2"] = serde_json::json!({ "id": "pg2", "items": [{}] });
+        assert_eq!(layout_tab_of_pane(&split, "pg1"), None, "two panes");
+        let mut stacked = layout.clone();
+        stacked["extraGroups"][0]["tabs"][0]["paneGroups"]["pg1"]["items"] = serde_json::json!([{}, {}]);
+        assert_eq!(layout_tab_of_pane(&stacked, "pg1"), None, "two items in the pane");
     }
 
     // ── Per-harness resume argv (SC48 helper; Big 7) ─────────────────

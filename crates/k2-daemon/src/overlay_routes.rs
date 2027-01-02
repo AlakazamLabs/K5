@@ -110,7 +110,13 @@ impl ResolvedOverlay {
     /// `movedFrom` for the JSON: the caller's address when the chat was
     /// renamed away from it (a local rename only, TR17).
     fn moved_from(&self) -> Option<&str> {
-        (!self.canonical_alias && self.requested_addr != self.addr)
+        use k2_core::workspace_session_handles::{is_handle, split_workspace_handle};
+        // `k2/Reviewer` is `k2/reviewer`: nothing moved.
+        let same = match (split_workspace_handle(&self.requested_addr), split_workspace_handle(&self.addr)) {
+            (Some((_, asked)), Some((_, now))) => is_handle(asked, now),
+            _ => self.requested_addr == self.addr,
+        };
+        (!self.canonical_alias && !same)
             .then_some(self.requested_addr.as_str())
     }
 }

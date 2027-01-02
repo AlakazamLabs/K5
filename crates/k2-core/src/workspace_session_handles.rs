@@ -790,6 +790,8 @@ pub struct DeliveryTarget {
 /// 3. A retired name: the chat that had it (reserved, so never a stranger).
 /// 4. Else an error that lists the workspace's sidecars.
 ///
+/// A name is matched in any case (`Reviewer` is `reviewer`).
+///
 /// [`resolve_handle`] stays strict for naming jobs (`k2 sidecar new`,
 /// `stop`, rename uniqueness).
 pub fn resolve_for_delivery(
@@ -817,12 +819,16 @@ pub fn resolve_for_delivery(
             Some(row) => row.conversation_key,
             None => return Err(unknown_handle_hint(conn, project_id, token)),
         }
-    } else if let Some(key) = find_conversation_by_slug(conn, project_id, token)? {
-        key
-    } else if let Some(key) = alias_owner(conn, project_id, token)? {
-        key
     } else {
-        return Err(unknown_handle_hint(conn, project_id, token));
+        // Typed as the chat is shown (`Reviewer`) or as its address.
+        let slug = slugify_custom_name(token).unwrap_or_else(|_| token.to_string());
+        match find_conversation_by_slug(conn, project_id, &slug)? {
+            Some(key) => key,
+            None => match alias_owner(conn, project_id, &slug)? {
+                Some(key) => key,
+                None => return Err(unknown_handle_hint(conn, project_id, token)),
+            },
+        }
     };
     let current_handle = current_handle_for(conn, project_id, &key)?
         .unwrap_or_else(|| token.to_string());
@@ -830,6 +836,12 @@ pub fn resolve_for_delivery(
         conversation_key: key,
         current_handle,
     })
+}
+
+/// Is `typed` the handle `current`, in any case? (`Reviewer` is
+/// `reviewer`; `3`, or an earlier name, is another.)
+pub fn is_handle(typed: &str, current: &str) -> bool {
+    typed.trim() == current || slug_matches(typed, current)
 }
 
 /// Unknown-handle error listing up to eight of the workspace's sidecars.
@@ -1638,6 +1650,32 @@ mod tests {
             Some(format!("{ws}/critic").as_str())
         );
         resolve_for_delivery(&c, &pid, "nobody").expect_err("unknown stays an error");
+    }
+
+    /// A name typed as the chat is shown (`Night Shift`) is its address, the
+    /// current one and a retired one alike; a strict lookup and a stranger's
+    /// name are unchanged.
+    #[test]
+    fn delivery_takes_a_name_in_any_case() {
+        let (pid, path, c_sid) = seed_sidecar("cap");
+        rename(&c_sid, "Night Shift", &path);
+        for typed in ["night-shift", "Night-Shift", "NIGHT SHIFT"] {
+            let t = deliver(&pid, typed);
+            assert_eq!(t.conversation_key, c_sid, "{typed}");
+            assert_eq!(t.current_handle, "night-shift", "{typed}");
+        }
+        rename(&c_sid, "Critic", &path);
+        let t = deliver(&pid, "Night-Shift");
+        assert_eq!(t.conversation_key, c_sid, "a retired name too");
+        assert_eq!(t.current_handle, "critic");
+        assert!(is_handle("CRITIC", "critic") && is_handle("critic", "critic") && is_handle("3", "3"));
+        assert!(!is_handle("Night-Shift", "critic") && !is_handle("1", "critic"));
+        // Only the capitals: the same address, no old one left behind.
+        let out = rename(&c_sid, "CRITIC", &path);
+        assert!(!out.address_changed(), "{out:?}");
+        let dbh = conn();
+        let c = dbh.lock();
+        resolve_for_delivery(&c, &pid, "Night").expect_err("part of a name is no address");
     }
 
     #[test]

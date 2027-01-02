@@ -203,21 +203,29 @@ pub fn handle_set_tab_title(body: &[u8]) -> CliResponse {
         }
     };
 
-    match dops::tab_title_set(&project_id, &b.tab_id, &b.title, b.locked) {
-        Ok(()) => {
-            let _ = crate::session_events::emit(
-                crate::session_events::SessionEvent::TabTitleChanged {
-                    workspace_path: project_path,
-                    project: project_id.clone(),
-                    tab_id: b.tab_id.clone(),
-                    title: b.title.clone(),
-                    locked: b.locked,
-                },
-            );
-            CliResponse::ok_json(r#"{"success":true}"#.to_string())
-        }
+    match save_tab_title(&project_id, project_path, &b.tab_id, &b.title, b.locked) {
+        Ok(()) => CliResponse::ok_json(r#"{"success":true}"#.to_string()),
         Err(e) => CliResponse::bad_request(e),
     }
+}
+
+/// Keep a tab's title and tell every client (`TabTitleChanged`).
+pub(crate) fn save_tab_title(
+    project_id: &str,
+    workspace_path: String,
+    tab_id: &str,
+    title: &str,
+    locked: bool,
+) -> Result<(), String> {
+    dops::tab_title_set(project_id, tab_id, title, locked)?;
+    let _ = crate::session_events::emit(crate::session_events::SessionEvent::TabTitleChanged {
+        workspace_path,
+        project: project_id.to_string(),
+        tab_id: tab_id.to_string(),
+        title: title.to_string(),
+        locked,
+    });
+    Ok(())
 }
 
 /// Resolve a project_id from query params accepting either `project_id`

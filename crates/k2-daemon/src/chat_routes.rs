@@ -327,6 +327,8 @@ fn recorded_notices() -> Vec<(String, String)> {
 /// - an `address` frame on the conversation's overlay socket (TR13).
 /// - the live session's label, Locked, so a reconnect titles the tab with
 ///   the new name (Q8, SC33 drift).
+/// - the chat's tab title, kept and told to every client, whoever renamed
+///   it (a rename from the CLI has no window that would do it).
 /// - a one-line notice into the live session, never a wake (TR8).
 fn after_rename(outcome: &ch::RenameOutcome, custom_name: &str) {
     let Some(project_id) = outcome.project_id.as_deref() else {
@@ -343,14 +345,6 @@ fn after_rename(outcome: &ch::RenameOutcome, custom_name: &str) {
             live.0.set_label(name.to_string(), true);
         }
     }
-    if !outcome.address_changed() {
-        return;
-    }
-    let (Some(address), Some(previous)) =
-        (outcome.address.clone(), outcome.previous_address.clone())
-    else {
-        return;
-    };
     let workspace_path = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -361,10 +355,28 @@ fn after_rename(outcome: &ch::RenameOutcome, custom_name: &str) {
         )
         .unwrap_or_default()
     };
+    let pane = crate::workspace_msg::pane_group_for_sidecar(project_id, key);
+    if let Some(pane) = pane.as_deref().filter(|_| !name.is_empty()) {
+        let saved = k2_core::sidecar::saved_tab_of_pane(project_id, pane).and_then(|tab| match tab {
+            Some(tab) => crate::db_routes::save_tab_title(project_id, workspace_path.clone(), &tab, name, true),
+            None => Ok(()),
+        });
+        if let Err(e) = saved {
+            k2_core::log_debug!("[chat/rename] the tab title was not kept: {e}");
+        }
+    }
+    if !outcome.address_changed() {
+        return;
+    }
+    let (Some(address), Some(previous)) =
+        (outcome.address.clone(), outcome.previous_address.clone())
+    else {
+        return;
+    };
     // No subscribers is fine (headless, no client attached).
     let _ = crate::session_events::emit(crate::session_events::SessionEvent::SessionAddressChanged {
         workspace_path,
-        pane_group_id: crate::workspace_msg::pane_group_for_sidecar(project_id, key),
+        pane_group_id: pane,
         conversation_id: key.to_string(),
         address: address.clone(),
         previous_address: previous.clone(),

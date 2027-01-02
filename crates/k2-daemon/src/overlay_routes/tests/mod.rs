@@ -3749,8 +3749,14 @@ fn old_addresses_keep_posting_after_renames() {
     assert_eq!(via_old_name["movedFrom"], format!("{handle}/reviewer"));
     let via_ord = post_thread(&ord, "fourth", None);
     assert_eq!(via_ord["conversation_id"], conv.as_str());
+    // Capitals are the same address, not an old one; an old name's are old.
+    let typed = post_thread(&format!("{handle}/Critic"), "fifth", None);
+    assert_eq!((typed["addr"].as_str(), typed.get("movedFrom")), (Some(format!("{handle}/critic").as_str()), None), "{typed}");
+    let typed = post_thread(&format!("{handle}/Reviewer"), "sixth", None);
+    assert_eq!(typed["conversation_id"], conv.as_str());
+    assert_eq!(typed["movedFrom"], format!("{handle}/Reviewer"), "{typed}");
     let snap = read_thread(&ord);
-    assert_eq!(snap["items"].as_array().expect("items").len(), 4, "{snap}");
+    assert_eq!(snap["items"].as_array().expect("items").len(), 6, "{snap}");
     assert_eq!(snap["addr"], format!("{handle}/critic"));
     assert_eq!(snap["movedFrom"], ord.as_str());
 }
