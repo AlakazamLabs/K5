@@ -576,6 +576,8 @@ for bad_new in 42 "a/b" "Gardens & Apps" k2 Main primary "" "$(printf 'x%.0s' $(
     assert_contains "new name '$bad_new': says why" "$err" "bad_name: "
     assert_eq "new name '$bad_new': nothing sent" "$(sent)" "0"
 done
+ren sidecar rename 18 ""
+assert_contains "no new name: says so" "$err" "give it a name"
 for who in k2 primary; do
     ren sidecar rename "$who" Studio
     assert_eq "Primary ($who) is not renamed: exit 2" "$rc" "2"
@@ -662,12 +664,14 @@ assert v["sidecars"][0]["createdBy"] == "owner", v
 # Renamed while it runs: the same process, conversation and Thread.
 facts() { real sidecar list --json | python3 -c 'import json, sys; r = json.load(sys.stdin)["sidecars"][0]; print(r["address"], r["conversationId"], r["sessionId"], r["state"])'; }
 thread_has() { real thread "$1" --json | python3 -c 'import json, sys; print(sum(1 for i in json.load(sys.stdin)["items"] if i["doc"].get("body") == sys.argv[1]))' "$2"; }
-was="$(facts)"; pids="$(cat "$SB/claude.pids")"
+# The programs that run now (K2 also starts the tool for a moment to ask it things).
+running() { local p; while read -r p; do kill -0 "$p" 2>/dev/null && echo "$p"; done < "$SB/claude.pids" || true; }
+was="$(facts)"; pids="$(running)"
+[ -n "$pids" ] && ok "the chat's program runs" || bad "the chat's program doesn't run ($(tr '\n' ' ' < "$SB/claude.pids"))"
 real thread sidews/gardens "before the rename" >/dev/null 2>&1 || true
 assert_eq "real rename" "$(real sidecar rename gardens Studio)" "renamed sidews/gardens to sidews/studio (shown as Studio). Its old addresses still reach it."
 assert_eq "renamed: the same conversation and session, live" "$(facts)" "sidews/studio ${was#* }"
-assert_eq "renamed: no second program started" "$(cat "$SB/claude.pids")" "$pids"
-kill -0 "$pids" 2>/dev/null && ok "renamed: the program still runs" || bad "renamed: the program is gone"
+assert_eq "renamed: the same program runs, and no other" "$(running)" "$pids"
 for to in gardens 1 studio Studio; do
     real thread "sidews/$to" "to $to" >/dev/null 2>&1 || true
     assert_eq "a post to sidews/$to is there once" "$(thread_has sidews/studio "to $to")" "1"
