@@ -236,6 +236,8 @@ compute git-access --help|compute/git-access|out|0
 compute git-access -h|compute/git-access|out|0
 compute node packages --help|compute/node/packages|out|0
 compute node packages -h|compute/node/packages|out|0
+compute secrets --help|compute/secrets|out|0
+compute secrets -h|compute/secrets|out|0
 connect --help|connect|err|0
 connect -h|connect|err|0
 connections --help|connections|out|0

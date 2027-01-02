@@ -13,6 +13,7 @@ VERBS
   k2 sidecar list                                           live and asleep
   k2 sidecar harnesses                                      what --harness takes here
   k2 sidecar stop <name>                                    stop is sleep
+  k2 sidecar rename <name> <new-name>                       while it runs; old addresses still reach it
   k2 sidecar archive <name> | --all-stopped                 off the list; the chat stays
   k2 sidecar access on|off|status --workspace <ws>          owner/admin
 

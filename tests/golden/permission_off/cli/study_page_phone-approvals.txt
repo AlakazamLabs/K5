@@ -19,7 +19,7 @@ Before the first ON: enrol the phone, at the computer.
   Your own sign-in only (your password, typed hidden): never from a phone,
   the owner token or an agent. It shows a challenge (10 minutes, once, for
   this sign-in and that phone: SHA-256 of a nonce and the phone's id);
-  the phone's Approver keys screen uses it to make an enrolment file
+  the phone (Settings, Approvals, Approver keys, Share public keys) uses it to make an enrolment file
   (Apple App Attest); the computer imports it. The phone gives two keys: its Face ID key (the only one
   that approves an ON) and its passcode key. Owner or Admin only. The
   owner is told of every enrolment, and of every phone enrolled again

@@ -34446,7 +34446,7 @@ cmd_sessions() {
     # asked for a workspace named --help, `compact --help` looked for its
     # archive, `archives --help` listed the archives).
     case "$sub" in
-        list|ls|past|show|open|new|stop|main|model|archives|live|compact|set-label)
+        list|ls|past|show|open|new|stop|rename|main|model|archives|live|compact|set-label)
             if _wants_help "$@"; then
                 _sessions_usage
                 return 0
@@ -34461,6 +34461,7 @@ cmd_sessions() {
         open)      cmd_sessions_open "$@" ;;
         new)       cmd_sessions_new "$@" ;;
         stop)      cmd_sessions_stop "$@" ;;
+        rename)    cmd_sidecar_rename "$@" ;;
         archives)  cmd_sessions_list "$@" ;;
         spawn)     cmd_sessions_spawn "$@" ;;
         live)      cmd_sessions_live "$@" ;;
@@ -34494,6 +34495,8 @@ k2 sessions — who is working in this workspace, and past conversations to reop
   k2 sessions new <name> [--cli <cli>] [--brief <file>|-] [--brief-text "…"] [--json]
                                                start a helper (a sidecar); prints its address <ws>/<name>
   k2 sessions stop <name|address> [--force]    stop is sleep: its history stays (open or msg wakes it)
+  k2 sessions rename <name|address> <new-name>
+                                               new address and tab label while it runs; old addresses still reach it
   k2 sessions main [--json]                    which chat is this workspace's Primary (the pinned chat), and whether K2 can find it
   k2 sessions main set <id> [--thread keep-main|adopt-sidecar] [--json]
                                                choose Primary's chat, an <id> from --past (an agent: its own workspace); takes effect the next time it starts.
@@ -34972,6 +34975,7 @@ k2 sidecar — open extra AI sessions (sidecars) in a workspace
   k2 sidecar harnesses [--workspace <ws>] [--json]
   k2 sidecar stop <name> [--workspace <ws>] [--force] [--json]
   k2 sidecar restart <name>|<number> [--workspace <ws>] [--force] [--json]
+  k2 sidecar rename <name>|<number> <new-name> [--workspace <ws>] [--json]
   k2 sidecar archive <name>|--all-stopped [--workspace <ws>] [--json]
   k2 sidecar interrupt <name> [--workspace <ws>] [--json]
   k2 sidecar access on|off|status [--workspace <ws>]      owner/admin
@@ -35003,6 +35007,10 @@ resume past conversations starts a fresh chat when its sidecar is reopened, and
 new says so.
 new <name> sets the sidecar's address (<workspace>/<name>, for k2 msg); k2 sessions
 set-label sets only its tab's label.
+rename changes a chat's address and tab label while it runs, also one a person
+opened; it gets one line with its new address, and its old addresses still reach
+it. Any agent may rename its own workspace's chats, but not one on a custom model,
+with nothing written yet, or past the workspace's 100 newest (a person can).
 Agents: only Primary, only with "Let this agent manage its sidecars" on.
 Hiring a new agent (k2 agent hire) is a separate switch, "Let this agent hire agents".
 Do not put secrets in a brief. --workspace defaults to this workspace.
@@ -35224,6 +35232,19 @@ if t:
 import json, sys
 v = json.load(sys.stdin)
 print(("stopped %s" % v["address"]) if v.get("stopped") else ("%s was already asleep" % v["address"]))
+'
+            ;;
+        rename)
+            printf '%s' "$_SC_BODY" | python3 -c '
+import json, os, sys
+v = json.load(sys.stdin)
+now = v.get("address") or "the chat"
+new = os.environ.get("K2_SC_NEW", "").strip()
+old = v.get("previousAddress")
+if old:
+    print("renamed %s to %s (shown as %s). Its old addresses still reach it." % (old, now, new))
+else:
+    print("%s is shown as %s now; its address is the same" % (now, new))
 '
             ;;
         archive)
@@ -35536,6 +35557,89 @@ print(json.dumps({"workspace": os.environ["K2_SC_WS"], "name": os.environ["K2_SC
     _sidecar_render stop "$as_json" "$raw"
 }
 
+# k2 sidecar rename <old> <new> (k2 sessions rename is the same): a chat's
+# address and tab label change while it runs; its process is not touched.
+# GET /cli/sessions/roster names the chat's conversation and the workspace's
+# folder, POST /cli/chat/rename (the app's own rename) changes it and keeps
+# every earlier address. The new name follows the rules of `sidecar new`.
+cmd_sidecar_rename() {
+    local usage="usage: k2 sidecar rename <name>|<number> <new-name> [--workspace <ws>] [--json]"
+    local name="" new="" workspace="" as_json=0 n=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --workspace) _need_value "$@"; workspace="${2:-}"; shift 2 ;;
+            --json) as_json=1; shift ;;
+            -*) echo "usage: unknown flag '$1' (k2 sidecar --help)" >&2; exit 2 ;;
+            *)
+                n=$((n + 1))
+                case "$n" in
+                    1) name="$1" ;;
+                    2) new="$1" ;;
+                    *) echo "$usage (a name with spaces goes in quotes)" >&2; exit 2 ;;
+                esac
+                shift ;;
+        esac
+    done
+    if [ "$n" -ne 2 ] || [ -z "$name" ]; then
+        echo "$usage" >&2
+        exit 2
+    fi
+    [ -z "$workspace" ] && workspace="$PROJECT"
+    local raw plan rc=0
+    raw="$(_sidecar_send GET /cli/sessions/roster "workspace=$(urlencode "$workspace")&all=1")" || true
+    _sidecar_split "$raw"
+    [ "$_SC_STATUS" = "200" ] || _sidecar_fail "$_SC_STATUS" "$_SC_BODY"
+    # The chat, matched as stop matches it (or by its full id), and the new
+    # name checked: the request's body, or the refusal and its exit code.
+    plan="$(printf '%s' "$_SC_BODY" | K2_SC_NAME="$name" K2_SC_NEW="$new" python3 -c '
+import json, os, re, sys
+v = json.load(sys.stdin)
+w = v.get("workspace") or {}
+ws = (w.get("handle") or "").strip()
+def no(code, text):
+    sys.stderr.write(text + "\n"); sys.exit(code)
+def slug(s):
+    return "-".join(s.strip().lower().split())
+tok = os.environ["K2_SC_NAME"].strip()
+ids = tok
+if "/" in tok:
+    head, _, rest = tok.partition("/")
+    if slug(head) == ws.lower():
+        tok = rest
+tok = slug(tok)
+if tok in ("main", "primary") or (ws and tok == ws.lower()):
+    no(2, "not renamed: that is the workspace\u0027s Primary; its address is the workspace\u0027s own (%s)" % (ws or "?"))
+row = None
+for r in v.get("sessions") or []:
+    if r.get("role") not in ("sidecar", "worktree", "chat"):
+        continue
+    if tok == (r.get("handle") or "").lower() or ids in (r.get("conversationId"), r.get("sessionId")):
+        row = r
+        break
+if row is None or not (row.get("conversationId") or row.get("paneGroupId")):
+    no(4, "no_such_sidecar: no chat %s in %s (k2 sessions --all shows the names they have now); nothing was renamed" % (os.environ["K2_SC_NAME"], ws or "this workspace"))
+new = os.environ["K2_SC_NEW"].strip()
+want = slug(new)
+if not new:
+    no(2, "bad_name: give it a name")
+if len(new) > 40:
+    no(2, "bad_name: names are at most 40 characters")
+if re.fullmatch(r"[0-9]+", want):
+    no(2, "bad_name: a name made only of digits would hide a numbered sidecar; add a letter")
+if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", want):
+    no(2, "bad_name: %s is not a clean address; use letters, digits and single hyphens" % json.dumps(new, ensure_ascii=False))
+if want in ("main", "primary"):
+    no(2, "bad_name: %s means the workspace\u0027s Primary; pick another name" % want)
+if want == ws.lower():
+    no(2, "bad_name: %s is the workspace\u0027s own address; pick another name" % want)
+print(json.dumps({"provider": row.get("cli") or "", "session_id": row.get("conversationId") or row.get("paneGroupId"),
+                  "custom_name": new, "project_path": w.get("path") or ""}))
+')" || rc=$?
+    [ "$rc" -eq 0 ] || exit "$rc"
+    raw="$(_sidecar_send POST /cli/chat/rename "$plan")" || true
+    K2_SC_NEW="$new" _sidecar_render rename "$as_json" "$raw"
+}
+
 # The words a restarted sidecar is woken with (one line, no answer needed).
 _SIDECAR_RESTART_TEXT="Your terminal was restarted; this is the same chat. No answer needed."
 
@@ -35594,11 +35698,12 @@ for r in v.get("sidecars") or []:
     handle = (r.get("handle") or addr.rpartition("/")[2]).lower()
     if tok == handle or tok == addr.lower():
         res = r.get("resumable")
-        out("found", addr, r.get("harness") or "", handle, "" if res is None else ("yes" if res else "no"))
+        out("found", addr, r.get("harness") or "", handle, "" if res is None else ("yes" if res else "no"),
+            r.get("sessionId") or "", r.get("conversationId") or "")
 out("none", ws, "", "", "")
 ')" || row=$'none\x1f\x1f\x1f\x1f'
-    local kind addr harness handle resumes
-    IFS=$'\x1f' read -r kind addr harness handle resumes <<<"$row"
+    local kind addr harness handle resumes row_sid row_cid
+    IFS=$'\x1f' read -r kind addr harness handle resumes row_sid row_cid <<<"$row"
     local wsflag=""
     [ -n "$workspace" ] && [ "$workspace" != "$PROJECT" ] && wsflag=" --workspace $(printf '%q' "$workspace")"
     if [ "$kind" = "main" ]; then
@@ -35610,14 +35715,26 @@ out("none", ws, "", "", "")
         exit 4
     fi
     # A sidecar can't restart itself: its own stop would end this command
-    # before the wake.
-    local my_cell="" my_side="" my_prim=""
+    # before the wake. Which one this is, by its ids: its terminal's (always
+    # in the environment), or its conversation's. The name there is the one it
+    # started with, and a rename doesn't reach it, so the name counts only
+    # when a terminal's id is missing.
+    local my_cell="" my_side="" my_prim="" my_pane="" my_sid="" itself=0
     _envn_into my_cell CELL
     _envn_into my_side SIDECAR_NAME
     _envn_into my_prim PRIMARY
-    if [ "$my_cell" = "sidecar" ] && [ -n "$my_side" ] \
+    _envn_into my_pane PANE_ID
+    _envn_into my_sid SESSION_ID
+    if [ -n "$row_sid" ] && { [ "$my_pane" = "$row_sid" ] || [ "$my_sid" = "$row_sid" ]; }; then
+        itself=1
+    elif [ -n "$row_cid" ] && [ "$my_sid" = "$row_cid" ]; then
+        itself=1
+    elif [ "$my_cell" = "sidecar" ] && [ -n "$my_side" ] && { [ -z "$my_pane" ] || [ -z "$row_sid" ]; } \
         && [ "$(printf '%s' "$my_side" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')" = "$handle" ] \
         && { [ -z "$my_prim" ] || [ "$(printf '%s' "$my_prim" | tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "${addr%%/*}" | tr '[:upper:]' '[:lower:]')" ]; }; then
+        itself=1
+    fi
+    if [ "$itself" = 1 ]; then
         echo "not restarted: a sidecar can't restart itself (its stop would end this command before the wake). Ask the agent that opened it, or a person, to run: k2 sidecar restart $addr" >&2
         exit 2
     fi
@@ -35906,6 +36023,7 @@ cmd_sidecar() {
         harnesses) cmd_sidecar_harnesses "$@" ;;
         stop) cmd_sidecar_stop "$@" ;;
         restart) cmd_sidecar_restart "$@" ;;
+        rename) cmd_sidecar_rename "$@" ;;
         archive) cmd_sidecar_archive "$@" ;;
         access) cmd_sidecar_access "$@" ;;
         interrupt) cmd_sidecar_interrupt "$@" ;;
@@ -35913,7 +36031,7 @@ cmd_sidecar() {
         land) cmd_sidecar_land "$@" ;;
         retire) cmd_sidecar_retire "$@" ;;
         *)
-            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|restart|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
+            echo "usage: unknown sidecar verb '$sub' (new|list|harnesses|stop|restart|rename|archive|interrupt|review|land|retire|access — k2 sidecar --help)" >&2
             exit 2
             ;;
     esac
@@ -37802,6 +37920,11 @@ Agents:
                  gets git_access_needs_person, exit 3, and asks on a card; with
                  no GitHub credential yet, git_access_needs_setup and the
                  setup card first); k2 compute git-access --help
+  k2 compute secrets [list] | add NAME[,NAME…]@node[,node…] … | remove … | change NAME
+                 which vault secrets this workspace's jobs get on which nodes
+                 (names, never values). An agent's add files one card for the
+                 whole list; the owner allows it once. Alias: keys;
+                 k2 compute secrets --help
   k2 compute run [<node>] [--os linux|macos] [--arch x86_64] [--label k=v|WORD]
                  No node: K2 picks one of the nodes granted to you that can
                  start the job now (a warm one if it isn't busier), and
@@ -41576,7 +41699,8 @@ if done: print("%s: %s" % (verb, ", ".join(done)))
 for s in v.get("skipped") or []: print("skipped %s: %s" % (s["node"], s["why"]))
 if not done and not (v.get("skipped") or []): print("no machine is waiting")
 if v.get("autoGranted"): print("granted to: %s" % ", ".join(v["autoGranted"]))
-if v.get("revokedLinks"): print("links turned off: %s" % ", ".join(v["revokedLinks"]))'
+if v.get("revokedLinks"): print("links turned off: %s" % ", ".join(v["revokedLinks"]))
+if v.get("secretsLeftNote"): print(v["secretsLeftNote"])'
             ;;
         remove|rm)
             # The owner's alone: the daemon refuses an agent, a managing one
@@ -41587,13 +41711,13 @@ if v.get("revokedLinks"): print("links turned off: %s" % ", ".join(v["revokedLin
             [ $# -ge 1 ] || { echo "usage: k2 compute node remove <name>" >&2; exit 2; }
             body="$(_compute_json K2_CJ_node="$1")"
             _compute_call POST /cli/compute/nodes/remove "$body" tcp
-            printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; v=json.load(sys.stdin); print("removed %s (%d jobs cancelled)" % (v["node"], v["jobsCancelled"]))'
+            printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; v=json.load(sys.stdin); print("removed %s (%d jobs cancelled)" % (v["node"], v["jobsCancelled"])); v.get("secretsLeftNote") and print(v["secretsLeftNote"])'
             ;;
         retire)
             [ $# -ge 1 ] || { echo "usage: k2 compute node retire <name>" >&2; exit 2; }
             body="$(_compute_json K2_CJ_node="$1")"
             _compute_call POST /cli/compute/nodes/retire "$body" tcp
-            printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; v=json.load(sys.stdin); print("%s: %s" % (v["node"], "removed" if v["state"] == "revoked" else "draining; removed once its %d running job(s) end" % v.get("running", 0)))'
+            printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; v=json.load(sys.stdin); print("%s: %s" % (v["node"], "removed" if v["state"] == "revoked" else "draining; removed once its %d running job(s) end" % v.get("running", 0))); v.get("secretsLeftNote") and print(v["secretsLeftNote"])'
             ;;
         rename)
             [ $# -ge 2 ] || { echo "usage: k2 compute node rename <old> <new>" >&2; exit 2; }
@@ -42783,7 +42907,8 @@ for s in shared:
             _compute_call POST /cli/compute/shared/leave "$(_compute_json K2_CJ_node="$1")" tcp
             printf '%s' "$_CP_BODY" | python3 -c 'import json,sys
 v=json.load(sys.stdin)
-print("left %s%s" % (v["node"], "" if v.get("ownerTold") else " (its owner is told when it answers)"))'
+print("left %s%s" % (v["node"], "" if v.get("ownerTold") else " (its owner is told when it answers)"))
+if v.get("secretsLeftNote"): print(v["secretsLeftNote"])'
             ;;
         *) echo "usage: k2 compute shared [list|accept|decline|leave …] (k2 study compute-shared)" >&2; exit 2 ;;
     esac
@@ -43411,6 +43536,235 @@ print(json.dumps(f))')"
     exit "$worst"
 }
 
+# k2 compute secrets (alias: keys): which secrets a workspace's compute jobs
+# get on which nodes. Names and machines, never a value. An agent's `add`
+# files one card for the whole list; a person's shows the list, asks for one
+# confirm and shares it. The daemon does all the checking.
+_compute_secrets_usage() {
+    cat <<'EOF'
+k2 compute secrets — which secrets a workspace's compute jobs get on which nodes
+
+The values stay in the vault. A share lets the workspace's own jobs on that
+node have the secret (k2 compute run --secret NAME); the value goes out
+sealed to the node when such a job starts, and nothing stays there.
+
+  k2 compute secrets [list] [--node N] [--workspace WS] [--json]
+      The shares: secret, where it is kept, node, the variable, who shared
+      it and when. Names only, never a value. An agent sees its own
+      workspace's; the owner or an Admin any (--workspace).
+  k2 compute secrets add NAME[,NAME…]@node[,node…] … [--why "…"]
+                         [--to <login>] [--workspace WS] [--json]
+      Every NAME on every node after the @. Repeat it for an uneven list:
+        k2 compute secrets add API_ID,API_PW,TEAM@n1,n2,n3,n4 DEPLOY_KEY@n1
+      NAME is a secret of the workspace, or k2v://server/NAME; NAME=VAR
+      picks the variable (default: NAME in capitals). One list: at most 8
+      secrets, 16 nodes, 32 shares. It is shared whole or not at all, and
+      what is there already is left out. A share that ends, keeps an older
+      value or has another variable is replaced; the list says so.
+      An agent: files ONE card for the whole list, for its own workspace
+      (--why says what for; --to <login> asks that person). The server's
+      owner allows it once, on any device; you get a message, then run
+      your job.
+      The owner, in a terminal outside K2: shows the whole list, asks once
+      for Touch ID or your password (or your phone), and shares it. Signed
+      in with an owner login, or for a server elsewhere: the sign-in
+      password, asked by that server.
+  k2 compute secrets remove NAME[,NAME…]@node[,node…] … [--workspace WS]
+      At once, no card. An agent: what its own jobs get. Running jobs keep
+      what they got. A share for every node (compute:<ws>/*) is removed
+      with k2 vault revoke.
+  k2 compute secrets change NAME
+      A new value: k2 vault rotate NAME. Every node it is shared with has
+      it from the next job on; nothing else to do.
+
+A node that is removed, or taken from the workspace (k2 compute revoke),
+loses its shares, and so does a workspace whose compute is turned off:
+adding it back brings none back. Putting an older copy of the vault back
+(k2 vault restore, k2 migrate) does: it says so, and this lists them.
+
+The node must be granted to the workspace, on its node list, and take
+secrets from this server (Linux, the job wall, trust own).
+Exit 0 done, asked, or nothing to do; 2 a list it can't read; 3 refused.
+k2 compute keys is the same command.
+EOF
+}
+
+# _compute_secrets_call METHOD PATH PAYLOAD: _compute_call, with words of its
+# own for a server that doesn't know these routes yet.
+_compute_secrets_call() {
+    _compute_split "$(_compute_send "$@")"
+    [ "$_CP_STATUS" = "200" ] && return 0
+    case "$_CP_STATUS:$_CP_BODY" in
+        404:*"route not found"*|404:*'"route_unclassified"'*|403:*"this route isn't open to agents"*)
+            echo "old_server: this server's K2 is older than 0.47.9 and has no list of compute secrets; update it (k2 update), or share one at a time:" >&2
+            echo "  the owner:  k2 vault grant NAME --scope ws:<workspace> --to compute:<workspace>/<node> --as env" >&2
+            echo "  an agent:   k2 permission request vault.grant-compute secret=NAME node=<node> --why \"…\"" >&2
+            exit 3 ;;
+    esac
+    _compute_fail "$_CP_STATUS" "$_CP_BODY" 3
+}
+
+# _compute_secrets_confirm PLAN BY: the owner's one confirm for the list, where
+# the list was made. BY=owner on this computer: as every vault step here (the
+# vault socket). A login, or a server elsewhere: that server asks for the
+# sign-in password, over the same connection with the same token. Prints the
+# token.
+_compute_secrets_confirm() {
+    local plan="$1" by="$2"
+    if [ "$by" != login ] && [ "${_K2_FORCE_TCP:-}" != 1 ] && _k2_url_is_literal_loopback "$BASE_URL"; then
+        _vault_confirm_token compute-secrets-add "$plan" ""
+        return
+    fi
+    _k2_password_transport_ok
+    _compute_split "$(_compute_send POST /cli/vault/confirm/start "$(_compute_json K2_CJ_action=compute-secrets-add K2_CJ_secretId="$plan")" tcp)"
+    [ "$_CP_STATUS" = "200" ] || _compute_fail "$_CP_STATUS" "$_CP_BODY"
+    local method login server pw="" body
+    { IFS= read -r method; IFS= read -r login; IFS= read -r server; } < <(printf '%s' "$_CP_BODY" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+m = v.get("methods") or []
+print(next((x for x in ("connect-password", "owner-login-password") if x in m), ""))
+print(v.get("login") or "")
+print(v.get("server") or "this server")')
+    if [ -z "$method" ]; then
+        echo "no_confirm_method: this needs an owner login's sign-in password there: sign in with your own login, or run it in a terminal on that server" >&2
+        exit 3
+    fi
+    # Several owner logins there: which one, as at every vault step.
+    if [ "$method" = owner-login-password ] && [ -z "$login" ]; then
+        printf 'Which owner login on that server (k2 users lists them): ' >&2
+        IFS= read -r login || login=""
+    fi
+    if [ -t 0 ]; then
+        _k2_read_hidden pw "Sign-in password${login:+ for $login} on ${server}: "
+    else
+        IFS= read -r pw || [ -n "$pw" ] || pw=""
+    fi
+    [ -n "$pw" ] || { echo "usage: this needs your sign-in password" >&2; exit 2; }
+    # The password goes to python on stdin, never argv or the environment.
+    body="$(printf '%s' "$pw" | python3 -c '
+import json, sys
+o = {"action": "compute-secrets-add", "secretId": sys.argv[1], "method": sys.argv[2], "password": sys.stdin.read()}
+if sys.argv[2] == "owner-login-password" and sys.argv[3]: o["username"] = sys.argv[3]
+print(json.dumps(o))' "$plan" "$method" "$login")"
+    pw=""
+    _compute_split "$(_compute_send POST /cli/vault/confirm/finish "$body" tcp)"
+    body=""
+    [ "$_CP_STATUS" = "200" ] || _compute_fail "$_CP_STATUS" "$_CP_BODY"
+    printf '%s' "$_CP_BODY" | _vault_token_out
+}
+
+cmd_compute_secrets() {
+    local sub="${1:-list}"
+    case "$sub" in
+        list|ls|add|remove|rm|change) [ $# -eq 0 ] || shift ;;
+        -*) sub=list ;;
+        *) echo "usage: k2 compute secrets [list] | add NAME[,NAME…]@node[,node…]… | remove NAME[,NAME…]@node[,node…]… | change NAME" >&2; exit 2 ;;
+    esac
+    [ "$sub" = ls ] && sub=list
+    [ "$sub" = rm ] && sub=remove
+    if [ "$sub" = change ]; then
+        # One value, kept in the vault: a job reads the newest when it starts.
+        { [ $# -ge 1 ] && [ -n "${1:-}" ] && [ "${1#-}" = "$1" ]; } || { echo "usage: k2 compute secrets change NAME (the new value as k2 vault rotate takes it)" >&2; exit 2; }
+        ( cmd_vault rotate "$@" ) || exit $?
+        echo "Every machine $1 is shared with has the new value from the next job on (k2 compute secrets lists them)." >&2
+        return 0
+    fi
+    local workspace="" node="" why="" to="" as_json=0 groups=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --workspace) _need_value "$@"; workspace="${2:-}"; shift 2 ;;
+            --node) _need_value "$@"; node="${2:-}"; shift 2 ;;
+            --why) _need_value "$@"; why="${2:-}"; shift 2 ;;
+            --to) _need_value "$@"; to="${2:-}"; shift 2 ;;
+            --json) as_json=1; shift ;;
+            -*) echo "k2 compute secrets $sub: unknown flag '$1' (k2 compute secrets --help)" >&2; exit 2 ;;
+            *) groups+=("$1"); shift ;;
+        esac
+    done
+    # A flag of another verb is a mistake, not nothing.
+    local stray=""
+    [ "$sub" = list ] || [ -z "$node" ] || stray="--node"
+    [ "$sub" = add ] || [ -z "$why" ] || stray="--why"
+    [ "$sub" = add ] || [ -z "$to" ] || stray="--to"
+    [ -z "$stray" ] || { echo "k2 compute secrets $sub takes no $stray (k2 compute secrets --help)" >&2; exit 2; }
+    local ws
+    ws="$(_compute_ws "$workspace")"
+    if [ "$sub" = list ]; then
+        [ ${#groups[@]} -eq 0 ] || { echo "usage: k2 compute secrets [list] [--node N] [--workspace WS] [--json]" >&2; exit 2; }
+        local q=""
+        [ -n "$ws" ] && q="workspace=$(urlencode "$ws")"
+        [ -n "$node" ] && q="${q:+$q&}node=$(urlencode "$node")"
+        _compute_secrets_call GET /cli/compute/secrets "$q"
+        [ "$as_json" = "1" ] && { printf '%s\n' "$_CP_BODY"; exit 0; }
+        printf '%s' "$_CP_BODY" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+rows = v.get("shares") or []
+if not rows:
+    print("%s: no secret is shared with its compute jobs" % v.get("workspace"))
+for r in rows:
+    where = {"all": "every node this server owns", "node": r.get("node")}.get(r.get("on")) or r.get("node")
+    extra = []
+    if r.get("nodeState") not in (None, "active"): extra.append(r["nodeState"])
+    if r.get("owner"): extra.append("a machine of " + r["owner"])
+    if r.get("expiresAt"): extra.append("until " + r["expiresAt"])
+    print("%-28s %-16s %-24s $%s  by %s, %s%s" % (r.get("secret"), r.get("scope") or "", where, r.get("env") or "", r.get("by"), str(r.get("at") or "")[:10], "  (%s)" % ", ".join(extra) if extra else ""))'
+        return 0
+    fi
+    [ ${#groups[@]} -gt 0 ] || { echo "usage: k2 compute secrets $sub NAME[,NAME…]@node[,node…]… (repeat it for an uneven list)" >&2; exit 2; }
+    local shares
+    shares="$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1:]))' "${groups[@]}")"
+    if [ "$sub" = remove ]; then
+        _compute_secrets_call POST /cli/compute/secrets/remove "$(_compute_json K2_CJ_workspace="$ws" K2_CJ_shares_j="$shares")"
+        [ "$as_json" = "1" ] && { printf '%s\n' "$_CP_BODY"; exit 0; }
+        printf '%s' "$_CP_BODY" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+for r in v.get("removed") or []:
+    print("removed %s on %s" % (r["secret"], r["node"]))
+run = v.get("running") or []
+if run:
+    print("still running with it: %s (they keep what they got; the next job gets nothing)" % ", ".join("%s on %s" % (j.get("short"), j.get("node")) for j in run))'
+        return 0
+    fi
+    _compute_secrets_call POST /cli/compute/secrets/add "$(_compute_json K2_CJ_workspace="$ws" K2_CJ_shares_j="$shares" K2_CJ_why="$why" K2_CJ_to="$to")"
+    local plan
+    plan="$(printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("plan") or "")')"
+    if [ -n "$plan" ]; then
+        # A person: the whole list first, then one confirm for it.
+        printf '%s' "$_CP_BODY" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+p = lambda s: print(s, file=sys.stderr)
+p("Share with the compute jobs of %s: %s (list %s)" % (v["workspace"], v["size"], v["code"]))
+for i, r in enumerate(v["list"], 1): p("  %d. %s" % (i, r))
+if v.get("owners"): p(v["owners"])
+if v.get("there"): p("There already: " + ", ".join(v["there"]))'
+        local tok by
+        by="$(printf '%s' "$_CP_BODY" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("confirmBy") or "")')"
+        tok="$(_compute_secrets_confirm "$plan" "$by")" || exit $?
+        _compute_call POST /cli/compute/secrets/add "$(_compute_json K2_CJ_plan="$plan" K2_CJ_confirmToken="$tok")"
+        tok=""
+    fi
+    [ "$as_json" = "1" ] && { printf '%s\n' "$_CP_BODY"; exit 0; }
+    printf '%s' "$_CP_BODY" | python3 -c '
+import json, sys
+v = json.load(sys.stdin)
+st = v.get("status")
+if st == "pending":
+    print("Asked: %s" % v.get("text"))
+    print("Card %s waits for %s. You get a message when it is answered; then run your job." % (v.get("id"), v.get("approvers") or "the owner"))
+elif st == "already_pending":
+    print("This list is asked already: card %s waits for an answer." % v.get("id"))
+elif st == "already_done" or v.get("made") == 0:
+    print("All of it is shared already. Nothing to do.")
+else:
+    n = v.get("made")
+    print("%s %s shared with the compute jobs of %s, until someone removes %s:" % (n, "share" if n == 1 else "shares", v.get("workspace"), "it" if n == 1 else "them"))
+    for r in v.get("list") or []: print("  " + r)'
+}
+
 cmd_compute_local() {
     local sub="${1:-status}"
     shift 2>/dev/null || true
@@ -43951,6 +44305,11 @@ cmd_compute() {
             _compute_git_access_usage
             return 0
         fi
+        # k2 compute secrets --help: its own page (0.47.9).
+        if [ "$sub" = "secrets" ] || [ "$sub" = "keys" ]; then
+            _compute_secrets_usage
+            return 0
+        fi
         _compute_usage
         return 0
     fi
@@ -43992,6 +44351,7 @@ cmd_compute() {
         allow-nodes) cmd_compute_allow_nodes "$@" ;;
         git-access) cmd_compute_git_access "$@" ;;
         cache) cmd_compute_cache "$@" ;;
+        secrets|keys) cmd_compute_secrets "$@" ;;
         queue)
             [ -n "${1:-}" ] && [ "${1#-}" = "$1" ] || { echo "usage: k2 compute queue <node> [--json]" >&2; exit 2; }
             _compute_call GET /cli/compute/queue "node=$(urlencode "$1")"
@@ -48459,7 +48819,7 @@ print("%s\tcard %s on %s'"'"'s Thread%s (%s)" % (p.get("request", ""), p.get("re
 # confirm::removed.
 _vault_confirm_removed() {
     case "$1" in
-        vault-move|box-move-export|agent-access-on|approver-key-enrol|llm-auto-next|owner-login|isolation-layout|kernel-checks|cross-brand-clients-on|vault-password-set|rollback|backup-export|backup-export-initial|source-secret|source-batch|app-approve|app-push-keys|app-push-on|app-pairing-apps|chat-key|app-process-exception|app-handover|app-email-on|app-email-any|app-recording|app-recording-owner|recording-space|recording-lock|recording-policy|sew-recording-enable|chat-governance|chat-owner-handoff|chat-owner-sessions-end|chat-approve|chat-approve-batch|chat-behalf-approve|email-sender|email-system-sender|email-relay|email-test|email-resume|agent-email-on|clone-approve|garden-guests) return 0 ;;
+        vault-move|box-move-export|agent-access-on|llm-auto-next|owner-login|isolation-layout|kernel-checks|cross-brand-clients-on|vault-password-set|rollback|backup-export|backup-export-initial|source-secret|source-batch|app-approve|app-push-keys|app-push-on|app-pairing-apps|chat-key|app-process-exception|app-handover|app-email-on|app-email-any|app-recording|app-recording-owner|recording-space|recording-lock|recording-policy|sew-recording-enable|chat-governance|chat-owner-handoff|chat-owner-sessions-end|chat-approve|chat-approve-batch|chat-behalf-approve|email-sender|email-system-sender|email-relay|email-test|email-resume|agent-email-on|clone-approve|garden-guests) return 0 ;;
         node-admin) case "$2" in take-owner:*) return 1 ;; *) return 0 ;; esac ;;
         compute-trust) case "$2" in share-accept:*|seat-*) return 1 ;; *) return 0 ;; esac ;;
     esac
@@ -49433,7 +49793,8 @@ delivery; a new one replaces the old).
                      service:<label> (a k2 publish service);
                      job:<name> (a k2 job; its runs get only these);
                      compute:<ws>/<node> (that workspace's compute jobs on
-                     that node: k2 compute run --secret NAME), or
+                     that node: k2 compute run --secret NAME; several at
+                     once: k2 compute secrets add), or
                      compute:<ws>/* (every node this server owns), or
                      compute:<ws>/lane:<owner>/<lane> (every node of your
                      seat on that owner's lane, while a person here consents
@@ -49852,6 +50213,8 @@ backup key, --holder backup) come on stdin or are asked for. --dry-run
 checks first; --replace overwrites a vault that already has secrets.
 Run it while the server is quiet: what somebody else saves in the vault
 during the restore stays in the folder replaced-<time>.
+Secrets the backup shares with compute machines are shared again, also any
+you took away since; it says so (k2 compute secrets lists them).
 
 Example: k2 vault restore --from /Volumes/backup/k2 --dry-run
 EOF
@@ -51819,12 +52182,16 @@ elif kind == "import":
     print("tunnel token: " + str(v.get("tunnelToken")))
     creds(v)
     print("replaced:     " + str(v.get("replaced")))
+    if v.get("computeShares"):
+        print("shares:       " + v["computeShares"])
     for line in v.get("next") or []:
         print("next:         " + line)
 elif kind == "undo":
     vv = v.get("vault") or {}
     print("undone:       the import of %s; the replaced vault is back (%s)" % (v.get("undone"), "open" if vv.get("open") else "closed: " + str(vv.get("error"))))
     print(v.get("note") or "")
+    if v.get("computeShares"):
+        print("shares:       " + v["computeShares"])
 elif kind == "status":
     vv = v.get("vault") or {}
     if vv.get("open"):
@@ -53029,6 +53396,8 @@ if v.get("dryRun"):
 else:
     print("restored vault %s (%d secret(s)). The previous vault file is kept at %s" % (v["vaultId"], v["secrets"], v["previous"]))
     print("What somebody else saved in the vault during the restore is in that folder only.")
+if v.get("computeShares"):
+    print(v["computeShares"])
 if v.get("leftOut"):
     print(v["leftOut"])'
             ;;
@@ -54156,6 +54525,12 @@ try:
     d = json.loads(sys.stdin.read())
 except Exception as e:
     print(f"Failed to parse tunnel status: {e}", file=sys.stderr); sys.exit(1)
+# An answer that does not say whether the tunnel runs is never a "no".
+if isinstance(d, dict) and (d.get("error") or d.get("running") is None):
+    err = d.get("error") or "the answer does not say whether the tunnel is running"
+    if err == "Invalid or missing auth token" or (d.get("error") and isinstance(d.get("permission"), dict)):
+        print("Only the people of this server can see whether the tunnel is running. Settings shows it to them.", file=sys.stderr); sys.exit(3)
+    print(f"Failed to read tunnel status: {err}", file=sys.stderr); sys.exit(1)
 print("K2 Connect tunnel")
 running = "yes" if d.get("running") else "no"
 # 0.45.6: "running" is the desired state; frpc_healthy says whether frpc
@@ -60830,9 +61205,11 @@ if isinstance(d, dict) and d.get("tokenSet"):
     print("yes")
 elif isinstance(d, dict) and d.get("tokenUnreadable"):
     print("unknown (the K2 vault could not be read)")
-else:
+elif isinstance(d, dict) and d.get("tokenSet") is not None:
     print("no")
-' 2>/dev/null)" || token_set="no"
+else:
+    print("unknown (the server did not say)")
+' 2>/dev/null)" || token_set="unknown (the server did not say)"
         # That call ran in a subshell: a passport it healed is lost there.
         # Take it up here so the status call below sends it.
         _cli_use_healed_passport || true
@@ -60861,6 +61238,9 @@ except Exception:
 if not isinstance(d, dict) or d.get("error"):
     err = d.get("error") if isinstance(d, dict) else None
     print("  Tunnel status:   (error: %s)" % (err or "unknown"))
+    raise SystemExit(0)
+if d.get("running") is None:
+    print("  Tunnel status:   unknown (the server did not say)")
     raise SystemExit(0)
 running = "yes" if d.get("running") else "no"
 print("  Tunnel running:  %s" % running)
@@ -63805,6 +64185,13 @@ cmd_schema() {
       "flags": []
     },
     {
+      "name": "sessions rename",
+      "usage": "k2 sessions rename <name|address> <new-name>",
+      "description": "Change a chat's address and tab label while it runs (k2 sidecar rename); its old addresses still reach it.",
+      "args": [{"name": "name", "required": true}, {"name": "new-name", "required": true}],
+      "flags": []
+    },
+    {
       "name": "sessions live",
       "usage": "k2 sessions live <workspace> [--json|--count]",
       "description": "Owner: the daemon's raw live PTY sessions for a workspace (each row has a sessionId UUID). Agents use k2 sessions.",
@@ -63868,6 +64255,16 @@ cmd_schema() {
         {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
         {"name": "--force", "arg": null, "description": "Stop even while someone views it (not for agents)."},
         {"name": "--json", "arg": null, "description": "One JSON object."}
+      ]
+    },
+    {
+      "name": "sidecar rename",
+      "usage": "k2 sidecar rename <name>|<number> <new-name> [--workspace <ws>] [--json]",
+      "description": "Change a chat's address and tab label while it runs; its old addresses still reach it. An agent: any chat of its own workspace, except one on a custom model, with nothing written yet, or past the 100 newest.",
+      "args": [{"name": "name", "required": true}, {"name": "new-name", "required": true}],
+      "flags": [
+        {"name": "--workspace", "arg": "ws", "description": "Target workspace (default: this one)."},
+        {"name": "--json", "arg": null, "description": "Raw daemon JSON."}
       ]
     },
     {
@@ -68397,6 +68794,52 @@ cmd_schema() {
         {"name": "--workspace", "arg": "WS", "description": "Which workspace."},
         {"name": "--json", "arg": null, "description": "JSON output."}
       ]
+    },
+    {
+      "name": "compute secrets",
+      "usage": "k2 compute secrets [list] [--node N] [--workspace WS] [--json]",
+      "description": "Which vault secrets a workspace's compute jobs get on which nodes: names and nodes, never a value. An agent sees its own workspace's. Alias: compute keys.",
+      "args": [],
+      "flags": [
+        {"name": "--node", "arg": "N", "description": "Only this node's."},
+        {"name": "--workspace", "arg": "WS", "description": "Which workspace (default: the folder's; an agent always gets its own)."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
+      "name": "compute secrets add",
+      "usage": "k2 compute secrets add NAME[,NAME…]@node[,node…] … [--why \"…\"] [--to <login>] [--workspace WS] [--json]",
+      "description": "Share several secrets with the workspace's jobs on several nodes, whole or not at all. An agent files one card that the owner allows once; the owner confirms the whole list once in a terminal outside K2.",
+      "args": [
+        {"name": "shares", "required": true, "description": "NAME[=VAR][,…]@node[,…]; repeat it for an uneven list. At most 8 secrets, 16 nodes, 32 shares."}
+      ],
+      "flags": [
+        {"name": "--why", "arg": "TEXT", "description": "An agent's: what the jobs need them for (one line, shown on the card)."},
+        {"name": "--to", "arg": "LOGIN", "description": "An agent's: ask this person (one who may allow it)."},
+        {"name": "--workspace", "arg": "WS", "description": "Which workspace (default: the folder's; an agent always its own)."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
+      "name": "compute secrets remove",
+      "usage": "k2 compute secrets remove NAME[,NAME…]@node[,node…] … [--workspace WS] [--json]",
+      "description": "Take shares back at once, all of the list or none. An agent: what its own jobs get, no card. Running jobs keep what they got.",
+      "args": [
+        {"name": "shares", "required": true, "description": "NAME[,…]@node[,…], as for add."}
+      ],
+      "flags": [
+        {"name": "--workspace", "arg": "WS", "description": "Which workspace (default: the folder's; an agent always its own)."},
+        {"name": "--json", "arg": null, "description": "JSON output."}
+      ]
+    },
+    {
+      "name": "compute secrets change",
+      "usage": "k2 compute secrets change NAME [k2 vault rotate's flags]",
+      "description": "A new value for a secret (k2 vault rotate): every node it is shared with has it from the next job on.",
+      "args": [
+        {"name": "name", "required": true, "description": "The secret."}
+      ],
+      "flags": []
     },
     {
       "name": "compute git-access",
@@ -84266,6 +84709,7 @@ VERBS
   k2 sidecar list                                           live and asleep
   k2 sidecar harnesses                                      what --harness takes here
   k2 sidecar stop <name>                                    stop is sleep
+  k2 sidecar rename <name> <new-name>                       while it runs; old addresses still reach it
   k2 sidecar archive <name> | --all-stopped                 off the list; the chat stays
   k2 sidecar access on|off|status --workspace <ws>          owner/admin
 
@@ -84999,11 +85443,15 @@ SECRETS (vault values as env, 0.46.4, Linux nodes)
     capitals). K2_*, the node's own names and loader names (LD_*, PATH…)
     are refused (env_refused, exit 2), and so is a name also in --env
     (env_secret_collision). At most 16 secrets, 8 KiB each, text.
-  A person grants it first, per node (it leaves this machine):
-    k2 vault grant NAME --scope ws:<you> --to compute:<you>/<node> --as env
-    (compute:<you>/* = every node this server owns, never one it shares
-    from another server). Agents can't: secret_not_granted (exit 3)
-    prints the owner's exact command.
+  A person allows it first, per node (it leaves this machine). Ask for all
+  you need at once, one card for the whole list:
+    k2 compute secrets add API_ID,API_PW@n1,n2 DEPLOY_KEY@n1 --why "…"
+    k2 compute secrets         what your jobs get where; remove takes back,
+                               change gives a new value to every node
+  A run without it is refused (secret_not_granted, exit 3) and prints the
+  line to ask with. The owner's own command for every node this server
+  owns (never one it shares from another server):
+    k2 vault grant NAME --scope ws:<you> --to compute:<you>/* --as env
   On another owner's nodes (0.46.10, lane secrets)
   (preview: k2 settings set ciPreview true): one grant per lane,
     k2 vault grant NAME --to compute:<you>/lane:<owner-host>/<lane> --as env
@@ -91654,6 +92102,8 @@ if not d.get("dryRun"):
         print("%s removed — folder archived to %s (nothing was deleted)." % (label, dest))
     else:
         print("%s removed." % label)
+    if d.get("secretsLeftNote"):
+        print(d["secretsLeftNote"])
 PYEOF
 }
 
@@ -120954,11 +121404,15 @@ Add `as=fetch`, `as=file` or `as=env` to ask for one way to get it; without it y
 
 ## A secret for your compute jobs
 
-A job that takes a secret (`k2 compute run --secret NAME`) gets it on a node only with a grant for your workspace's jobs on that node. Without one, the run is refused (`secret_not_granted`, exit 3) and ends with the line to ask with:
+A job that takes a secret (`k2 compute run --secret NAME`) gets it on a node only with a grant for your workspace's jobs on that node. Ask for everything a job needs at once, several secrets on several nodes, on one card:
+
+    k2 compute secrets add API_ID,API_PW@n1,n2 DEPLOY_KEY@n1 --why "<what you need it for>"
+
+Without a grant, the run is refused (`secret_not_granted`, exit 3) and ends with the line to ask with:
 
     k2 permission request vault.grant-compute node=<node> secret=NAME --why "<what you need it for>"
 
-(`envName=<VAR>` too when the job asked for another variable name.) Run it as printed: one card per secret. The owner sees the secret, its description, the node and the variable (never the value), and allows it at the desktop, because the value leaves this computer: Allow makes the same grant as `k2 vault grant NAME --to compute:<you>/<node> --as env`. Only your own jobs, only on a node you may use (granted to you and on your compute node list; ask for the node first otherwise). When the `[permission:]` turn says approved, run your job again. Denied: nothing changed.
+(`envName=<VAR>` too when the job asked for another variable name; `shares=A@<node>,B@<node>` instead when several are missing.) Run it as printed. The owner sees every secret, where it is kept and the nodes (never a value), and allows the whole card once, on any device: the values leave this computer when such a job starts. Only your own jobs, only on nodes you may use (granted to you and on your compute node list; ask for the node first otherwise). When the `[permission:]` turn says approved, run your job again. Denied: nothing changed. `k2 compute secrets` lists what your jobs get where, `remove` takes a share back at once with no card, and `change NAME` gives a new value to every node it is shared with.
 
 ## Another workspace's database
 
@@ -133475,7 +133929,7 @@ your phone, approved with Face ID; OFF needs none):
   k2 approve keys enrol --login <you> [--device <id>] [--bundle <file>] [--json]
       At your computer only, signed in as yourself (your password, typed
       hidden; never a phone, the owner token or an agent). Shows a
-      challenge for the phone's Approver keys screen, then imports the
+      challenge for the phone (Settings, Approvals, Approver keys), then imports the
       enrolment file the phone makes. Owner or Admin. Exit 3 refused.
   k2 approve keys list [--json]      your keys (an Owner: everyone's)
   k2 approve keys remove <key-id>    remove a phone's keys (both of them)
@@ -133702,7 +134156,7 @@ sys.exit(2)
 import json, sys
 v = json.load(sys.stdin)
 sys.stderr.write("Challenge for this phone (good for %d minutes, once): %s\n" % (v["expiresInSecs"] // 60, v["challenge"]))
-sys.stderr.write("On the phone: K2 -> Settings -> Approver keys -> Enrol, enter this challenge, then send the file it makes to this computer.\n")
+sys.stderr.write("On the phone: K2 -> Settings -> Approvals -> Approver keys -> Share public keys, enter this challenge, then send the file it makes to this computer.\n")
 '
     if [ -z "$bundle" ]; then
         printf 'Path of the enrolment file the phone made: ' >&2
@@ -133754,7 +134208,7 @@ Before the first ON: enrol the phone, at the computer.
   Your own sign-in only (your password, typed hidden): never from a phone,
   the owner token or an agent. It shows a challenge (10 minutes, once, for
   this sign-in and that phone: SHA-256 of a nonce and the phone's id);
-  the phone's Approver keys screen uses it to make an enrolment file
+  the phone (Settings, Approvals, Approver keys, Share public keys) uses it to make an enrolment file
   (Apple App Attest); the computer imports it. The phone gives two keys: its Face ID key (the only one
   that approves an ON) and its passcode key. Owner or Admin only. The
   owner is told of every enrolment, and of every phone enrolled again
