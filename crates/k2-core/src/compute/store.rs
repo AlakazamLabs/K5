@@ -337,9 +337,11 @@ pub fn revoke_node(conn: &Connection, id: &str, by: &str, at: i64) -> Result<(),
 
 pub fn rename_node(conn: &Connection, id: &str, name: &str) -> Result<(), String> {
     not_an_id(conn, id, name)?;
-    conn.execute("UPDATE compute_nodes SET name = ?2 WHERE id = ?1", params![id, name])
-        .map_err(|e| e.to_string())
-        .map(|_| ())
+    match conn.execute("UPDATE compute_nodes SET name = ?2 WHERE id = ?1 AND state != 'revoked'", params![id, name]) {
+        Ok(0) => Err("node is already removed".to_string()),
+        Ok(_) => Ok(()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub fn set_controller_pause(conn: &Connection, id: &str, pause: Option<&str>, by: &str, at: i64) -> Result<(), String> {

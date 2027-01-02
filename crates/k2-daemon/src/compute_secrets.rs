@@ -590,8 +590,15 @@ pub fn need_begin(n: &SecretNeed) -> Option<NeedPlace> {
 /// the `secret_env` frame, the env names, and the belt's redactor.
 /// `Err(None)`: not a job of this node, dropped without an answer or a
 /// k2.db row (review A-L1).
+///
+/// Under the one lock of `compute_node_taken` from the first look at the
+/// node until the values are read: nothing is handed out while it is being
+/// taken away, and what was taken away earlier is gone from the vault first.
+/// Called on a thread of its own that holds no lock. An open vault has its
+/// key, so nobody is asked anything while the lock is held.
 pub fn release(node_id: &str, n: &SecretNeed) -> Result<(SecretEnv, Vec<String>, Redactor), Option<Refused>> {
     let stale = |m: &str| Some((scodes::ATTEMPT_STALE, m.to_string()));
+    let lock = crate::compute_node_taken::hold();
     let (job, node) = {
         let db = k2_core::db::shared();
         let conn = db.lock();
@@ -600,6 +607,9 @@ pub fn release(node_id: &str, n: &SecretNeed) -> Result<(SecretEnv, Vec<String>,
     let (Some(job), Some(node)) = (job, node) else { return Err(None) };
     if job.node_id != node_id {
         return Err(None);
+    }
+    if node.state != "active" {
+        return Err(Some((scodes::NOT_GRANTED, format!("'{}' isn't one of this server's compute nodes now", node.name))));
     }
     if job.generation != n.generation as i64 || job.attempt != n.attempt as i64 || !k2_core::compute::proto::crypto::ct_eq(job.plan_digest.as_bytes(), n.plan_digest.as_bytes()) {
         return Err(stale("not this job's current attempt on this node"));
@@ -617,6 +627,7 @@ pub fn release(node_id: &str, n: &SecretNeed) -> Result<(SecretEnv, Vec<String>,
     }
     let key = compute::controller_key().map_err(|e| Some((scodes::UNAVAILABLE, format!("controller key: {e}"))))?;
     let vault = crate::vault::get().map_err(|e| Some((scodes::VAULT_LOCKED, format!("the vault isn't open ({})", e.code))))?;
+    crate::compute_node_taken::before_share(&job.workspace_id).map_err(|e| Some((scodes::UNAVAILABLE, e.hint)))?;
     // V25: every secret's grant, and the lane's rules where they apply,
     // checked again now against the node's live offer, before any value
     // is resolved. The seat checked goes to the vault, so a lane grant
@@ -659,6 +670,7 @@ pub fn release(node_id: &str, n: &SecretNeed) -> Result<(SecretEnv, Vec<String>,
             }
         }
     }
+    drop(lock);
     let binding = psecret::Binding {
         controller_fp: key.fingerprint(),
         node_fp: node.fingerprint.clone(),

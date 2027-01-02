@@ -251,10 +251,14 @@ fn make(person: &Answerer, id: &str, token: Option<&str>) -> R<Value> {
     // The vault as it is under the lock: a restore replaces it under the same.
     let _lock = crate::compute_node_taken::hold();
     let vault = crate::vault::get().map_err(refusal)?;
+    // Something must be removed first: the list and its proof stay good.
+    if let Err(e) = crate::compute_node_taken::before_share(&p.list.ws_id) {
+        plans().insert(id.to_string(), p);
+        return Err(refusal(e));
+    }
     let HumanProof::Confirmed { method } = vault.confirm.take(token, CONFIRM, Some(&bound(id, &p.list)), &stamp).map_err(refusal)? else {
         return Err(no("vault_confirm_required", 403, "confirm again"));
     };
-    crate::compute_node_taken::before_share(&p.list.ws_id).map_err(refusal)?;
     let now = shares::resolve(&p.list.ws_id, &p.list.ws_handle, true, &p.items)
         .and_then(|l| l.same_as(Some(&p.pins)).map(|()| l))
         .map_err(|why| no("stale", 409, format!("{why}. Nothing was shared: run the command again")))?;

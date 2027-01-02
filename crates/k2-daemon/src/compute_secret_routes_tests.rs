@@ -207,7 +207,7 @@ fn people_see_and_take_back_any_workspaces() {
 #[test]
 fn a_list_waits_for_a_vault_being_replaced() {
     let _home = crate::test_support::TempHome::new();
-    let _db = k2_core::db::scoped_for_test();
+    let db = k2_core::db::scoped_for_test();
     crate::vault::ensure_test_vault();
     let (a, handle) = ws("csg");
     let n = node("sec-n9", "fp-sec-9", &[&a]);
@@ -215,10 +215,32 @@ fn a_list_waits_for_a_vault_being_replaced() {
     let plan = call(ADD, &Who::Owner, json!({ "workspace": handle, "shares": ["KEY_A@sec-n9"] })).expect("a plan");
     let second = json!({ "plan": plan["plan"], "confirmToken": proof(&plan, &Actor::Owner) });
     let lock = crate::compute_node_taken::hold();
-    let t = std::thread::spawn(move || call(ADD, &Who::Owner, second).map_err(|e| e.code));
+    let handle = db.handle();
+    let t = std::thread::spawn(move || k2_core::db::with_scoped_handle(handle, || call(ADD, &Who::Owner, second).map_err(|e| e.code)));
     std::thread::sleep(std::time::Duration::from_millis(300));
     crate::compute_node_taken::tests::put_in_place();
     drop(lock);
     assert_eq!(t.join().expect("thread").expect_err("not with the old proof"), "vault_confirm_required");
     assert!(shared(&a, &n.id).is_empty());
+}
+
+/// The vault can't let go of an earlier share when the second call comes: the
+/// list and its proof stay good for the next try.
+#[test]
+fn a_list_that_has_to_wait_keeps_its_proof() {
+    let _home = crate::test_support::TempHome::new();
+    let _db = k2_core::db::scoped_for_test();
+    crate::vault::ensure_test_vault();
+    let (a, handle) = ws("csh");
+    let n = node("sec-n10", "fp-sec-10", &[&a]);
+    secret(&a, "KEY_A");
+    let plan = call(ADD, &Who::Owner, json!({ "workspace": handle, "shares": ["KEY_A@sec-n10"] })).expect("a plan");
+    let second = json!({ "plan": plan["plan"], "confirmToken": proof(&plan, &Actor::Owner) });
+    let marks = k2_core::compute::compute_dir().join("shares-to-remove.json");
+    std::fs::create_dir_all(marks.parent().expect("dir")).expect("dir");
+    std::fs::write(&marks, b"not json").expect("unreadable");
+    assert_eq!(call(ADD, &Who::Owner, second.clone()).expect_err("it waits").code, crate::compute_node_taken::LEFT);
+    std::fs::remove_file(&marks).expect("readable again");
+    assert_eq!(call(ADD, &Who::Owner, second).expect("the same again")["made"], 1);
+    assert_eq!(shared(&a, &n.id), ["KEY_A"]);
 }

@@ -3689,17 +3689,17 @@ fn restore_from(vault: &LocalVault, c: &VaultCaller, b: &RestoreBody, ingress: &
     if b.dry_run {
         return Ok(json!({ "ok": true, "dryRun": true, "vaultId": vid, "secrets": n, "leftOut": whole.left_out() }));
     }
-    if vault.user_secret_count() > 0 {
-        if !b.replace {
-            return Err(err("vault_not_empty", 409, "this box's vault already holds secrets; restoring replaces it (add --replace; it needs a confirm)"));
-        }
-        take_proof(vault, c, "restore", None, b.confirm_token.as_deref())?;
-    }
     // From here to the restored vault being served no share with compute jobs
     // is taken away or made: it would be in the vault that goes.
     let _shares = crate::compute_node_taken::hold();
     if served_now(vault).is_some() {
         return Err(err("vault_replaced", 409, "another vault was put in this one's place meanwhile, so nothing was changed: look at it, then run the restore again"));
+    }
+    if vault.user_secret_count() > 0 {
+        if !b.replace {
+            return Err(err("vault_not_empty", 409, "this box's vault already holds secrets; restoring replaces it (add --replace; it needs a confirm)"));
+        }
+        take_proof(vault, c, "restore", None, b.confirm_token.as_deref())?;
     }
     let dir = vault.dir().to_path_buf();
     let ks = vault.key_store().clone();

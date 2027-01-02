@@ -174,7 +174,10 @@ pub(crate) fn take<T, E>(m: &Mark, change: impl FnOnce() -> Result<T, E>) -> Res
             if new && unnoted.is_some() {
                 unwritten().retain(|x| x != m);
             } else if new {
-                let _ = unmark(m);
+                if let Err(e) = unmark(m) {
+                    eprintln!("[compute] nothing was taken away, but the note to remove its shares is still there: {e}");
+                    notify(m, &format!("Nothing was taken away, but the note to remove the secrets shared with its compute jobs couldn't be withdrawn ({e}): they may be removed. Look: {CLI_NAME} compute secrets"));
+                }
             }
             return Err(e);
         }
@@ -324,6 +327,20 @@ pub(crate) fn before_grant(workspace: &str, node: Option<&str>) -> R<()> {
     settled(workspace, node).map_err(left)
 }
 
+/// Under the lock: `node` is still an active node here, and `workspace` is
+/// still here.
+pub(crate) fn still_here(node: &str, workspace: &str) -> R<()> {
+    debug_assert!(held(), "what is looked up must not go");
+    let n = store::node_by_id(&k2_core::db::shared().lock(), node);
+    if n.as_ref().is_none_or(|n| n.state != "active") {
+        return Err(no("not_active", 409, format!("'{}' was removed meanwhile, so nothing was granted", n.map_or(node.to_string(), |n| n.name))));
+    }
+    if crate::vault::workspace_path(workspace).is_none() {
+        return Err(no("workspace_not_found", 404, "that workspace was deleted meanwhile, so nothing was granted"));
+    }
+    Ok(())
+}
+
 /// The workspaces with compute on that `node`, new here, can't be granted to
 /// yet: a share of theirs taken away earlier is still in the vault. Asked
 /// under the lock, before k2.db is locked for the grants.
@@ -445,6 +462,10 @@ pub(crate) fn node_rename(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<se
     let _lock = hold();
     let db = k2_core::db::shared();
     let conn = db.lock();
+    // As it is now: it may have been removed or renamed meanwhile.
+    let n = store::node_by_id(&conn, &n.id)
+        .filter(|n| n.state != "revoked")
+        .ok_or_else(|| no("not_found", 404, format!("'{}' was removed meanwhile, so nothing was renamed", n.name)))?;
     if name != n.name && !store::name_free(&conn, name) {
         return Err(no("name_taken", 409, format!("'{name}' is taken")));
     }

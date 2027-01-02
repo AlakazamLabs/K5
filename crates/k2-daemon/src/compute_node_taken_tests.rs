@@ -481,13 +481,14 @@ fn a_vault_put_in_place_meanwhile_is_the_one_that_counts() {
 #[test]
 fn a_rename_waits_for_a_share() {
     let _home = crate::test_support::TempHome::new();
-    let _db = k2_core::db::scoped_for_test();
+    let db = k2_core::db::scoped_for_test();
     let n = node("gone-n16", "fp-gone-16", &[]);
     let name = || store::node_by_id(&k2_core::db::shared().lock(), &n.id).expect("row").name;
     let lock = hold();
     let (tx, rx) = std::sync::mpsc::channel();
+    let handle = db.handle();
     let t = std::thread::spawn(move || {
-        let r = node_rename(&Who::Owner, br#"{"node":"gone-n16","name":"gone-n17"}"#, None);
+        let r = k2_core::db::with_scoped_handle(handle, || node_rename(&Who::Owner, br#"{"node":"gone-n16","name":"gone-n17"}"#, None));
         tx.send(()).expect("said");
         r.is_ok()
     });

@@ -501,13 +501,17 @@ pub fn open_now() -> Result<Arc<LocalVault>, VaultError> {
 fn publish_late(v: Arc<LocalVault>) {
     static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
     let _one = ONE.lock();
-    let mut c = cell().write();
-    if c.is_ok() {
-        return;
+    {
+        // Nobody gets a share from it before what was taken away is gone.
+        let _shares = crate::compute_node_taken::hold();
+        let mut c = cell().write();
+        if c.is_ok() {
+            return;
+        }
+        *c = Ok(v.clone());
+        drop(c);
+        crate::compute_node_taken::settle_all();
     }
-    *c = Ok(v.clone());
-    drop(c);
-    crate::compute_node_taken::settle_all();
     if !LATE_DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
         on_late_open(&v);
     }

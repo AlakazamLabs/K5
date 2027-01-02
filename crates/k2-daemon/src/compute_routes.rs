@@ -1014,6 +1014,8 @@ pub(crate) fn grant_set(who: &Who, body: &[u8], mgr: Option<&Manager>) -> R<serd
     };
     let (g, before) = {
         let _lock = crate::compute_node_taken::hold();
+        // As they are now: nothing is taken away from here on.
+        crate::compute_node_taken::still_here(&n.id, &ws.id)?;
         crate::compute_node_taken::before_grant(&ws.id, Some(&n.id))?;
         let db = k2_core::db::shared();
         let conn = db.lock();
