@@ -5,7 +5,7 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 
 ## 0.47.9-rc.2 — Test release
 
-- **The second test release of 0.47.9,** to try before everyone else gets it. It has everything listed under 0.47.9 below. New since the first one: Members hire agents into a folder of their own.
+- **The second test release of 0.47.9,** to try before everyone else gets it. It has everything listed under 0.47.9 below. New since the first one: one yes for all the keys your compute jobs need, chats you can rename while they run, and a folder of their own for agents that Members hire.
 
 ## 0.47.9 — Distant servers, and signing in
 
@@ -13,6 +13,11 @@ live under [`docs/changelog/`](docs/changelog/) (`release-notes-X.Y.Z.md`).
 - **Files asks a distant server for less.** Opening an agent lists its folder once, and a search you've left behind stops. When you switch quickly, the file list can show a little later than before.
 - **What you type to an agent and don't send is kept for your login.** If your sign-in ends, it's in the message box when you sign in again. In a Grok Bot chat it isn't kept yet: it's gone when you leave that chat. On Home, in Zen, in tickets and in project chat it's kept only until you close the page or quit K5. Signing out in a browser clears it, and asks first.
 - **In a browser, each tab has its own sign-in.** When it has ended, that tab asks you to sign in again, even if you're signed in in another one.
+- **Compute: one yes for all the keys.** An agent asks for the secrets its jobs need, on all your machines, in a single card. It lists every secret with its machines and says what it replaces. The server's owner confirms the whole list once. `k5 compute secrets` shows which secret is shared with which machine, and adds, removes or changes them.
+- **Compute: remove a machine, or take it from an agent, and it gets no more of that agent's secrets.** The secrets themselves stay in your vault.
+- **Rename a chat while it runs.** `k5 sidecar rename <old> <new>` changes its name without stopping it, and the old name still reaches it. Capitals in an address work, too: `garden/Studio`.
+- **Adding a phone that can approve with Face ID asks for your password.**
+- **`k5 tunnel status` is clearer for agents.** It tells them that only the people on the server can see the tunnel's state.
 - **When a Member hires an agent, it gets a new folder of its own.** The Member describes its role in words. Members can change the agents they hired; for any other, ask an Owner or Admin.
 - **Known issue: Codex chats in the same folder can get mixed up.** A chat can show another one's name, and a message can go to the wrong chat. Until this is fixed, run only one Codex chat in each folder. A new Codex agent's Thread can also stay on "Loading the conversation…", even if it's the only Codex chat there.
 - **Known issue, as in 0.47.8:** if you quit K5 with Cmd+Q, or close an extra window with its red button, K5 doesn't ask about text you haven't saved. Save it first. Cmd+Q doesn't save a running timer's time either: stop the timer first.
