@@ -12,12 +12,14 @@ use std::collections::HashMap;
 
 use k2_core::connect_users::Role;
 use k2_core::permission::catalog::{ConfirmAction, Floor, Proof};
-use k2_vault::{AuditQuery, Kind, Namespace, PutRequest, Scope, SecretBytes};
+use k2_vault::{AuditQuery, Consumer, Delivery, Kind, Namespace, PutRequest, Scope, SecretBytes};
 use serde_json::{json, Value};
 
 use super::super::held::tests::{answer_as, apply_as, ask, ask_ok, below_floor, card_of, id_of, last_turn, login, refused_code, row, seed, still_open_for, view, Ws};
 use super::*;
+use crate::compute_secrets::{Ask, Found};
 use k2_core::brand::CLI_NAME;
+use k2_core::compute::store;
 use crate::vault::actor::{Channel, VaultCaller};
 
 /// The fake value: never on a card, a turn or an audit line, nor its start.
@@ -111,7 +113,7 @@ fn the_card_is_the_owners_with_a_confirm_and_its_wall() {
     assert_eq!((r.spec.floor, r.spec.proof), (Floor::Owner, Proof::SettingsConfirm { action: ConfirmAction::VaultShareService }));
     assert_eq!(r.spec.walls[0].matches, WallMatch::Code { status: 403, code: k2_core::compute::proto::secret::codes::NOT_GRANTED });
     let keys: Vec<&str> = r.spec.params.iter().map(|p| p.key).collect();
-    assert_eq!(keys, ["secret", "node", "as", "envName"]);
+    assert_eq!(keys, ["secret", "node", "as", "envName", SHARES]);
     assert!(crate::routes::route_policy::lookup(ROUTE).and_then(|x| x.post).is_some(), "{ROUTE} has a POST row");
 }
 
@@ -198,6 +200,20 @@ async fn the_card_shows_the_secret_its_description_and_the_node_never_the_value(
     let asked = ask_ok(&g.ws, ACTION, json!({ "secret": odd, "node": g.node }));
     let c = view(&g.ws, &card_of(&asked))["consequences"].as_str().unwrap_or_default().to_string();
     assert!(c.starts_with("Its description isn't shown here") && !c.contains("ghp_"), "{c}");
+}
+
+/// A description's braces stay its own: the card's words never fill them in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_description_fills_in_nothing() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = fix("vgf");
+    let name = uniq("BRACES");
+    ws_secret(&f.v, &f.ws, &name, "for {node} and {ws} only");
+    let asked = ask_ok(&f.ws, ACTION, json!({ "secret": name, "node": f.node }));
+    let vw = view(&f.ws, &card_of(&asked));
+    assert!(vw["consequences"].as_str().is_some_and(|c| c.starts_with("What it's for: \"for (node) and (ws) only\".")), "{vw}");
 }
 
 /// Only the owner, with the confirm: an Admin is below the floor; no
@@ -626,20 +642,315 @@ async fn the_card_keeps_the_ids_it_was_asked_with() {
     let asked = ask_ok(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node }));
     let (id, card) = (id_of(&asked), card_of(&asked));
     let r = row(&id);
-    assert_eq!((&r.params[PINNED_NODE], &r.params[PINNED_SECRET]), (&json!(f.node_id), &json!(f.secret)), "{}", r.params);
+    assert_eq!(r.params[PINNED], json!([[f.secret, f.node_id, f.name]]), "{}", r.params);
     let shown = view(&f.ws, &card);
     let keys: Vec<&str> = shown["values"].as_array().expect("values").iter().filter_map(|v| v["key"].as_str()).collect();
     assert_eq!(keys, ["workspace", "secret", "node"], "{shown}");
 
-    for key in [PINNED_NODE, PINNED_SECRET] {
-        let (s, v) = ask(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node, key: "x" }));
-        assert_eq!((s.as_str(), &v["error"]["code"]), ("400 Bad Request", &json!("bad_params")), "{key}: {v}");
-        let mut ctx = crate::permission::present::ctx_of(&r);
-        assert!(matches!(check(&ctx), Check::Needed), "as asked");
-        ctx.params.remove(key);
-        assert!(matches!(check(&ctx), Check::Moved(_)), "without {key}");
-    }
+    let (s, v) = ask(&f.ws, ACTION, json!({ "secret": f.name, "node": f.node, PINNED: "x" }));
+    assert_eq!((s.as_str(), &v["error"]["code"]), ("400 Bad Request", &json!("bad_params")), "{v}");
+    let mut ctx = crate::permission::present::ctx_of(&r);
+    assert!(matches!(check(&ctx), Check::Needed), "as asked");
+    ctx.params.remove(PINNED);
+    assert!(matches!(check(&ctx), Check::Moved(_)), "without them");
     let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": confirm_for(&f.v, &id, "owner", "local-auth") }));
     assert_eq!(s, "200 OK", "{a}");
     assert_eq!(compute_grants(&f.v, &f.ws, &f.node_id, &f.secret).len(), 1, "the one it was asked for");
+}
+
+// ── a whole list on one card ─────────────────────────────────────────
+
+/// Three secrets for two nodes and a fourth for one of them.
+struct ListFix {
+    v: std::sync::Arc<k2_vault::LocalVault>,
+    ws: Ws,
+    nodes: [(String, String); 2],
+    secrets: Vec<(String, String)>,
+}
+
+fn list_fix(tag: &str) -> ListFix {
+    let v = crate::vault::ensure_test_vault();
+    let ws = seed(tag);
+    let rig = || {
+        let name = format!("rig-{}", &uuid::Uuid::new_v4().simple().to_string()[..6]);
+        let id = node(&name, Some(&ws));
+        (name, id)
+    };
+    let nodes = [rig(), rig()];
+    set_list(&ws, Some(&[nodes[0].1.clone(), nodes[1].1.clone()]));
+    let secrets = ["A_ACCESS_TOKEN", "B_KEY", "C_KEY", "D_KEY"].iter().map(|n| (n.to_string(), ws_secret(&v, &ws, n, "x {node} {ws}"))).collect();
+    ListFix { v, ws, nodes, secrets }
+}
+
+impl ListFix {
+    fn asked(&self) -> Value {
+        let (a, b) = (&self.nodes[0].0, &self.nodes[1].0);
+        json!([format!("A_ACCESS_TOKEN,B_KEY,C_KEY@{a},{b}"), format!("D_KEY=DEPLOY@{a}")])
+    }
+    fn made(&self) -> usize {
+        self.secrets.iter().map(|(_, id)| self.nodes.iter().map(|(_, n)| compute_grants(&self.v, &self.ws, n, id).len()).sum::<usize>()).sum()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_card_and_one_proof_share_a_whole_list() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = list_fix("vll");
+    let asked = ask_ok(&f.ws, ACTION, json!({ SHARES: f.asked() }));
+    let (id, card) = (id_of(&asked), card_of(&asked));
+    let vw = view(&f.ws, &card);
+    assert!(vw["whatChanges"].as_str().is_some_and(|w| w.contains("4 secrets on 2 machines, 7 shares")), "{vw}");
+    // Every share is in the card's own words, one line per secret.
+    let words = vw["consequences"].as_str().expect("words");
+    let (a, b) = (&f.nodes[0].0, &f.nodes[1].0);
+    let both = if a < b { format!("{a}, {b}") } else { format!("{b}, {a}") };
+    for (i, line) in [
+        format!("A_ACCESS_TOKEN (vault ws:{}): {both}.", f.ws.handle),
+        format!("B_KEY (vault ws:{}): {both}.", f.ws.handle),
+        format!("C_KEY (vault ws:{}): {both}.", f.ws.handle),
+        format!("D_KEY (vault ws:{}, as $DEPLOY): {a}.", f.ws.handle),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(words.lines().any(|l| l == format!("{}. {line}", i + 1)), "{line}: {words}");
+    }
+    let keys: Vec<&str> = vw["values"].as_array().expect("values").iter().filter_map(|v| v["key"].as_str()).collect();
+    assert_eq!(keys, ["workspace"], "nothing said twice: {vw}");
+    assert!(!card_text(&f.ws, &card).contains(&VALUE[..6]), "never a value");
+
+    // The same list typed another way is the same ask.
+    let again = json!([format!("D_KEY=DEPLOY@{a}"), format!("C_KEY,B_KEY,A_ACCESS_TOKEN@{b},{a}"), format!("B_KEY@{a}")]);
+    let (_, v) = ask(&f.ws, ACTION, json!({ SHARES: again }));
+    assert_eq!((v["status"].as_str(), v["id"].as_str()), (Some("already_pending"), Some(id.as_str())), "{v}");
+
+    // No proof, a proof for the card alone, and one for another list: nothing.
+    let allow = |t: Option<String>| answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": t }));
+    let other = format!("{id}|{ACTION}|list|{}", "0".repeat(64));
+    for t in [None, Some(f.v.confirm.mint(SHARE_CONFIRM, Some(&id), "owner", "local-auth")), Some(f.v.confirm.mint(SHARE_CONFIRM, Some(&other), "owner", "local-auth"))] {
+        let (s, a) = allow(t);
+        assert_eq!((s.as_str(), &a["error"]["code"]), ("403 Forbidden", &json!("vault_confirm_required")), "{a}");
+        assert_eq!(f.made(), 0);
+    }
+    still_open_for("owner", &f.ws, &card);
+    // The confirm says how much and which list, short enough for a sheet.
+    let start = crate::vault_routes::handle_on(
+        &f.v,
+        crate::vault_routes::CONFIRM_START,
+        Ok(super::super::vault::caller_of(&Answerer::Login { user: login("vllo", Role::Owner), role: "owner".into() })),
+        json!({ "action": SHARE_CONFIRM, "secretId": id }).to_string().as_bytes(),
+        &HashMap::new(),
+        "test",
+        None,
+    );
+    let start: Value = serde_json::from_str(&start.body).expect("json");
+    let text = start["confirmText"].as_str().unwrap_or_else(|| panic!("{start}"));
+    assert!(text.contains("4 secrets on 2 machines, 7 shares") && text.chars().count() <= 160, "{text}");
+
+    let (s, a) = allow(Some(confirm_for(&f.v, &id, "owner", "local-auth")));
+    assert_eq!(s, "200 OK", "{a}");
+    assert_eq!(row(&id).state.as_str(), "approved", "{a}");
+    assert_eq!(f.made(), 7);
+    let d = compute_grants(&f.v, &f.ws, &f.nodes[0].1, &f.secrets[3].1);
+    assert_eq!(d[0].env_name.as_deref(), Some("DEPLOY"));
+    let lines = audit_lines(&id);
+    assert_eq!(lines.len(), 7, "one line per share: {lines:?}");
+    // Asked again: all there, no card.
+    let (_, v) = ask(&f.ws, ACTION, json!({ SHARES: f.asked() }));
+    assert_eq!(v["status"], "already_done", "{v}");
+}
+
+/// What is there leaves the list; a share that ends, or under another name,
+/// isn't "there".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_holds_only_what_an_allow_would_add() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = list_fix("vlm");
+    let give = |secret: usize, env: Option<&str>, ends: Option<&str>| {
+        f.v.grant(
+            k2_vault::GrantRequest {
+                selector: Selector::Id(f.secrets[secret].1.clone()),
+                consumer: Consumer::compute(&f.ws.id, &f.nodes[0].1),
+                delivery: Delivery::Env,
+                env_name: env.map(str::to_string),
+                file_name: None,
+                hosts_narrowed: None,
+                expires_at: ends.map(str::to_string),
+                version: None,
+            },
+            &Actor::Owner,
+        )
+        .expect("the owner's share");
+    };
+    give(0, None, None);
+    give(1, None, Some("2099-01-01T00:00:00Z"));
+    give(2, Some("OTHER"), None);
+    let asked = ask_ok(&f.ws, ACTION, json!({ SHARES: [format!("A_ACCESS_TOKEN,B_KEY,C_KEY@{}", f.nodes[0].0)] }));
+    let id = id_of(&asked);
+    assert_eq!(row(&id).params[SHARES], json!([format!("B_KEY@{}", f.nodes[0].0), format!("C_KEY@{}", f.nodes[0].0)]));
+    // What an Allow takes the place of is on its line.
+    let vw = view(&f.ws, &card_of(&asked));
+    let words = vw["consequences"].as_str().expect("words");
+    assert!(words.contains("(replaces the share ending 2099-01-01T00:00:00Z)") && words.contains("(replaces the share as $OTHER)"), "{words}");
+    let (s, a) = answer_as("owner", &f.ws, &card_of(&asked), json!({ "answer": "Allow", "confirmToken": confirm_for(&f.v, &id, "owner", "local-auth") }));
+    assert_eq!(s, "200 OK", "{a}");
+    let b = compute_grants(&f.v, &f.ws, &f.nodes[0].1, &f.secrets[1].1);
+    assert_eq!((b.len(), b[0].expires_at.as_deref()), (1, None), "it has no end now");
+}
+
+/// Names by their form: one that says "token" or is long is a name; a token
+/// itself never goes on a card. Both forms at once, a lane, `*`, too many:
+/// refused with no card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_is_refused_with_no_card_when_one_share_cant_be() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = list_fix("vlr");
+    let n = &f.nodes[0].0;
+    let refused = |params: Value| {
+        let (s, v) = ask(&f.ws, ACTION, params.clone());
+        assert_eq!((s.as_str(), &v["error"]["code"]), ("400 Bad Request", &json!("bad_params")), "{params}: {v}");
+        v["error"]["hint"].as_str().expect("hint").to_string()
+    };
+    let one = |x: String| refused(json!({ SHARES: [x] }));
+    assert!(one(format!("NO_SUCH_KEY@{n}")).contains("no such secret"));
+    assert!(one(format!("B_KEY@{n},no-such-rig")).contains("no compute node 'no-such-rig'"));
+    for bad in ["B_KEY@*", "B_KEY@other/rig", "B_KEY", "B_KEY=LD_PRELOAD@rig", "B KEY@rig", "=X@rig"] {
+        one(bad.to_string());
+    }
+    let token = format!("ghp_{}", "a1B2".repeat(9));
+    assert!(!one(format!("{token}@{n}")).contains(&token), "the refusal doesn't repeat it");
+    assert!(!refused(json!({ "secret": token, "node": n })).contains(&token));
+    refused(json!({ SHARES: [format!("B_KEY@{n}")], "secret": "B_KEY" }));
+    assert!(one(format!("B_KEY=ONE,C_KEY=ONE@{n}")).contains("both arrive as $ONE"));
+    let many: Vec<String> = (0..33).map(|i| format!("K{i}@{n}")).collect();
+    assert!(refused(json!({ SHARES: many })).contains("at most 32"));
+    // The single form takes such names too, and a reason may mention one.
+    let long = format!("DEPLOY_{}", "KEY_".repeat(10));
+    ws_secret(&f.v, &f.ws, &long, "x");
+    for name in ["A_ACCESS_TOKEN", long.as_str()] {
+        let body = json!({ "action": ACTION, "params": { "secret": name, "node": n }, "why": format!("the release job needs {name}") });
+        let r = crate::permission::routes::handle_gated(crate::permission::routes::REQUEST, &super::super::held::tests::agent(&f.ws), true, body.to_string().as_bytes(), &HashMap::new());
+        assert!(r.status.starts_with("200"), "{name}: {}", r.body);
+    }
+}
+
+/// Two asks in a row are two cards, each read and allowed by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_is_never_batched() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = list_fix("vlb");
+    let n = &f.nodes[0].0;
+    let first = card_of(&ask_ok(&f.ws, ACTION, json!({ SHARES: [format!("A_ACCESS_TOKEN,B_KEY@{n}")] })));
+    let second = card_of(&ask_ok(&f.ws, ACTION, json!({ "secret": "C_KEY", "node": n })));
+    assert_ne!(first, second);
+    for c in [&first, &second] {
+        assert_eq!(view(&f.ws, c)["kind"], "permission", "never a batch");
+    }
+}
+
+/// The vault closed at the click: nothing is decided, and the same card works
+/// once it is open. A node lost from the list meanwhile: stale, none is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_vault_keeps_the_card_and_a_lost_node_ends_it() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = list_fix("vlc");
+    let asked = ask_ok(&f.ws, ACTION, json!({ SHARES: f.asked() }));
+    let (id, card) = (id_of(&asked), card_of(&asked));
+    let token = confirm_for(&f.v, &id, "owner", "local-auth");
+    crate::vault::close_for_test();
+    let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": token }));
+    assert_eq!((s.as_str(), &a["error"]["code"]), ("503 Service Unavailable", &json!("vault_not_open")), "{a}");
+    assert!(row(&id).is_answerable(), "the card waits");
+    crate::vault::ensure_test_vault();
+
+    let token = confirm_for(&f.v, &id, "owner", "local-auth");
+    {
+        let db = k2_core::db::shared();
+        store::revoke_grant(&db.lock(), &f.nodes[1].1, &f.ws.id).expect("the node is taken");
+    }
+    let (s, a) = answer_as("owner", &f.ws, &card, json!({ "answer": "Allow", "confirmToken": token }));
+    assert_eq!(s, "200 OK", "{a}");
+    assert_eq!(row(&id).state.as_str(), "stale", "{a}");
+    assert_eq!(f.made(), 0, "not even the shares on the other node");
+}
+
+/// A run that lacks several secrets prints one ask for all of them, and that
+/// line, sent as printed, makes the card.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_that_lacks_several_asks_for_all_on_one_card() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = list_fix("vlw");
+    let n = store::node_by_id(&k2_core::db::shared().lock(), &f.nodes[0].1).expect("node");
+    let found = crate::compute_secrets::find(&f.ws.id, &f.ws.handle, false, &[Ask { name: "B_KEY".into(), env: None }, Ask { name: "D_KEY".into(), env: Some("DEPLOY".into()) }]).expect("found");
+    let envs: Vec<(Found, String, bool)> = crate::compute_secrets::env_names(&f.ws.id, &n, &found, &std::collections::BTreeMap::new()).expect("env names");
+    let r = crate::compute_secrets::not_granted(&envs, &f.ws.handle, &n).expect("refused");
+    let shares = r.extra.as_ref().and_then(|e| e["shares"].as_str()).expect("shares").to_string();
+    assert_eq!(shares, format!("B_KEY@{0},D_KEY=DEPLOY@{0}", n.name));
+    let asked = ask_ok(&f.ws, ACTION, json!({ SHARES: shares }));
+    assert_eq!(row(&id_of(&asked)).params[SHARES], json!([format!("B_KEY@{}", n.name), format!("D_KEY=DEPLOY@{}", n.name)]));
+}
+
+/// Everything of the list shared by somebody else between the click and the
+/// lock: the card is done, not failed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_list_shared_meanwhile_is_done() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = list_fix("vlz");
+    let asked = ask_ok(&f.ws, ACTION, json!({ SHARES: [format!("B_KEY@{}", f.nodes[0].0)] }));
+    let (id, ctx) = (id_of(&asked), crate::permission::present::ctx_of(&row(&id_of(&asked))));
+    let token = confirm_for(&f.v, &id, "owner", "local-auth");
+    let l = target(&ctx).expect("as asked");
+    {
+        let _lock = crate::compute_node_taken::hold();
+        f.v.grant_many(l.entries.iter().map(|e| e.request(&l.ws_id)).collect(), &Actor::Owner).expect("somebody else");
+    }
+    let done = crate::permission::answer::with_request_for_test(&id, || apply(&ctx, &Answerer::OwnerToken, Some(&token)));
+    assert!(matches!(&done, Applied::Done { message } if message.contains("shared already")), "{done:?}");
+}
+
+/// `--why` may name the secrets asked for, also one that is shared already,
+/// but takes nothing else along: not a longer word that holds a name, and no
+/// variable the agent made up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reason_names_secrets_and_holds_none() {
+    let _db = k2_core::db::scoped_for_test();
+    let _home = crate::test_support::TempHome::new();
+    k2_core::db::init_for_tests();
+    let f = list_fix("vly");
+    let n = &f.nodes[0].0;
+    f.v.grant(crate::compute_secret_shares::resolve(&f.ws.id, &f.ws.handle, false, &shares::parse(&[format!("A_ACCESS_TOKEN@{n}")]).expect("item")).expect("list").entries[0].request(&f.ws.id), &Actor::Owner).expect("there");
+    let ask_why = |params: Value, why: String| {
+        let body = json!({ "action": ACTION, "params": params, "why": why, "dryRun": true });
+        let r = crate::permission::routes::handle_gated(crate::permission::routes::REQUEST, &super::super::held::tests::agent(&f.ws), true, body.to_string().as_bytes(), &HashMap::new());
+        let v: Value = serde_json::from_str(&r.body).expect("json");
+        (r.status, v["error"]["code"].as_str().unwrap_or_default().to_string())
+    };
+    let both = json!({ SHARES: [format!("A_ACCESS_TOKEN@{n}"), format!("B_KEY@{n}")] });
+    let (s, c) = ask_why(both, "the job needs A_ACCESS_TOKEN.".into());
+    assert!(s.starts_with("200"), "{s} {c}");
+    let raw = "Q7WZ".repeat(11);
+    let bad = [
+        (json!({ "secret": "B_KEY", "node": n, "envName": "BEARER" }), format!("BEARER {}", "q7wz".repeat(6))),
+        (json!({ "secret": "B_KEY", "node": n, "envName": "Q7WZ" }), format!("use {raw}")),
+        (json!({ "secret": "B_KEY", "node": n }), format!("B_KEY{raw}")),
+        (json!({ "secret": "B_KEY", "node": n }), "see /k2sk_12345678".into()),
+    ];
+    for (params, why) in bad {
+        assert_eq!(ask_why(params, why.clone()).1, "bad_why", "{why}");
+    }
+    assert_eq!(ask_why(json!({ "secret": "B_KEY", "node": n, "envName": raw }), "x".into()).1, "bad_params");
 }

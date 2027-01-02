@@ -1365,9 +1365,8 @@ pub(crate) const ROWS: &[Row] = &[
         optional: &["as"],
         ..row(ask("vault.grant-server", Floor::Admin), code(403, crate::vault_routes::GRANT_OUT_OF_REACH), "/cli/vault/grant", POST)
     },
-    // 0.46.20: `k2 compute run --secret NAME` on a node no grant covers
-    // (`secret_not_granted`, naming the first missing secret, the node and a
-    // non-default env name). A lane's refusal names no node: not this card.
+    // 0.46.20: `k2 compute run --secret NAME` on a node no grant covers: the one missing, its
+    // node and a non-default env name; several: all on one card (on equal prefixes the last row wins).
     Row {
         params: &[
             ("secret", &[ParamFrom::Response("/error/secret")]),
@@ -1378,6 +1377,7 @@ pub(crate) const ROWS: &[Row] = &[
         needs: Some("/error/node"),
         ..row(ask("vault.grant-compute", Floor::Owner), code(403, super::actions::vault_grant_compute::WALL_CODE), "/cli/compute/", ANY)
     },
+    Row { params: &[("shares", &[ParamFrom::Response("/error/shares")])], needs: Some("/error/shares"), ..row(ask("vault.grant-compute", Floor::Owner), code(403, super::actions::vault_grant_compute::WALL_CODE), "/cli/compute/", ANY) },
     // ── Gardens and sources ────────────────────────────────────────────
     row(ask("gardens.manage", Floor::Admin), code(403, "person_only"), "/cli/sources/", ANY),
     row(ask("gardens.manage", Floor::Admin), code(403, "person_only"), "/cli/zen/", ANY),

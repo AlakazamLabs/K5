@@ -269,3 +269,44 @@ async fn an_agent_asks_on_a_card_for_a_compute_secret_and_the_owner_allows_it() 
     assert_eq!(j(&r)["job"]["secrets"], json!([NAME]), "{}", r.body);
     compute_ws::test_detach("ccard-gc-1");
 }
+
+/// The owner's list over HTTP, signed in with an owner login: the plan, its
+/// confirm and the second call are one session's. Another session of the
+/// same login neither confirms the plan nor uses it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_owner_login_shares_a_list_in_its_own_session() {
+    let env = setup();
+    let d = test_harness::start(OWNER).await;
+    k2_daemon::vault::boot(&k2_core::paths::k2_home());
+    let ws = seed_ws(&env, "glist");
+    active_node("ccard-gl-1", "ccard-rig5", &ws);
+    let vault = k2_daemon::vault::get().expect("vault open");
+    let mut r = PutRequest::new(Namespace::User, Scope::workspace(&ws.id), NAME, Kind::Generic);
+    r.delivery_ceiling = Some(Delivery::Env);
+    vault.put(r, SecretBytes::from_slice(VALUE.as_bytes()), &Actor::Owner).expect("put");
+    const PASSWORD: &str = "correct-horse-battery-staple-1";
+    k2_core::connect_users::add_user("gl-ada", PASSWORD).expect("add the owner");
+    k2_core::connect_users::set_role("gl-ada", k2_core::connect_users::Role::Owner).expect("owner role");
+    let (one, two) = (k2_core::connect_users::create_session("gl-ada"), k2_core::connect_users::create_session("gl-ada"));
+    const ADD: &str = "/cli/compute/secrets/add";
+
+    let r = post(d.port, ADD, &one, json!({ "workspace": ws.handle, "shares": [format!("{NAME}@ccard-rig5")] })).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = j(&r);
+    assert_eq!(v["confirmBy"], "login", "{v}");
+    let plan = v["plan"].as_str().expect("a plan").to_string();
+    let start = json!({ "action": "compute-secrets-add", "secretId": plan });
+    let r = post(d.port, "/cli/vault/confirm/start", &two, start.clone()).await;
+    assert_eq!((r.status, code(&r).as_str()), (400, "bad_secret_id"), "another session: {}", r.body);
+    let r = post(d.port, "/cli/vault/confirm/start", &one, start).await;
+    assert_eq!((r.status, &j(&r)["methods"]), (200, &json!(["connect-password"])), "{}", r.body);
+    let finish = json!({ "action": "compute-secrets-add", "secretId": plan, "method": "connect-password", "password": PASSWORD });
+    let r = post(d.port, "/cli/vault/confirm/finish", &one, finish).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let second = json!({ "plan": plan, "confirmToken": j(&r)["token"] });
+    let r = post(d.port, ADD, &two, second.clone()).await;
+    assert_eq!((r.status, code(&r).as_str()), (409, "plan_gone"), "another session: {}", r.body);
+    let r = post(d.port, ADD, &one, second).await;
+    assert_eq!((r.status, &j(&r)["made"]), (200, &json!(1)), "{}", r.body);
+    assert_eq!(vault.grants_to(&k2_vault::Consumer::compute(&ws.id, "ccard-gl-1")).expect("grants").len(), 1);
+}

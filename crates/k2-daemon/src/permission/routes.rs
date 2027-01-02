@@ -175,20 +175,55 @@ fn enabled(who: &Who) -> CliResponse {
 
 /// Token-shaped text (keys, passes, bearer strings) never goes on a card.
 pub(crate) fn secret_shaped(s: &str) -> bool {
-    if k2_core::llm_accounts::looks_like_secret(s) {
-        return true;
-    }
+    k2_core::llm_accounts::looks_like_secret(s) || token_shaped(s)
+}
+
+/// [`secret_shaped`] by known shapes only, for a value whose own form is
+/// checked elsewhere: a name may be long, or say what it names
+/// (`GH_ACCESS_TOKEN`).
+pub(crate) fn token_shaped(s: &str) -> bool {
     // K2's own prefixes and other services' (a telling one and 8 characters,
     // or the whole shape), each from its one list.
     s.contains("PRIVATE KEY-----")
         || s.contains("PRIVATE KEY BLOCK-----")
+        || s.contains(k2_core::vendor_tokens::ANTHROPIC)
         || k2_core::vendor_tokens::find(s).is_some()
-        || s.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | '=' | ':')).any(|w| {
-            k2_core::vendor_tokens::telling(w, 8) || k2_core::token_prefixes::prefix_of(w).is_some_and(|p| w.len() >= p.len() + 8)
-        })
+        // Not behind a `/`: `/opt/sk-learn-models` is a path. A whole token
+        // is found there all the same (`find` above).
+        || s.split(|c: char| c.is_whitespace() || c == '@' || (c != '/' && k2_core::token_prefixes::JOINS.contains(&c))).any(|w| k2_core::vendor_tokens::telling(w, 8))
+        || s.split(|c: char| c.is_whitespace() || c == '@' || k2_core::token_prefixes::JOINS.contains(&c))
+            .any(|w| k2_core::token_prefixes::prefix_of(w).is_some_and(|p| w.len() >= p.len() + 8))
 }
 
-fn check_why(why: Option<&str>) -> Result<String, CliResponse> {
+/// `text` without `name` where it stands as a word of its own: a longer word
+/// that holds it stays whole.
+fn without_word(text: &str, name: &str) -> String {
+    if name.is_empty() {
+        return text.to_string();
+    }
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-');
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find(name) {
+        let (before, after) = (&rest[..i], &rest[i + name.len()..]);
+        // A point ends a sentence, or stands inside a name.
+        let begins = before.chars().next_back().or_else(|| out.chars().next_back()).is_none_or(|c| !part(c) && c != '.');
+        let mut next = after.chars();
+        let ends = match next.next() {
+            None => true,
+            Some('.') => next.next().is_none_or(|c| !part(c)),
+            Some(c) => !part(c),
+        };
+        out.push_str(before);
+        out.push_str(if begins && ends { "x" } else { name });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `names`: names the ask's own values hold, which the sentence may mention.
+fn check_why(why: Option<&str>, names: &[String]) -> Result<String, CliResponse> {
     let Some(w) = why else {
         return Err(err(400, code::BAD_WHY, "say what you need it for: --why \"<one line>\""));
     };
@@ -198,7 +233,8 @@ fn check_why(why: Option<&str>) -> Result<String, CliResponse> {
     if w.contains(['\n', '\r']) || w.chars().any(char::is_control) {
         return Err(err(400, code::BAD_WHY, "--why is one line"));
     }
-    if secret_shaped(w) {
+    let bare = names.iter().fold(w.to_string(), |t, n| without_word(&t, n));
+    if secret_shaped(&bare) || token_shaped(w) {
         return Err(err(400, code::BAD_WHY, "--why looks like it holds a secret; never put one on a card"));
     }
     Ok(w.to_string())
@@ -269,7 +305,16 @@ fn check_params(spec: &ActionSpec, raw: Option<&Value>) -> Result<Map<String, Va
         };
         let mut vals = Vec::new();
         for t in &texts {
-            let t = check_value_max(k, t, value_max(spec.id, k))?;
+            let t = match super::actions::vault_grant_compute::names_ok(spec.id, k, t.trim()) {
+                Some(true) => t.trim().to_string(),
+                Some(false) if k == super::actions::vault_grant_compute::SHARES => {
+                    let why = crate::compute_secret_shares::parse(std::slice::from_ref(t)).err().unwrap_or_default();
+                    return Err(err(400, code::BAD_PARAMS, format!("{k}=: {why}")));
+                }
+                Some(false) if k == "envName" => return Err(err(400, code::BAD_PARAMS, format!("{k}=: {}", crate::compute_secret_shares::env_ok(t.trim()).err().unwrap_or_default()))),
+                Some(false) => return Err(err(400, code::BAD_PARAMS, format!("{k}= takes a name (letters, digits, _ . -, at most 64), never a secret itself"))),
+                None => check_value_max(k, t, value_max(spec.id, k))?,
+            };
             if p.kind == ParamKind::Choice && !p.choices.contains(&t.as_str()) {
                 return Err(err(400, code::BAD_PARAMS, format!("{k}= is one of {}", p.choices.join(", "))));
             }
@@ -280,7 +325,7 @@ fn check_params(spec: &ActionSpec, raw: Option<&Value>) -> Result<Map<String, Va
         }
         out.insert(k.clone(), if p.list { json!(vals) } else { json!(vals[0]) });
     }
-    for p in spec.params.iter().filter(|p| p.required) {
+    for p in spec.params.iter().filter(|p| p.required && !super::actions::vault_grant_compute::instead(spec.id, &out)) {
         if !out.contains_key(p.key) {
             return Err(err(400, code::BAD_PARAMS, format!("{} needs {}=", spec.id, p.key)));
         }
@@ -427,9 +472,14 @@ fn request_as(workspace_id: &str, session_id: &str, body: &Map<String, Value>, a
     super::actions::compute_join_links::pin(spec.id, &mut values);
     // `compute.userns` (+ `-off`, 0.47.6): the same pin, for one node.
     super::actions::compute_userns::pin(spec.id, &mut values);
-    // `vault.grant-compute` (0.47.9): the asked node's and secret's ids.
+    // `vault.grant-compute` (0.47.9): the ids of the nodes and secrets
+    // asked, and a list in its one order, before anything compares asks.
+    if let Err(r) = super::actions::vault_grant_compute::gate_ask(spec.id) {
+        return r;
+    }
+    let names = super::actions::vault_grant_compute::names_in(spec.id, &values);
     super::actions::vault_grant_compute::pin(spec.id, workspace_id, &mut values);
-    let why = match check_why(str_field(body, "why")) {
+    let why = match check_why(str_field(body, "why"), &names) {
         Ok(w) => w,
         Err(r) => return r,
     };
@@ -906,7 +956,8 @@ fn update(workspace_id: &str, body: &Map<String, Value>) -> CliResponse {
         Ok(r) => r,
         Err(e) => return e,
     };
-    let why = match check_why(str_field(body, "why")) {
+    let names = super::actions::vault_grant_compute::names_in(&r.action, r.params.as_object().unwrap_or(&Map::new()));
+    let why = match check_why(str_field(body, "why"), &names) {
         Ok(w) => w,
         Err(e) => return e,
     };

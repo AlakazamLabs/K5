@@ -659,6 +659,8 @@ pub mod compute_jobstats;
 pub mod compute_provenance;
 // `.k2/compute.toml` defaults and presets (prd-compute-easy-mode-0467 CE-3).
 pub mod compute_preset;
+pub(crate) mod compute_secret_routes;
+pub(crate) mod compute_secret_shares;
 pub mod compute_secrets;
 pub mod compute_routes;
 // D1: a fenced agent's job ships no source yet.

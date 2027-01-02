@@ -261,6 +261,12 @@ fn describe(vault: &LocalVault, c: &VaultCaller, action: &str, secret: Option<&s
         let scope = scope_of(&m);
         return Ok((format!("Show the value of {} ({scope}) in your terminal", m.name), vec![("secret", m.name.clone()), ("scope", scope)], None));
     }
+    if action == crate::compute_secret_routes::CONFIRM {
+        // Every share is in the card's own words, which are what it is
+        // hashed by.
+        let (_, _, whole) = crate::compute_secret_routes::confirm_step(&c.actor, secret.and_then(|b| b.split_once('|')).map(|(id, _)| id))?;
+        return Ok((sentence(&whole), vec![], None));
+    }
     Ok((sentence(reason), vec![], None))
 }
 

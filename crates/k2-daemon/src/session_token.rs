@@ -1160,6 +1160,11 @@ pub(crate) fn on_agent_allow_list(path: &str) -> bool {
         // allow_nodes_needs_person).
         "/cli/compute/allow-nodes",
         "/cli/compute/allow-nodes/set",
+        // Which secrets its jobs get where: an agent reads its own, asks on
+        // a card (it never shares one itself) and may take its own back.
+        "/cli/compute/secrets",
+        "/cli/compute/secrets/add",
+        "/cli/compute/secrets/remove",
         // 0.46.9 (GH#78): the workspace's git access; an agent reads it,
         // may revoke its own and is refused a grant
         // (git_access_needs_person, the card compute.git-access).

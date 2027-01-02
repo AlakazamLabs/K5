@@ -180,6 +180,7 @@ const ROWS: &[Row] = &[
         "nodes/info", "nodes/labels", "nodes/packages", "nodes/packages/policy", "nodes/packages/request",
         "nodes/packages/requests", "nodes/policy", "nodes/rollout", "nodes/shares", "owners", "prewarm", "queue",
         "rightsize", "roster", "roster/propose", "roster/publish", "run", "seats", "seats/offer", "seats/request",
+        "secrets", "secrets/add", "secrets/remove",
         "shared", "stats", "trust/requests", "usage", "verify"]),
     never(SECRET, "/cli/compute", &["git-access/setup", "join-links", "join-links/create", "local/enable",
         "nodes/enroll-code", "nodes/servers/add"]),

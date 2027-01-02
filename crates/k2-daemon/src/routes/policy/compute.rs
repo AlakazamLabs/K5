@@ -174,6 +174,12 @@ pub(super) const ROWS: &[Route] = &[
     post("/cli/compute/seats/request", Admin),
     post("/cli/compute/seats/resume", Admin),
     post("/cli/compute/seats/suspend", Admin),
+    // `k2 compute secrets` (`compute_secret_routes`): an agent reads its own
+    // workspace's, files a card, and takes back what its own jobs get; a
+    // login's floors are the handler's (add: an Owner; the others: Admin).
+    get("/cli/compute/secrets", Member),
+    post("/cli/compute/secrets/add", Member),
+    post("/cli/compute/secrets/remove", Member),
     // iPhone on a Mac node: the node proves its key in a handshake bound
     // to a session this server opened on it; fails closed.
     // Share by assigning (0.46.20): the feature and offers switches (the

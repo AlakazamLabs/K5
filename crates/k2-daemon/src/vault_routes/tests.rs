@@ -2864,6 +2864,7 @@ fn every_vault_confirm_reads_as_a_verb_phrase_on_the_sheet() {
     // branches, presence::reason, the phone card's original action).
     let built: &[&str] = &[
         crate::permission::actions::vault::SHARE_CONFIRM,
+        crate::compute_secret_routes::CONFIRM,
         crate::permission::actions::chat_cards::KEY_CONFIRM,
         crate::permission::actions::chat_cards::GOV_CONFIRM,
         crate::permission::actions::recording::CONFIRM,

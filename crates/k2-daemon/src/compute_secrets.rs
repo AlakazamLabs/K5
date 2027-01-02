@@ -479,6 +479,7 @@ pub(crate) fn not_granted(found: &[(Found, String, bool)], ws_handle: &str, node
         if missing.len() > 1 {
             let all: Vec<String> = missing
                 .iter()
+                .take(crate::compute_secret_shares::MAX_SECRETS)
                 .map(|(f, env, _)| match *env == k2_vault::delivery::default_env_name(&f.secret_name) {
                     true => format!("{}@{}", f.ask.name, node.name),
                     false => format!("{}={env}@{}", f.ask.name, node.name),

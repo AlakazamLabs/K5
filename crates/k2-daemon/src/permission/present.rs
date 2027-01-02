@@ -156,6 +156,9 @@ pub(crate) fn text_hash_of(spec: &ActionSpec, ctx: &Ctx) -> String {
 /// changes in K2's words, never the agent's; `zen_sign_cards`; the
 /// password-reset card's `{made}` / `{effects}` for its mode).
 fn words_raw(spec: &ActionSpec, ctx: &Ctx) -> Words {
+    if let Some(w) = super::actions::vault_grant_compute::list_words(spec.id, ctx) {
+        return w;
+    }
     let computed = crate::zen_sign_cards::with_computed(spec.id, ctx)
         .or_else(|| super::actions::sew::with_computed(spec.id, ctx))
         .or_else(|| super::actions::password_reset::with_computed(spec.id, ctx))
@@ -371,7 +374,7 @@ pub(crate) fn item_view(req: &PermissionRequest, spec: &ActionSpec) -> ItemView 
     let floor = floor_of(&req.floor);
     let mut values = vec![KeyValue { key: "workspace".into(), value: ctx.workspace_handle.clone() }];
     for p in spec.params {
-        if super::actions::chat_refresh::hides_value(spec.id, p.key) || super::actions::chat_refresh_other::hides_value(spec.id, p.key) {
+        if super::actions::chat_refresh::hides_value(spec.id, p.key) || super::actions::chat_refresh_other::hides_value(spec.id, p.key) || super::actions::vault_grant_compute::hides_value(spec.id, p.key) {
             continue;
         }
         if let Some(v) = ctx.params.get(p.key) {

@@ -9161,7 +9161,8 @@ async fn handle_one_request(
             // loopback listener (never LAN, tunnel, App link or a proxy).
             let local = ingress == Ingress::Loopback;
             let phone = crate::agent_access::phone_of(crate::agent_access::presented(&query, bearer_token.as_deref()));
-            let r = crate::rt::spawn_blocking(move || crate::agent_access::presence::with_answer_phone(phone, || crate::compute_routes::handle_from(&p_owned, who, &body_bytes, &params, local)))
+            let peer = crate::vault::actor::tcp_peer(&query, bearer_token.as_deref(), state.token.as_str());
+            let r = crate::rt::spawn_blocking(move || crate::vault::request_peer::scoped(peer, || crate::agent_access::presence::with_answer_phone(phone, || crate::compute_routes::handle_from(&p_owned, who, &body_bytes, &params, local))))
                 .await
                 .unwrap_or_else(|e| crate::cli_response::CliResponse::internal_error(format!("worker join: {e}")));
             super::http::send_response(&mut *stream, r.status, r.content_type, &r.body).await;

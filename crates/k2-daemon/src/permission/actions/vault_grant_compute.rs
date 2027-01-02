@@ -2,6 +2,10 @@
 //! (0.46.20, the Kessel Steward's card): an agent asks for one of its
 //! owner's secrets to reach its **own** compute jobs on **one** node.
 //!
+//! - **Or several at once:** `shares=NAME[=ENV]@node,…` asks for a whole
+//!   list on one card (`k2 compute secrets add` files it that way): every
+//!   share is on the card, one proof allows exactly that list, and it is
+//!   made together or not at all (`compute_secret_shares`).
 //! - **The wall:** `k2 compute run --secret NAME` on a node no grant covers
 //!   answers `secret_not_granted` (403, exit 3) naming the secret, the node
 //!   and, when it isn't the default, the env name
@@ -27,36 +31,33 @@
 //!   terminal's step. It is bound to exactly this ask ([`confirm_binding`]:
 //!   the request, this action, the secret's id, the node's id and the env
 //!   name) and works once; a session token alone mints none.
-//! - **What was asked stays what is allowed:** the ask keeps the node's id
-//!   and the secret's id beside their names ([`pin`]). When a name means
+//! - **What was asked stays what is allowed:** the ask keeps the ids of the
+//!   nodes and secrets beside their names ([`pin`]). When a name means
 //!   another one by the time of the confirm or the click, the card is
 //!   stale.
+//! - **Under one lock** (`compute_node_taken::hold`), with every condition
+//!   read again: nothing is taken away while it is shared.
 //! - **The card's words:** the secret (name and scope), the node, how it is
 //!   delivered, and the secret's description. Never its value, nor anything
 //!   derived from it.
-//! - **Audit:** the grant route writes the vault's own `grant` row (and,
-//!   for the owner token, the `vault-grant-read` line), as for the CLI's
+//! - **Audit:** the vault writes its own `grant` row, as for the CLI's
 //!   grant; this card adds one Access Audit line naming the request and the
 //!   device it was answered on ([`AUDIT_EVENT`]).
 //! - **Deny** changes nothing. A card whose secret is gone, whose node left
 //!   the list, or whose grant is already there answers so and changes
 //!   nothing.
 
-use std::collections::HashMap;
-
-use k2_core::compute::lane_secrets as lanes;
-use k2_core::compute::store::{self, NodeRow};
 use k2_core::permission::catalog::{
     ActionSpec, Area, ConfirmAction, Direction, Expiry, Floor, Grant, NotCardableSpec, ParamFrom, ParamKind, ParamSpec, Proof, SettingsRef,
     Undo, Wall, WallCoverage, WallMatch, WallMethod, Words,
 };
-use k2_vault::{Actor, Consumer, Delivery, HumanProof, SecretStore, Selector};
+use k2_vault::{Actor, HumanProof, SecretStore, Selector};
 use serde_json::{json, Map, Value};
 
-use super::held::{error_of, route_floor, text_param};
+use super::held::{route_floor, text_param};
 use super::vault::{caller_of, SHARE_CONFIRM};
 use super::{Answerer, Applied, Check, Ctx, Registered};
-use crate::compute_secrets::{self, Ask, Found};
+use crate::compute_secret_shares::{self as shares, Item, List};
 use k2_core::brand::{CLI_NAME, PRODUCT_NAME};
 
 /// The card's id.
@@ -67,10 +68,13 @@ pub(crate) const ROUTE: &str = crate::vault_routes::GRANT;
 pub(crate) const WALL_CODE: &str = "secret_not_granted";
 /// The Access Audit event of an Allow.
 pub(crate) const AUDIT_EVENT: &str = "vault-grant-compute";
+/// The list form's value: `NAME[=ENV]@node`, several.
+pub(crate) const SHARES: &str = "shares";
+/// The vault isn't open, whatever closed it: the card waits for it.
+const CLOSED: &str = "vault_not_open";
 /// The ids the ask keeps beside the names ([`pin`]). Never an agent's to
-/// send: they aren't among the action's values.
-const PINNED_NODE: &str = "nodeId";
-const PINNED_SECRET: &str = "secretId";
+/// send: it isn't among the action's values.
+const PINNED: &str = "pinned";
 /// The one delivery a compute job takes.
 pub(crate) const HOWS: [&str; 1] = ["env"];
 
@@ -82,6 +86,8 @@ pub(crate) static GRANT_COMPUTE: ActionSpec = ActionSpec {
         ParamSpec { key: "node", kind: ParamKind::Node, required: true, list: false, choices: &[] },
         ParamSpec { key: "as", kind: ParamKind::Choice, required: false, list: false, choices: &HOWS },
         ParamSpec { key: "envName", kind: ParamKind::DeliveryName, required: false, list: false, choices: &[] },
+        // Instead of the others ([`instead`]).
+        ParamSpec { key: SHARES, kind: ParamKind::Secret, required: false, list: true, choices: &[] },
     ],
     floor: Floor::Owner,
     direction: Direction::Loosen,
@@ -115,83 +121,90 @@ pub(crate) static GRANT_COMPUTE: ActionSpec = ActionSpec {
     machine_hints: &[],
 };
 
-/// What the card names, resolved now.
-struct Target {
-    node: NodeRow,
-    found: Found,
-    env: String,
+/// May `key` be left out because the other form is used?
+pub(crate) fn instead(action: &str, values: &Map<String, Value>) -> bool {
+    action == ACTION && values.contains_key(SHARES)
 }
 
-/// `node=`: one node this workspace may use (granted to it, on its node
-/// list), by the name the agent gave.
-fn node_of(ctx: &Ctx) -> Result<NodeRow, String> {
-    let name = text_param(ctx, "node").ok_or_else(|| format!("name the node: node=<name> ({CLI_NAME} compute nodes)"))?;
-    if name.contains('/') || name.contains(':') || name == "*" {
-        return Err(format!(
-            "node={name}: name one compute node. This card grants only to {}'s own compute jobs, on one node: never another workspace's, a lane or every node",
-            ctx.workspace_handle
-        ));
+/// A name among this action's values, checked by its form alone (never by
+/// whether such a secret exists): `None`, another action's or another kind
+/// of value; `Some(false)`: not one.
+pub(crate) fn names_ok(action: &str, key: &str, value: &str) -> Option<bool> {
+    if action != ACTION {
+        return None;
     }
-    let db = k2_core::db::shared();
-    let conn = db.lock();
-    let n = store::find_node(&conn, name).filter(|n| n.state != "revoked").ok_or_else(|| format!("no compute node '{name}' ({CLI_NAME} compute nodes)"))?;
-    if store::grant(&conn, &n.id, &ctx.workspace_id).is_none() {
-        return Err(format!(
-            "'{}' isn't granted to workspace {}, so its jobs never run there; a person grants the node first ({CLI_NAME} compute grant {} --workspace {})",
-            n.name, ctx.workspace_handle, n.name, ctx.workspace_handle
-        ));
-    }
-    if !k2_core::compute::allow::allows(&conn, &ctx.workspace_id, &n.id) {
-        return Err(format!(
-            "'{}' is not on workspace {}'s compute node list, so its jobs never go there and a secret can't be granted for it. Ask for the node first: {CLI_NAME} permission request compute.allow-nodes nodes={}",
-            n.name, ctx.workspace_handle, n.name
-        ));
-    }
-    drop(conn);
-    if compute_on_seat(&n) {
-        return Err(format!("'{}' is on one of this server's lanes: a lane's secret is granted to the lane, by a person ({CLI_NAME} study compute-shared)", n.name));
-    }
-    Ok(n)
-}
-
-/// A node of one of this server's active seats (CI on compute): its
-/// refusal names the lane, and this card never grants one.
-fn compute_on_seat(n: &NodeRow) -> bool {
-    k2_core::compute::ci_enabled() && lanes::seat_book().seats_with_node(&n.id).into_iter().any(|s| s.active)
-}
-
-/// The secret as `compute run` finds it for this workspace's agent.
-fn secret_of(ctx: &Ctx) -> Result<Found, String> {
-    let name = text_param(ctx, "secret").ok_or_else(|| "name the secret: secret=NAME".to_string())?;
-    let mut found = compute_secrets::find(&ctx.workspace_id, &ctx.workspace_handle, false, &[Ask { name: name.to_string(), env: None }]).map_err(|r| r.hint)?;
-    let f = found.pop().ok_or_else(|| format!("--secret {name}: no such secret in workspace {}'s vault ({CLI_NAME} vault list)", ctx.workspace_handle))?;
-    // A disabled or destroyed secret is still found by name; nothing to grant.
-    let vault = crate::vault::get().map_err(|e| e.hint)?;
-    match vault.meta(&Selector::Id(f.secret_id.clone()), &Actor::System("permission-card".into())) {
-        Ok(m) if m.status == k2_vault::SecretStatus::Active => Ok(f),
-        _ => Err(format!("{} is disabled or destroyed in workspace {}'s vault, so there is nothing to allow", f.secret_name, ctx.workspace_handle)),
+    match key {
+        "secret" => Some(shares::name_ok(value)),
+        // `check` says what is wrong with it.
+        "envName" => Some(shares::env_ok(value).is_ok()),
+        SHARES => Some(shares::parse(&[value.to_string()]).is_ok()),
+        _ => None,
     }
 }
 
-/// The env name it arrives under: `envName=`, else the vault's default
-/// for the secret's name; checked as `compute run` checks it.
-fn env_of(ctx: &Ctx, secret_name: &str) -> Result<String, String> {
+/// The secrets' names in this action's values, and the variables those give
+/// by themselves, for a `--why` that mentions them. Never a variable the
+/// agent made up: it could be anything.
+pub(crate) fn names_in(action: &str, values: &Map<String, Value>) -> Vec<String> {
+    if action != ACTION {
+        return Vec::new();
+    }
+    let mut out: Vec<String> = values.get("secret").and_then(Value::as_str).map(str::to_string).into_iter().collect();
+    out.extend(shares::parse(&texts(values.get(SHARES))).unwrap_or_default().into_iter().map(|it| it.secret));
+    let usual: Vec<String> = out.iter().filter(|n| !k2_vault::refs::VaultRef::is_ref(n)).map(|n| k2_vault::delivery::default_env_name(n)).collect();
+    out.extend(usual);
+    out
+}
+
+fn texts(v: Option<&Value>) -> Vec<String> {
+    v.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+}
+
+/// At the ask: nothing this card names can be looked up while the vault is
+/// closed, and that isn't the names' fault.
+pub(crate) fn gate_ask(action: &str) -> Result<(), crate::cli_response::CliResponse> {
+    if action != ACTION {
+        return Ok(());
+    }
+    crate::vault::get().map(|_| ()).map_err(|e| crate::permission::answer::err(503, e.code, format!("{}. Ask again once the vault is open", e.hint)))
+}
+
+/// Is this the card for a whole list?
+fn is_list(ctx: &Ctx) -> bool {
+    ctx.params.contains_key(SHARES)
+}
+
+/// What the card asks for, as typed.
+fn items(ctx: &Ctx) -> Result<Vec<Item>, String> {
     if let Some(a) = text_param(ctx, "as").filter(|a| !HOWS.contains(a)) {
         return Err(format!("as={a}: a compute job takes a secret as env only"));
     }
-    let env = text_param(ctx, "envName").map(str::to_string).unwrap_or_else(|| k2_vault::delivery::default_env_name(secret_name));
-    if let Err(e) = k2_vault::delivery::validate_env_name(&env) {
-        return Err(format!("envName={env}: {}", e.hint));
+    if is_list(ctx) {
+        if ["secret", "node", "envName"].iter().any(|k| ctx.params.contains_key(*k)) {
+            return Err("name either shares= or one secret= on one node=, not both".into());
+        }
+        return shares::parse(&texts(ctx.params.get(SHARES)));
     }
-    if let Some(code) = k2_core::compute::proto::secret::name_refusal(&env) {
-        return Err(format!("envName={env}: {code} ({PRODUCT_NAME} names, the node's own names and loader names can't be set)"));
+    let node = text_param(ctx, "node").ok_or_else(|| format!("name the node: node=<name> ({CLI_NAME} compute nodes)"))?;
+    if node.contains('/') || node.contains(':') || node == "*" {
+        return Err(format!(
+            "node={node}: name one compute node. This card grants only to {}'s own compute jobs, on one node: never another workspace's, a lane or every node",
+            ctx.workspace_handle
+        ));
     }
-    Ok(env)
+    let secret = text_param(ctx, "secret").ok_or_else(|| "name the secret: secret=NAME".to_string())?;
+    let env = text_param(ctx, "envName").map(str::to_string);
+    if let Some(e) = &env {
+        shares::env_ok(e).map_err(|why| format!("envName={e}: {why}"))?;
+    }
+    Ok(vec![Item { secret: secret.to_string(), env, node: node.to_string() }])
 }
 
-/// At the ask, after the values are checked: keep the id of the node and of
-/// the secret the names mean now. Nothing for any other action, or for a
-/// name that means nothing it may use (the check then refuses the ask).
+/// At the ask, after the values are checked: keep the ids the names mean
+/// now, and put a list in its one order, so the same list asked again is the
+/// same ask however it is typed. What is there already leaves the list.
+/// Nothing for any other action, or for what can't be asked (the check then
+/// refuses it).
 pub(crate) fn pin(action: &str, workspace_id: &str, values: &mut Map<String, Value>) {
     if action != ACTION {
         return;
@@ -201,52 +214,49 @@ pub(crate) fn pin(action: &str, workspace_id: &str, values: &mut Map<String, Val
         workspace_handle: crate::permission::present::workspace_handle(workspace_id),
         params: values.clone(),
     };
-    if let Ok(n) = node_of(&ctx) {
-        values.insert(PINNED_NODE.into(), json!(n.id));
-    }
-    if let Ok(f) = secret_of(&ctx) {
-        values.insert(PINNED_SECRET.into(), json!(f.secret_id));
-    }
-}
-
-/// `name` still means what it meant at the ask (`key` holds that id).
-fn same_as_asked(ctx: &Ctx, key: &str, id: &str, name: &str, what: &str) -> Result<(), String> {
-    match text_param(ctx, key) {
-        Some(asked) if asked == id => Ok(()),
-        Some(_) => Err(format!("{name} is another {what} now than when this was asked")),
-        None => Err(format!("this card was made before {PRODUCT_NAME} kept which {what} it was asked for")),
-    }
+    let Ok(list) = items(&ctx).and_then(|i| shares::resolve(&ctx.workspace_id, &ctx.workspace_handle, false, &i)) else { return };
+    let list = if is_list(&ctx) {
+        let all = list.sorted();
+        let (rest, _) = all.clone().missing();
+        let list = if rest.entries.is_empty() { all } else { rest };
+        values.insert(SHARES.into(), json!(list.entries.iter().map(|e| e.item.text()).collect::<Vec<_>>()));
+        list
+    } else {
+        list
+    };
+    values.insert(PINNED.into(), list.pins());
 }
 
 /// What the names mean now, as long as it is what they meant at the ask.
-fn target(ctx: &Ctx) -> Result<Target, String> {
-    let node = node_of(ctx)?;
-    same_as_asked(ctx, PINNED_NODE, &node.id, &node.name, "machine")?;
-    let found = secret_of(ctx)?;
-    same_as_asked(ctx, PINNED_SECRET, &found.secret_id, &found.secret_name, "secret")?;
-    let env = env_of(ctx, &found.secret_name)?;
-    Ok(Target { node, found, env })
-}
-
-/// The grant this card makes covers the node now (any env grant that
-/// covers it counts: the job runs).
-fn covered(ctx: &Ctx, t: &Target) -> bool {
-    compute_secrets::covering(&ctx.workspace_id, &t.node, &t.found.secret_id).is_some()
+fn target(ctx: &Ctx) -> Result<List, String> {
+    let list = shares::resolve(&ctx.workspace_id, &ctx.workspace_handle, false, &items(ctx)?)?;
+    list.same_as(ctx.params.get(PINNED))?;
+    Ok(list)
 }
 
 fn check(ctx: &Ctx) -> Check {
     match target(ctx) {
-        Ok(t) if covered(ctx, &t) => Check::AlreadyDone,
+        Ok(l) if l.entries.iter().all(|e| e.there(&l.ws_id)) => Check::AlreadyDone,
         Ok(_) => Check::Needed,
         Err(why) => Check::Moved(why),
     }
+}
+
+/// An Allow while the vault is closed decides nothing: the card stays as it
+/// is, for when it is open.
+pub(crate) fn gate_answer(r: &k2_core::permission::request::PermissionRequest) -> Result<(), crate::cli_response::CliResponse> {
+    if r.action != ACTION {
+        return Ok(());
+    }
+    crate::vault::get().map(|_| ()).map_err(|e| crate::permission::answer::err(503, e.code, format!("{}. The card stays open: allow it once the vault is open", e.hint)))
 }
 
 /// The description as the card may show it: one line, at most 200
 /// characters, and never something that looks like a secret.
 fn shown_description(d: &str) -> String {
     let one: String = d.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let one = one.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Never a `{…}` the card's own words would fill in.
+    let one = one.replace('{', "(").replace('}', ")").split_whitespace().collect::<Vec<_>>().join(" ");
     if one.is_empty() {
         return "It has no description.".to_string();
     }
@@ -270,20 +280,29 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
     let ws = &ctx.workspace_handle;
     let asked = text_param(ctx, "secret").unwrap_or("").to_string();
     let node = text_param(ctx, "node").unwrap_or("").to_string();
-    let (name, from, env, desc, warning) = match target(ctx) {
-        Ok(t) => {
+    if is_list(ctx) {
+        // Its words are its own ([`list_words`]).
+        return None;
+    }
+    let (name, from, env, desc, owner) = match target(ctx) {
+        Ok(l) => {
+            let e = &l.entries[0];
             let desc = crate::vault::get()
                 .ok()
-                .and_then(|v| v.meta(&Selector::Id(t.found.secret_id.clone()), &Actor::System("permission-card".into())).ok())
+                .and_then(|v| v.meta(&Selector::Id(e.found.secret_id.clone()), &Actor::System("permission-card".into())).ok())
                 .map(|m| shown_description(&m.description))
                 .unwrap_or_else(|| shown_description(""));
-            let warning = compute_secrets::tenant_warning(&t.node).map(|w| format!(" {w}.")).unwrap_or_default();
-            (t.found.secret_name.clone(), t.found.scope_arg.clone(), t.env, desc, warning)
+            let mut owner = l.owners().map(|w| format!(" {w}")).unwrap_or_default();
+            let replaces = e.replaces(&l.ws_id);
+            if !replaces.is_empty() {
+                owner.push_str(&format!(" It{}.", replaces.replace(['(', ')'], "")));
+            }
+            (e.found.secret_name.clone(), e.found.scope_arg.clone(), e.env.clone(), desc, owner)
         }
         Err(why) => (asked.clone(), "?".to_string(), text_param(ctx, "envName").unwrap_or("?").to_string(), format!("Nothing to allow now: {why}."), String::new()),
     };
     let effect = format!(
-        "{desc} Every job {ws} runs on {node} can read the value from then on, and so can anything that job runs: it leaves this computer, sealed to {node} when each job starts. Only {ws}'s own jobs, only on {node}.{warning} It stays until someone removes it: Settings → Vault, or {CLI_NAME} vault revoke {name} --scope {from} --from compute:{ws}/{node}."
+        "{desc} Every job {ws} runs on {node} can read the value from then on, and so can anything that job runs: it leaves this computer, sealed to {node} when each job starts. Only {ws}'s own jobs, only on {node}.{owner} It stays until someone removes it: Settings → Vault, or {CLI_NAME} vault revoke {name} --scope {from} --from compute:{ws}/{node}."
     );
     out.params.insert("name".into(), json!(name));
     out.params.insert("from".into(), json!(from));
@@ -293,8 +312,52 @@ pub(crate) fn with_computed(action: &str, ctx: &Ctx) -> Option<Ctx> {
     Some(out)
 }
 
+/// The words of a card for a whole list: every share, where each secret is
+/// kept, whose machines they are and what Allow does. All of it is hashed
+/// with the card's words, so a card whose list would read otherwise is
+/// stale. `None`: another card.
+pub(crate) fn list_words(action: &str, ctx: &Ctx) -> Option<crate::permission::present::Words> {
+    if action != ACTION || !is_list(ctx) {
+        return None;
+    }
+    let ws = &ctx.workspace_handle;
+    let setting = format!("Secrets for {ws}'s compute jobs");
+    let (what, consequences) = match target(ctx) {
+        Ok(l) => (
+            format!("Let {ws}'s compute jobs get {} (list {}), each named below", l.size(), l.code()),
+            format!(
+                "{}\n{}Every job {ws} runs on a machine can read the values shared there from then on, and so can anything that job runs: they leave this computer, sealed to the machine when each job starts. Only {ws}'s own jobs, only on the machines named. A job may take a value under another variable name. They stay until someone removes them: {CLI_NAME} compute secrets, or Settings → Vault.",
+                l.lines(),
+                l.owners().map(|w| format!("{w}\n")).unwrap_or_default()
+            ),
+        ),
+        Err(why) => (format!("Let {ws}'s compute jobs get several secrets"), format!("Nothing to allow now: {why}.")),
+    };
+    Some(crate::permission::present::Words {
+        prompt: format!("{ws} asks: {what}."),
+        setting,
+        what_changes: format!("{what}."),
+        consequences,
+        scope: format!("{ws}'s own compute jobs, on the machines named"),
+        duration: GRANT_COMPUTE.words.duration.to_string(),
+        settings_page: GRANT_COMPUTE.settings.page.to_string(),
+        settings_path: GRANT_COMPUTE.settings.path.to_string(),
+    })
+}
+
+/// Values the card's words already say in full.
+pub(crate) fn hides_value(action: &str, key: &str) -> bool {
+    action == ACTION && key == SHARES
+}
+
 /// The macOS sheet's words for this card's confirm.
 pub(crate) fn confirm_words(ctx: &Ctx) -> String {
+    if is_list(ctx) {
+        return match target(ctx) {
+            Ok(l) => format!("send {} to {}'s compute jobs: list {}", l.size(), ctx.workspace_handle, l.code()),
+            Err(_) => format!("send secrets to {}'s compute jobs", ctx.workspace_handle),
+        };
+    }
     let ctx = with_computed(ACTION, ctx).unwrap_or_else(|| ctx.clone());
     crate::permission::present::fill("send {name} ({from}) to {ws}'s compute jobs on {node} as {env}", &ctx)
 }
@@ -323,7 +386,7 @@ pub(crate) fn binding_of(r: &k2_core::permission::request::PermissionRequest) ->
         return None;
     }
     let ctx = crate::permission::present::ctx_of(r);
-    Some(target(&ctx).map(|t| binding(r.id.as_str(), &t)))
+    Some(target(&ctx).map(|l| binding(r.id.as_str(), is_list(&ctx), &l)))
 }
 
 /// [`binding_of`] for the card `request` names (tests mint with it).
@@ -333,8 +396,11 @@ pub(crate) fn confirm_binding(request: Option<&str>) -> Option<Result<String, St
     binding_of(&crate::permission::store::get(id).ok().flatten()?)
 }
 
-fn binding(request: &str, t: &Target) -> String {
-    format!("{request}|{ACTION}|{}|{}|{}", t.found.secret_id, t.node.id, t.env)
+fn binding(request: &str, list: bool, l: &List) -> String {
+    match l.entries.first() {
+        Some(e) if !list => format!("{request}|{ACTION}|{}|{}|{}", e.found.secret_id, e.node.id, e.env),
+        _ => format!("{request}|{ACTION}|list|{}", l.digest()),
+    }
 }
 
 /// Where the card was answered, for its audit line: the paired phone, else
@@ -349,12 +415,25 @@ fn answered_on(who: &Answerer) -> String {
 }
 
 /// The owner, on any device, with a fresh confirm bound to exactly this
-/// ask ([`confirm_binding`]); then `/cli/vault/grant`'s own entry, as that
-/// person, to `compute:<the asking workspace>/<node>` with no end.
+/// ask ([`confirm_binding`]); then, as that person and with no end, one
+/// share or a list through `LocalVault::grant_many`, by ids only.
 fn apply(ctx: &Ctx, who: &Answerer, token: Option<&str>) -> Applied {
     let refused = |code: &str, message: String| Applied::Refused { code: code.into(), message };
-    let t = match target(ctx) {
-        Ok(t) => t,
+    // From here on nothing these shares name can be taken away, and the
+    // vault stays the one it is: read under the lock, as a restore replaces
+    // it under the same one.
+    let _lock = crate::compute_node_taken::hold();
+    let vault = match crate::vault::get() {
+        Ok(v) => v,
+        Err(e) => return refused(CLOSED, e.hint),
+    };
+    if let Err(e) = crate::compute_node_taken::before_share(&ctx.workspace_id) {
+        return refused(e.code, e.hint);
+    }
+    let l = match target(ctx) {
+        Ok(l) => l,
+        // Closed this moment: the names can't be read, and nothing is stale.
+        Err(_) if crate::vault::get().is_err() => return refused(CLOSED, "the vault closed meanwhile".into()),
         Err(e) => return refused("stale", e),
     };
     // The owner only: an Admin's Allow leaves the card open for the owner,
@@ -379,12 +458,9 @@ fn apply(ctx: &Ctx, who: &Answerer, token: Option<&str>) -> Applied {
     let Some(token) = token else {
         return refused("vault_confirm_required", "confirm it's you first".into());
     };
-    let vault = match crate::vault::get() {
-        Ok(v) => v,
-        Err(e) => return refused(e.code, e.hint),
-    };
     let stamp = who.stamp();
-    let method = match vault.confirm.take(token, SHARE_CONFIRM, Some(&binding(&request, &t)), &stamp) {
+    let list = is_list(ctx);
+    let method = match vault.confirm.take(token, SHARE_CONFIRM, Some(&binding(&request, list, &l)), &stamp) {
         Ok(HumanProof::Confirmed { method }) => method,
         Ok(HumanProof::None) => return refused("vault_confirm_required", "confirm again".into()),
         Err(e) => return refused(e.code, e.hint),
@@ -392,42 +468,35 @@ fn apply(ctx: &Ctx, who: &Answerer, token: Option<&str>) -> Applied {
     if crate::vault::workspace_id(&ctx.workspace_handle).as_deref() != Some(ctx.workspace_id.as_str()) {
         return refused("not_found", format!("{PRODUCT_NAME} can't find the workspace {} any more", ctx.workspace_handle));
     }
-    let to = format!("compute:{}/{}", ctx.workspace_handle, t.node.name);
-    let mut body = json!({ "id": t.found.secret_id, "to": to, "as": "env", "envName": t.env });
-    if matches!(who, Answerer::OwnerToken) {
-        body["confirmToken"] = json!(vault.confirm.mint(crate::vault_routes::GRANT_READ_CONFIRM_ACTION, Some(&t.found.secret_id), &stamp, &method));
-    }
-    let r = crate::vault_routes::handle_on(&vault, ROUTE, Ok(caller_of(who)), body.to_string().as_bytes(), &HashMap::new(), "permission-card", None);
-    let v: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
-    if !r.status.starts_with("200") {
-        let (code, message) = error_of(&v, "vault_refused");
-        return Applied::Refused { code, message };
-    }
-    // The route's grant is to this workspace's jobs on this node.
-    let want = Consumer::compute(&ctx.workspace_id, &t.node.id);
-    let made = vault.grants_to(&want).is_ok_and(|gs| gs.iter().any(|(g, _)| g.secret_id == t.found.secret_id && g.delivery == Delivery::Env));
-    if !made {
-        return refused("failed", format!("the grant route answered, but no grant of {} reaches {}'s jobs on {}", t.found.secret_name, ctx.workspace_handle, t.node.name));
-    }
     let user = match who {
         Answerer::OwnerToken => "owner".to_string(),
         Answerer::Login { user, .. } => format!("login:{user}"),
         Answerer::AdminAgent(a) => a.stamp(),
     };
-    crate::vault::auth_audit(
-        AUDIT_EVENT,
-        &user,
-        &format!(
-            "ok {} ({}) to compute:{}/{} as env envName={} card={request} via=permission-card on={} confirm={method}",
-            t.found.secret_name,
-            t.found.scope_arg,
-            ctx.workspace_handle,
-            t.node.name,
-            t.env,
-            answered_on(who)
-        ),
-        "permission-card",
-    );
+    let how = format!("card={request} via=permission-card on={} confirm={method}", answered_on(who));
+    if list {
+        let (l, _) = l.missing();
+        let n = l.entries.len();
+        if n == 0 {
+            return Applied::Done { message: format!("All of it was shared already. Nothing was changed. {CLI_NAME} compute secrets lists it.") };
+        }
+        return match make(&vault, &l, &caller_of(who).actor, AUDIT_EVENT, &user, &how, "permission-card") {
+            Ok(()) => Applied::Done {
+                message: format!(
+                    "{}'s compute jobs get {} until someone removes them: run your job again. {CLI_NAME} compute secrets lists them.",
+                    ctx.workspace_handle,
+                    if n == 1 { "this share".to_string() } else { format!("these {n} shares") }
+                ),
+            },
+            Err(e) => refused(e.code, e.hint),
+        };
+    }
+    // To the node's own id, never by a name.
+    let t = &l.entries[0];
+    if let Err(e) = vault.grant_many(vec![t.request(&l.ws_id)], &caller_of(who).actor) {
+        return refused(e.code, e.hint);
+    }
+    crate::vault::auth_audit(AUDIT_EVENT, &user, &shared_line(&l, 0, &how), "permission-card");
     Applied::Done {
         message: format!(
             "{}'s compute jobs on {} get {} as ${} until someone removes it: run your job again ({CLI_NAME} compute run {} --secret {} -- …).",
@@ -439,6 +508,24 @@ fn apply(ctx: &Ctx, who: &Answerer, token: Option<&str>) -> Applied {
             text_param(ctx, "secret").unwrap_or(&t.found.secret_name)
         ),
     }
+}
+
+/// Make every share of `l` as `actor`, together, and write one Access Audit
+/// line for each. The caller holds `compute_node_taken::hold` since it read
+/// `l`.
+pub(crate) fn make(vault: &k2_vault::LocalVault, l: &List, actor: &Actor, event: &str, user: &str, how: &str, ingress: &str) -> Result<(), k2_vault::VaultError> {
+    debug_assert!(crate::compute_node_taken::held(), "a list is shared under the lock it was read under");
+    vault.grant_many(l.entries.iter().map(|e| e.request(&l.ws_id)).collect(), actor)?;
+    let (n, code) = (l.entries.len(), l.code());
+    for i in 0..n {
+        crate::vault::auth_audit(event, user, &shared_line(l, i, &format!("{how} item={}/{n} list={code}", i + 1)), ingress);
+    }
+    Ok(())
+}
+
+fn shared_line(l: &List, i: usize, how: &str) -> String {
+    let e = &l.entries[i];
+    format!("ok {} ({}) to compute:{}/{} as env envName={} {how}", e.found.secret_name, e.found.scope_arg, l.ws_handle, e.node.name, e.env)
 }
 
 pub(crate) fn actions() -> Vec<Registered> {

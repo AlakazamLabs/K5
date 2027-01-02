@@ -2505,6 +2505,9 @@ pub const HANDOFF_CONFIRM_ACTION: &str = "handoff-send";
 
 pub(crate) const CONFIRM_ACTIONS: &[&str] = &[
     HANDOFF_CONFIRM_ACTION,
+    // A list of secrets for compute jobs from the owner's own terminal,
+    // bound to the plan that holds it (`compute_secret_routes`).
+    crate::compute_secret_routes::CONFIRM,
     // 0.46.20: loosening one of an agent's switches (`agent_access::
     // presence`), bound to `<workspace>:<toggle>[:<core>]` or the card's
     // request; and enrolling a phone's approver keys (bound to
@@ -2848,6 +2851,9 @@ fn confirm_start_here(vault: &LocalVault, c: &VaultCaller, action: &str, b: &Con
         // Agent sudo (0.47.1): the exact root command and the agent, from
         // the stored request.
         (crate::agent_sudo::CONFIRM_ACTION, _, _) => crate::agent_sudo::confirm_text(b.secret_id.as_deref()),
+        // Secrets for compute jobs: how many, where, and the list's code.
+        // Only for who may confirm it.
+        (crate::compute_secret_routes::CONFIRM, _, _) => Some(crate::compute_secret_routes::confirm_step(&c.actor, b.secret_id.as_deref())?.1),
         (crate::permission::actions::vault::SHARE_CONFIRM, _, _) => match crate::permission::actions::vault::confirm_card(action, b.secret_id.as_deref()) {
             Some(Ok(r)) => {
                 card_floor(c, &r)?;
@@ -2994,6 +3000,9 @@ fn bound_step(vault: &LocalVault, c: &VaultCaller, action: &str, b: &ConfirmBody
         // fingerprint or the folder, and binds the token to it.
         let (sid, reason) = bound?;
         (Some(sid), reason)
+    } else if action == crate::compute_secret_routes::CONFIRM {
+        let (bound, words, _) = crate::compute_secret_routes::confirm_step(&c.actor, b.secret_id.as_deref())?;
+        (Some(bound), words)
     } else if action == crate::vault_systemd_routes::CONFIRM_ACTION {
         let plan = b.systemd_cred.as_ref().ok_or_else(|| err("plan_required", 400, "a systemd-cred confirm needs its plan (systemdCred)"))?;
         let (digest, reason) = crate::vault_systemd_routes::confirm_binding(vault, c, plan)?;

@@ -111,6 +111,15 @@ pub(crate) fn current_request() -> Option<String> {
     CURRENT_REQUEST.with(|c| c.borrow().clone())
 }
 
+/// Run `f` as the apply of `request` (a test that calls one by itself).
+#[cfg(test)]
+pub(crate) fn with_request_for_test<T>(request: &str, f: impl FnOnce() -> T) -> T {
+    CURRENT_REQUEST.with(|c| *c.borrow_mut() = Some(request.to_string()));
+    let out = f();
+    CURRENT_REQUEST.with(|c| *c.borrow_mut() = None);
+    out
+}
+
 /// Give the answering person (only) `v` in the answer's `forYou`.
 pub(crate) fn set_for_answerer(v: serde_json::Value) {
     FOR_ANSWERER.with(|c| *c.borrow_mut() = Some(v));
@@ -623,6 +632,8 @@ fn decide_one(
         // `workspace.api-key` (0.47.1, N6): the key goes through K2's own
         // form on the card first, never through Allow.
         super::actions::owner_cards::gate_answer(req)?;
+        // `vault.grant-compute`: a closed vault never decides the card.
+        super::actions::vault_grant_compute::gate_answer(req)?;
     }
 
     // 1. The compare-and-set, before any apply (C12).
@@ -643,6 +654,12 @@ fn decide_one(
         return record(RequestState::Stale, Some("the card's values changed after it was asked; nothing ran"), None);
     }
     if present::text_hash_of(registered.spec, &ctx) != req.text_hash {
+        // The vault closed just now: its words can't be read, and the card
+        // waits.
+        if let Err(r) = super::actions::vault_grant_compute::gate_answer(req) {
+            put_back(req, prior, single)?;
+            return Err(r);
+        }
         // `vault.grant-compute`'s words name the secret as the vault has it
         // now: say why (gone, off the list), not only that they changed.
         // A one-off request says so too: gone after a restart, already run.
@@ -657,7 +674,14 @@ fn decide_one(
             let msg = msg[..1].to_uppercase() + &msg[1..];
             return record(RequestState::AlreadyDone, Some(&msg), None);
         }
-        Check::Moved(why) | Check::Unavailable { why, .. } => return record(RequestState::Stale, Some(&why), None),
+        Check::Moved(why) | Check::Unavailable { why, .. } => {
+            // As above: a vault that closed just now moves nothing.
+            if let Err(r) = super::actions::vault_grant_compute::gate_answer(req) {
+                put_back(req, prior, single)?;
+                return Err(r);
+            }
+            return record(RequestState::Stale, Some(&why), None);
+        }
         Check::Needed => {}
     }
     if d == Decision::Close {
@@ -742,8 +766,16 @@ fn decide_one(
             put_back(req, prior, single)?;
             Err(err(403, &c, message))
         }
-        // What a one-off request showed no longer holds: it never ran.
-        Applied::Refused { code: c, message } if c == "stale" && req.action == super::actions::request_once::ACTION => {
+        // The vault closed, or still has to let go of an earlier share: the
+        // card waits for it.
+        Applied::Refused { code: c, message }
+            if req.action == super::actions::vault_grant_compute::ACTION && ["vault_not_open", "vault_locked", crate::compute_node_taken::LEFT].contains(&c.as_str()) =>
+        {
+            put_back(req, prior, single)?;
+            Err(err(503, &c, message))
+        }
+        // What the card showed no longer holds: nothing was done.
+        Applied::Refused { code: c, message } if c == "stale" && [super::actions::request_once::ACTION, super::actions::vault_grant_compute::ACTION].contains(&req.action.as_str()) => {
             record(RequestState::Stale, Some(&message), None)
         }
         Applied::Refused { message, .. } => record(RequestState::Failed, Some(&message), None),

@@ -303,6 +303,9 @@ fn a_compute_secret_refusal_names_the_grant_compute_card() {
         ours("k2 permission request vault.grant-compute envName=NPM_TOKEN node=rig4 secret=k2v://server/NPM --why \"<what you need it for>\""),
         "{p}"
     );
+    // Several missing: one ask for all of them, and nothing of the other form.
+    let p = at("/cli/compute/run", json!({"error":{"code":"secret_not_granted","hint":"x","secret":"GH_TOKEN","node":"rig4","envName":"T","shares":"GH_TOKEN=T@rig4,NPM@rig4"}})).expect("taught");
+    assert_eq!(p["command"], ours("k2 permission request vault.grant-compute shares='GH_TOKEN=T@rig4,NPM@rig4' --why \"<what you need it for>\""), "{p}");
     // A retry of a job whose grant went away asks the same way.
     let p = at("/cli/compute/retry", json!({"error":{"code":"secret_not_granted","hint":"x","secret":"GH_TOKEN","node":"rig4"}})).expect("taught");
     assert_eq!(action_of(&p), "vault.grant-compute", "{p}");

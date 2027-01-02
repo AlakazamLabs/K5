@@ -217,11 +217,11 @@ pub const POST_ROUTES: &[&str] = &[
 ];
 
 pub fn is_route(p: &str) -> bool {
-    ROUTES.contains(&p) || crate::compute_join_links::is_route(p) || crate::compute_share::is_route(p) || crate::compute_trust::is_route(p) || crate::compute_provenance::is_route(p) || crate::ci_routes::is_route(p) || crate::compute_retention::is_route(p) || crate::compute_node_labels::is_route(p)
+    ROUTES.contains(&p) || crate::compute_join_links::is_route(p) || crate::compute_share::is_route(p) || crate::compute_trust::is_route(p) || crate::compute_provenance::is_route(p) || crate::ci_routes::is_route(p) || crate::compute_retention::is_route(p) || crate::compute_node_labels::is_route(p) || crate::compute_secret_routes::is_route(p)
 }
 
 pub fn is_post_route(p: &str) -> bool {
-    POST_ROUTES.contains(&p) || crate::compute_join_links::POST_ROUTES.contains(&p) || crate::compute_share::POST_ROUTES.contains(&p) || crate::compute_trust::POST_ROUTES.contains(&p) || crate::compute_provenance::POST_ROUTES.contains(&p) || crate::ci_routes::POST_ROUTES.contains(&p) || crate::compute_retention::POST_ROUTES.contains(&p) || crate::compute_node_labels::POST_ROUTES.contains(&p)
+    POST_ROUTES.contains(&p) || crate::compute_join_links::POST_ROUTES.contains(&p) || crate::compute_share::POST_ROUTES.contains(&p) || crate::compute_trust::POST_ROUTES.contains(&p) || crate::compute_provenance::POST_ROUTES.contains(&p) || crate::ci_routes::POST_ROUTES.contains(&p) || crate::compute_retention::POST_ROUTES.contains(&p) || crate::compute_node_labels::POST_ROUTES.contains(&p) || crate::compute_secret_routes::POST_ROUTES.contains(&p)
 }
 
 pub fn is_socket(p: &str) -> bool {
@@ -542,6 +542,7 @@ pub fn handle_from(path: &str, who: Who, body: &[u8], params: &HashMap<String, S
     // Queue timeouts and moves need the ticker even before any node attached.
     compute_ws::ensure_ticker_started();
     let r = match path {
+        p if crate::compute_secret_routes::is_route(p) => crate::compute_secret_routes::handle(p, &who, body, params),
         // Join links (prd-compute-join-links-v1): links, approve/reject,
         // and the script's build lookup.
         p if crate::compute_join_links::is_route(p) => crate::compute_join_links::handle(p, &who, body, params, mgr),
